@@ -1,0 +1,242 @@
+import { Router } from "express";
+import { z } from "zod";
+import { db, tx } from "../db.js";
+import { badRequest, f, idParam, notFound } from "../lib/http.js";
+import { adminLogin, logout, requireAdmin } from "../services/auth.js";
+import { advance, cancelVendorOrder, getSettings, loadOrders, refundDelivered, reviewPayment } from "../services/orders.js";
+import { deleteProduct, productBody, updateProduct } from "../services/products.js";
+import { imageUpload, savePublicImage, sendImage } from "../services/storage.js";
+import { adminLoginLimiter } from "./limits.js";
+
+export const admin = Router();
+admin.post("/login", adminLoginLimiter, async (req, res) => {
+  const b = z.object({ username: z.string().max(60), password: z.string().max(200) }).parse(req.body);
+  res.json(await adminLogin(b.username, b.password));
+});
+admin.use(requireAdmin);
+admin.post("/logout", async (req, res) => { await logout(req); res.json({ ok: true }); });
+admin.post("/uploads", imageUpload, async (req, res) => { res.status(201).json({ url: await savePublicImage(req.file) }); });
+
+const LIMIT = 50;
+const listQuery = z.object({ q: z.string().trim().max(60).default(""), status: z.string().max(30).default(""), page: f.page });
+const like = (q: string) => `%${q.replace(/[\\%_]/g, "\\$&")}%`;
+const paged = <T>(rows: T[]) => ({ items: rows.slice(0, LIMIT), hasMore: rows.length > LIMIT });
+const mustChange = (n: number, what: string) => { if (!n) throw notFound(what); };
+
+/* ---------- dashboard ---------- */
+admin.get("/dashboard", async (_req, res) => {
+  const totals = await db.one(`SELECT
+    (SELECT coalesce(sum(subtotal),0) FROM vendor_orders WHERE status='delivered') AS total_sales,
+    (SELECT coalesce(sum(vo.subtotal),0) FROM vendor_orders vo JOIN vendors v ON v.id=vo.vendor_id WHERE vo.status='delivered' AND v.is_platform_store) AS own_store_sales,
+    (SELECT coalesce(sum(vo.vendor_earning),0) FROM vendor_orders vo JOIN vendors v ON v.id=vo.vendor_id WHERE vo.status='delivered' AND NOT v.is_platform_store) AS vendor_earnings,
+    (SELECT coalesce(sum(amount) FILTER (WHERE type LIKE 'commission%'),0) FROM platform_ledger) AS commission,
+    (SELECT coalesce(sum(amount) FILTER (WHERE type LIKE 'delivery%'),0) FROM platform_ledger) AS delivery_fees,
+    (SELECT count(*) FROM orders WHERE (created_at AT TIME ZONE 'Asia/Kolkata')::date = (now() AT TIME ZONE 'Asia/Kolkata')::date) AS orders_today,
+    (SELECT count(*) FROM vendor_orders WHERE status IN ('placed','accepted','packed','out_for_delivery')) AS open_orders,
+    (SELECT count(*) FROM payments WHERE status='submitted') AS payments_to_verify,
+    (SELECT count(*) FROM refunds WHERE status='pending') AS refunds_pending,
+    (SELECT count(*) FROM vendors WHERE status='pending') AS vendors_pending,
+    (SELECT count(*) FROM users) AS customers`);
+  const daily = await db.many(`SELECT to_char(d, 'YYYY-MM-DD') AS day, coalesce(sum(vo.subtotal),0) AS sales, coalesce(sum(vo.commission),0) AS commission
+    FROM generate_series((now() AT TIME ZONE 'Asia/Kolkata')::date - 13, (now() AT TIME ZONE 'Asia/Kolkata')::date, interval '1 day') d
+    LEFT JOIN vendor_orders vo ON vo.status='delivered' AND (vo.delivered_at AT TIME ZONE 'Asia/Kolkata')::date = d::date GROUP BY d ORDER BY d`);
+  res.json({ ...totals, daily });
+});
+
+/* ---------- customers ---------- */
+admin.get("/customers", async (req, res) => {
+  const { q, page } = listQuery.parse(req.query);
+  res.json(paged(await db.many(
+    `SELECT u.id, u.phone, u.name, u.email, u.is_blocked, u.created_at, count(o.id) AS orders,
+       EXISTS (SELECT 1 FROM vendors v WHERE v.owner_user_id=u.id) AS is_vendor
+     FROM users u LEFT JOIN orders o ON o.user_id=u.id WHERE u.phone LIKE $1 OR u.name ILIKE $1
+     GROUP BY u.id ORDER BY u.id DESC LIMIT ${LIMIT + 1} OFFSET $2`, [like(q), (page - 1) * LIMIT])));
+});
+admin.post("/customers/:id/block", async (req, res) => {
+  const { blocked } = z.object({ blocked: z.boolean() }).parse(req.body);
+  mustChange(await db.run("UPDATE users SET is_blocked=$2 WHERE id=$1", [idParam(req), blocked]), "Customer");
+  res.json({ ok: true });
+});
+
+/* ---------- vendors ---------- */
+admin.get("/vendors", async (req, res) => {
+  const { q, status, page } = listQuery.parse(req.query);
+  res.json(paged(await db.many(
+    `SELECT v.*, u.phone,
+       (SELECT coalesce(json_agg(area_id), '[]') FROM vendor_areas WHERE vendor_id=v.id) AS area_ids,
+       (SELECT count(*) FROM products WHERE vendor_id=v.id AND NOT is_deleted) AS products,
+       (SELECT coalesce(sum(subtotal),0) FROM vendor_orders WHERE vendor_id=v.id AND status='delivered') AS sales,
+       (SELECT coalesce(sum(commission),0) FROM vendor_orders WHERE vendor_id=v.id AND status='delivered') AS commission,
+       (SELECT coalesce(sum(vendor_earning),0) FROM vendor_orders WHERE vendor_id=v.id AND status='delivered') AS earnings,
+       (SELECT coalesce(sum(amount),0) FROM vendor_ledger WHERE vendor_id=v.id) AS balance
+     FROM vendors v JOIN users u ON u.id=v.owner_user_id
+     WHERE ($2='' OR v.status=$2) AND (v.store_name ILIKE $1 OR u.phone LIKE $1)
+     ORDER BY (v.status='pending') DESC, v.is_platform_store DESC, v.id LIMIT ${LIMIT + 1} OFFSET $3`, [like(q), status, (page - 1) * LIMIT])));
+});
+admin.post("/vendors/:id/status", async (req, res) => {
+  const b = z.object({ status: z.enum(["approved", "rejected", "suspended"]), note: f.optText(300) }).parse(req.body);
+  const id = idParam(req);
+  await tx(async (t) => {
+    const v = await t.one("SELECT * FROM vendors WHERE id=$1 FOR UPDATE", [id]);
+    if (!v) throw notFound("Vendor");
+    await t.run("UPDATE vendors SET status=$2, status_note=$3 WHERE id=$1", [id, b.status, b.note]);
+    // First approval: start serving the shop's own pincode if we deliver there.
+    if (v.status === "pending" && b.status === "approved")
+      await t.run("INSERT INTO vendor_areas SELECT $1, id FROM delivery_areas WHERE pincode=$2 ON CONFLICT DO NOTHING", [id, v.pincode]);
+  });
+  res.json({ ok: true });
+});
+admin.put("/vendors/:id", async (req, res) => {
+  const b = z.object({
+    storeName: f.text("Shop name", 80), address: f.text("Address", 250), pincode: f.pincode, lat: f.lat, lng: f.lng,
+    commissionBps: f.bps.nullable(), areaIds: z.array(z.number().int().positive()).max(500),
+  }).parse(req.body);
+  const id = idParam(req);
+  await tx(async (t) => {
+    mustChange(await t.run("UPDATE vendors SET store_name=$2, address=$3, pincode=$4, lat=$5, lng=$6, commission_bps=$7 WHERE id=$1",
+      [id, b.storeName, b.address, b.pincode, b.lat ?? null, b.lng ?? null, b.commissionBps]), "Vendor");
+    await t.run("DELETE FROM vendor_areas WHERE vendor_id=$1", [id]);
+    await t.run("INSERT INTO vendor_areas SELECT $1, unnest($2::int[]) ON CONFLICT DO NOTHING", [id, b.areaIds]);
+  });
+  res.json({ ok: true });
+});
+admin.get("/vendors/:id/ledger", async (req, res) => {
+  const { page } = listQuery.parse(req.query);
+  res.json(paged(await db.many(
+    `SELECT l.*, 'SM' || (100000 + vo.order_id) AS order_code FROM vendor_ledger l LEFT JOIN vendor_orders vo ON vo.id=l.vendor_order_id
+     WHERE l.vendor_id=$1 ORDER BY l.id DESC LIMIT ${LIMIT + 1} OFFSET $2`, [idParam(req), (page - 1) * LIMIT])));
+});
+/** Records money that has already moved: payout = we paid the shop, settlement = the shop paid us. */
+admin.post("/vendors/:id/settle", async (req, res) => {
+  const b = z.object({ amount: f.paise.min(1), note: f.text("Reference", 200) }).parse(req.body);
+  const id = idParam(req);
+  await tx(async (t) => {
+    if (!(await t.one("SELECT id FROM vendors WHERE id=$1 FOR UPDATE", [id]))) throw notFound("Vendor");
+    const { balance } = (await t.one("SELECT coalesce(sum(amount),0) AS balance FROM vendor_ledger WHERE vendor_id=$1", [id]))!;
+    if (b.amount > Math.abs(balance)) throw badRequest("too_much", "Amount is more than the outstanding balance");
+    await t.run("INSERT INTO vendor_ledger (vendor_id, type, amount, note) VALUES ($1,$2,$3,$4)",
+      [id, balance > 0 ? "payout" : "settlement", balance > 0 ? -b.amount : b.amount, b.note]);
+  });
+  res.json({ ok: true });
+});
+
+/* ---------- products & categories ---------- */
+admin.get("/products", async (req, res) => {
+  const { q, page } = listQuery.parse(req.query);
+  res.json(paged(await db.many(
+    `SELECT p.*, v.store_name, c.name AS category_name FROM products p JOIN vendors v ON v.id=p.vendor_id JOIN categories c ON c.id=p.category_id
+     WHERE NOT p.is_deleted AND (p.name ILIKE $1 OR v.store_name ILIKE $1) ORDER BY p.id DESC LIMIT ${LIMIT + 1} OFFSET $2`, [like(q), (page - 1) * LIMIT])));
+});
+admin.put("/products/:id", async (req, res) => { res.json(await updateProduct(idParam(req), null, productBody.parse(req.body))); });
+admin.post("/products/:id/block", async (req, res) => {
+  const { blocked } = z.object({ blocked: z.boolean() }).parse(req.body);
+  mustChange(await db.run("UPDATE products SET is_blocked=$2 WHERE id=$1", [idParam(req), blocked]), "Product");
+  res.json({ ok: true });
+});
+admin.delete("/products/:id", async (req, res) => { await deleteProduct(idParam(req), null); res.json({ ok: true }); });
+
+const categoryBody = z.object({ name: f.text("Name", 60), imageUrl: f.image, sortOrder: z.number().int().min(0).max(10_000).default(0), isActive: z.boolean().default(true) });
+admin.get("/categories", async (_req, res) => {
+  res.json(await db.many(`SELECT c.*, (SELECT count(*) FROM products p WHERE p.category_id=c.id AND NOT p.is_deleted) AS products FROM categories c ORDER BY sort_order, name`));
+});
+admin.post("/categories", async (req, res) => {
+  const b = categoryBody.parse(req.body);
+  res.status(201).json(await db.one("INSERT INTO categories (name, image_url, sort_order, is_active) VALUES ($1,$2,$3,$4) RETURNING *", [b.name, b.imageUrl ?? null, b.sortOrder, b.isActive]));
+});
+admin.put("/categories/:id", async (req, res) => {
+  const b = categoryBody.parse(req.body);
+  mustChange(await db.run("UPDATE categories SET name=$2, image_url=$3, sort_order=$4, is_active=$5 WHERE id=$1", [idParam(req), b.name, b.imageUrl ?? null, b.sortOrder, b.isActive]), "Category");
+  res.json({ ok: true });
+});
+admin.delete("/categories/:id", async (req, res) => {
+  mustChange(await db.run("DELETE FROM categories WHERE id=$1", [idParam(req)]), "Category");
+  res.json({ ok: true });
+});
+
+/* ---------- delivery areas ---------- */
+const areaBody = z.object({
+  name: f.text("Area name", 80), city: f.text("City", 60), pincode: f.pincode, deliveryFee: f.paise, freeAbove: f.paise.nullable(),
+  minOrder: f.paise, etaMinutes: z.number().int().min(1).max(1440), isActive: z.boolean().default(true),
+});
+const areaValues = (b: z.infer<typeof areaBody>) => [b.name, b.city, b.pincode, b.deliveryFee, b.freeAbove, b.minOrder, b.etaMinutes, b.isActive];
+admin.get("/areas", async (_req, res) => {
+  res.json(await db.many("SELECT a.*, (SELECT count(*) FROM vendor_areas WHERE area_id=a.id) AS vendors FROM delivery_areas a ORDER BY city, name"));
+});
+admin.post("/areas", async (req, res) => {
+  res.status(201).json(await db.one(
+    `INSERT INTO delivery_areas (name, city, pincode, delivery_fee, free_above, min_order, eta_minutes, is_active) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`, areaValues(areaBody.parse(req.body))));
+});
+admin.put("/areas/:id", async (req, res) => {
+  mustChange(await db.run(
+    `UPDATE delivery_areas SET name=$1, city=$2, pincode=$3, delivery_fee=$4, free_above=$5, min_order=$6, eta_minutes=$7, is_active=$8 WHERE id=$9`,
+    [...areaValues(areaBody.parse(req.body)), idParam(req)]), "Area");
+  res.json({ ok: true });
+});
+admin.delete("/areas/:id", async (req, res) => {
+  mustChange(await db.run("DELETE FROM delivery_areas WHERE id=$1", [idParam(req)]), "Area");
+  res.json({ ok: true });
+});
+
+/* ---------- orders, payments, refunds ---------- */
+admin.get("/orders", async (req, res) => {
+  const { q, status, page } = listQuery.parse(req.query);
+  res.json(paged(await loadOrders(
+    `($1='' OR 'SM' || (100000 + o.id) = upper($1) OR u.phone = $1) AND ($2='' OR EXISTS (SELECT 1 FROM vendor_orders z WHERE z.order_id=o.id AND z.status=$2))`,
+    [q, status], { audience: "admin", limit: LIMIT + 1, offset: (page - 1) * LIMIT })));
+});
+admin.post("/vendor-orders/:id/status", async (req, res) => {
+  const { status } = z.object({ status: z.enum(["accepted", "packed", "out_for_delivery", "delivered"]) }).parse(req.body);
+  await advance(idParam(req), status, "admin");
+  res.json({ ok: true });
+});
+const reasonBody = z.object({ reason: f.text("Reason", 200) });
+admin.post("/vendor-orders/:id/cancel", async (req, res) => {
+  await cancelVendorOrder(idParam(req), "admin", reasonBody.parse(req.body).reason);
+  res.json({ ok: true });
+});
+admin.post("/vendor-orders/:id/refund", async (req, res) => {
+  await refundDelivered(idParam(req), reasonBody.parse(req.body).reason);
+  res.json({ ok: true });
+});
+admin.get("/payments", async (req, res) => {
+  const { status, page } = listQuery.parse(req.query);
+  res.json(paged(await db.many(
+    `SELECT p.id, p.amount, p.utr, p.status, p.note, p.created_at, p.reviewed_at, p.screenshot IS NOT NULL AS has_screenshot,
+       'SM' || (100000 + p.order_id) AS order_code, u.phone, u.name FROM payments p JOIN orders o ON o.id=p.order_id JOIN users u ON u.id=o.user_id
+     WHERE ($1='' OR p.status=$1) ORDER BY (p.status='submitted') DESC, p.id DESC LIMIT ${LIMIT + 1} OFFSET $2`, [status, (page - 1) * LIMIT])));
+});
+admin.get("/payments/:id/screenshot", async (req, res) => {
+  const p = await db.one("SELECT screenshot FROM payments WHERE id=$1", [idParam(req)]);
+  if (!p?.screenshot) throw notFound("Screenshot");
+  await sendImage(res, p.screenshot, false);
+});
+admin.post("/payments/:id/review", async (req, res) => {
+  const b = z.object({ approve: z.boolean(), note: f.optText(200) }).refine((x) => x.approve || x.note, "Give a reason for rejecting").parse(req.body);
+  await reviewPayment(idParam(req), res.locals.admin.id, b.approve, b.note);
+  res.json({ ok: true });
+});
+admin.get("/refunds", async (req, res) => {
+  const { status, page } = listQuery.parse(req.query);
+  res.json(paged(await db.many(
+    `SELECT r.*, 'SM' || (100000 + o.id) AS order_code, o.payment_method, o.payment_status, u.phone, u.name, v.store_name
+     FROM refunds r JOIN vendor_orders vo ON vo.id=r.vendor_order_id JOIN orders o ON o.id=vo.order_id JOIN users u ON u.id=o.user_id JOIN vendors v ON v.id=vo.vendor_id
+     WHERE ($1='' OR r.status=$1) ORDER BY (r.status='pending') DESC, r.id DESC LIMIT ${LIMIT + 1} OFFSET $2`, [status, (page - 1) * LIMIT])));
+});
+admin.post("/refunds/:id/resolve", async (req, res) => {
+  const b = z.object({ status: z.enum(["processed", "dismissed"]), reference: f.text("Reference / reason", 200) }).parse(req.body);
+  mustChange(await db.run("UPDATE refunds SET status=$2, reference=$3, processed_at=now() WHERE id=$1 AND status='pending'", [idParam(req), b.status, b.reference]), "Pending refund");
+  res.json({ ok: true });
+});
+
+/* ---------- settings ---------- */
+admin.get("/settings", async (_req, res) => { res.json(await getSettings()); });
+admin.put("/settings", async (req, res) => {
+  const b = z.object({
+    commissionBps: f.bps, upiId: f.upi, upiName: f.text("UPI name", 60), upiQrUrl: f.image, codEnabled: z.boolean(), upiEnabled: z.boolean(),
+    codCollector: z.enum(["vendor", "platform"]), paymentWindowMinutes: z.number().int().min(5).max(1440), supportPhone: z.union([z.literal(""), f.phone]),
+  }).refine((s) => !s.upiEnabled || s.upiId, "Enter your UPI ID to accept UPI payments").parse(req.body);
+  await db.run(
+    `UPDATE settings SET commission_bps=$1, upi_id=$2, upi_name=$3, upi_qr_url=$4, cod_enabled=$5, upi_enabled=$6, cod_collector=$7, payment_window_minutes=$8, support_phone=$9`,
+    [b.commissionBps, b.upiId, b.upiName, b.upiQrUrl ?? null, b.codEnabled, b.upiEnabled, b.codCollector, b.paymentWindowMinutes, b.supportPhone]);
+  res.json(await getSettings());
+});

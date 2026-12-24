@@ -1,0 +1,48 @@
+import type { NextFunction, Request, Response } from "express";
+import multer from "multer";
+import { z } from "zod";
+
+export class ApiError extends Error {
+  constructor(public status: number, public code: string, message: string) {
+    super(message);
+  }
+}
+export const badRequest = (code: string, msg: string) => new ApiError(400, code, msg);
+export const conflict = (code: string, msg: string) => new ApiError(409, code, msg);
+export const notFound = (what = "Item") => new ApiError(404, "not_found", `${what} not found`);
+
+export const idParam = (req: Request, name = "id"): number => {
+  const n = Number(req.params[name]);
+  if (!Number.isInteger(n) || n <= 0 || n > 2147483647) throw notFound();
+  return n;
+};
+
+/** Reusable field schemas. */
+export const f = {
+  phone: z.string().trim().regex(/^[6-9]\d{9}$/, "Enter a valid 10-digit mobile number"),
+  pincode: z.string().trim().regex(/^[1-9]\d{5}$/, "Enter a valid 6-digit pincode"),
+  text: (label: string, max = 120) => z.string({ error: `${label} is required` }).trim().min(1, `${label} is required`).max(max, `${label} is too long`),
+  optText: (max = 300) => z.string().trim().max(max).default(""),
+  upi: z.string().trim().regex(/^([\w.\-]{2,}@[A-Za-z][\w.\-]+)?$/, "Enter a valid UPI ID, e.g. name@bank"),
+  paise: z.number().int().min(0).max(100_000_000),
+  bps: z.number().int().min(0).max(10_000),
+  lat: z.number().min(-90).max(90).nullish(),
+  lng: z.number().min(-180).max(180).nullish(),
+  image: z.string().regex(/^\/(uploads|seed)\/[\w.\-]+$/, "Invalid image").nullish(),
+  page: z.coerce.number().int().min(1).max(10_000).default(1),
+};
+
+export function errorHandler(err: any, _req: Request, res: Response, next: NextFunction) {
+  if (res.headersSent) return next(err);
+  const send = (status: number, code: string, message: string) => res.status(status).json({ error: { code, message } });
+  if (err instanceof ApiError) return send(err.status, err.code, err.message);
+  if (err instanceof z.ZodError) return send(400, "validation", err.issues[0]?.message ?? "Invalid input");
+  if (err instanceof multer.MulterError)
+    return send(400, "upload", err.code === "LIMIT_FILE_SIZE" ? "Image must be under 5 MB" : "Upload failed");
+  if (err?.type === "entity.parse.failed") return send(400, "bad_json", "Malformed request");
+  if (err?.type === "entity.too.large") return send(413, "too_large", "Request is too large");
+  if (err?.code === "23505") return send(409, "duplicate", "That already exists");
+  if (err?.code === "23503") return send(409, "in_use", "This is linked to other records");
+  console.error(err);
+  return send(500, "server_error", "Something went wrong. Please try again.");
+}

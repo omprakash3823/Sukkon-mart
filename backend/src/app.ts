@@ -1,0 +1,33 @@
+import path from "node:path";
+import express from "express";
+import helmet from "helmet";
+import { config } from "./config.js";
+import { db } from "./db.js";
+import { errorHandler, notFound } from "./lib/http.js";
+import { admin } from "./routes/admin.js";
+import { customer } from "./routes/customer.js";
+import { vendor } from "./routes/vendor.js";
+import { sendImage } from "./services/storage.js";
+
+export function createApp() {
+  const app = express();
+  app.set("trust proxy", config.trustProxy);
+  app.use(helmet({
+    contentSecurityPolicy: { directives: { "img-src": ["'self'", "data:", "blob:"], "upgrade-insecure-requests": config.isProd ? [] : null } },
+    strictTransportSecurity: config.isProd,
+  }));
+  app.use(express.json({ limit: "200kb" }));
+  app.get("/health", async (_req, res) => { await db.one("SELECT 1"); res.json({ ok: true }); });
+
+  app.get("/uploads/:name", (req, res) => sendImage(res, req.params.name, true));
+  app.use("/seed", express.static(path.resolve("seed-images"), { index: false }));
+  app.use("/admin", express.static(path.resolve("public/admin")));
+  app.get("/", (_req, res) => res.redirect("/admin/"));
+
+  app.use("/api/v1/admin", admin);
+  app.use("/api/v1/vendor", vendor);
+  app.use("/api/v1", customer);
+  app.use(() => { throw notFound("Page"); });
+  app.use(errorHandler);
+  return app;
+}

@@ -1,0 +1,81 @@
+package com.sukoonmart.core.data
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.location.Address
+import android.location.Geocoder
+import android.location.Location
+import android.location.LocationManager
+import android.net.Uri
+import android.os.CancellationSignal
+import androidx.core.content.ContextCompat
+import androidx.core.graphics.createBitmap
+import androidx.core.location.LocationManagerCompat
+import coil3.SingletonImageLoader
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.request.allowHardware
+import coil3.toBitmap
+import java.io.ByteArrayOutputStream
+import java.util.Locale
+import kotlin.coroutines.resume
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.RequestBody.Companion.toRequestBody
+
+data class Place(val lat: Double, val lng: Double, val line: String, val city: String, val pincode: String)
+
+/** Current position and its address, using only the platform APIs. Call after location permission is granted. */
+suspend fun currentPlace(context: Context): Place? {
+    val location = currentLocation(context) ?: return null
+    val address: Address? = withContext(Dispatchers.IO) {
+        @Suppress("DEPRECATION") // the replacement needs API 33
+        runCatching { Geocoder(context, Locale.ENGLISH).getFromLocation(location.latitude, location.longitude, 1)?.firstOrNull() }.getOrNull()
+    }
+    val line = listOfNotNull(address?.subThoroughfare, address?.thoroughfare, address?.subLocality).joinToString(", ")
+    return Place(location.latitude, location.longitude, line, address?.locality.orEmpty(), address?.postalCode.orEmpty())
+}
+
+/** Asks every enabled provider at once and takes the first answer: indoors GPS may never reply, on some phones network won't. */
+@SuppressLint("MissingPermission")
+private suspend fun currentLocation(context: Context): Location? {
+    val manager = context.getSystemService(LocationManager::class.java)
+    val providers = listOf(LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER).filter { runCatching { manager.isProviderEnabled(it) }.getOrDefault(false) }
+    if (providers.isEmpty()) return null
+    val fresh = withTimeoutOrNull(12_000) {
+        suspendCancellableCoroutine { cont ->
+            val signal = CancellationSignal()
+            cont.invokeOnCancellation { signal.cancel() }
+            var waiting = providers.size // callbacks all arrive on the main thread
+            fun answer(location: Location?) {
+                waiting--
+                if (cont.isActive && (location != null || waiting == 0)) { cont.resume(location); signal.cancel() }
+            }
+            providers.forEach { p ->
+                try { LocationManagerCompat.getCurrentLocation(manager, p, signal, ContextCompat.getMainExecutor(context)) { answer(it) } }
+                catch (_: SecurityException) { answer(null) } // approximate-only permission on older Android
+            }
+        }
+    }
+    return fresh ?: providers.firstNotNullOfOrNull { runCatching { manager.getLastKnownLocation(it) }.getOrNull() }
+}
+
+/** Shrinks a picked photo (respecting its rotation) and wraps it for upload. */
+suspend fun imagePart(context: Context, uri: Uri): MultipartBody.Part? {
+    val request = ImageRequest.Builder(context).data(uri).size(1600).allowHardware(false).build()
+    val bitmap = (SingletonImageLoader.get(context).execute(request) as? SuccessResult)?.image?.toBitmap() ?: return null
+    val bytes = withContext(Dispatchers.Default) {
+        // JPEG has no transparency, so cut-out product pictures would turn black without a white backdrop.
+        val flat = createBitmap(bitmap.width, bitmap.height)
+        Canvas(flat).apply { drawColor(Color.WHITE); drawBitmap(bitmap, 0f, 0f, null) }
+        ByteArrayOutputStream().also { flat.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
+    }
+    return MultipartBody.Part.createFormData("image", "photo.jpg", bytes.toRequestBody("image/jpeg".toMediaType()))
+}

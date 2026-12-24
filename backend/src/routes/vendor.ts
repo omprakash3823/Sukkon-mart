@@ -1,0 +1,132 @@
+import { Router } from "express";
+import { z } from "zod";
+import { db } from "../db.js";
+import { conflict, f, idParam, notFound } from "../lib/http.js";
+import { requireApprovedVendor, requireUser, requireVendor } from "../services/auth.js";
+import { advance, cancelVendorOrder, getSettings } from "../services/orders.js";
+import { createProduct, deleteProduct, productBody, updateProduct, VENDOR_PRODUCT } from "../services/products.js";
+import { imageUpload, savePublicImage } from "../services/storage.js";
+
+export const vendor = Router();
+vendor.use(requireUser);
+
+const shopBody = z.object({
+  storeName: f.text("Shop name", 80), ownerName: f.text("Owner name", 80), address: f.text("Shop address", 250), pincode: f.pincode,
+  lat: f.lat, lng: f.lng, gstin: f.optText(15), fssai: f.optText(14), payoutUpi: f.upi.default(""),
+});
+const shopValues = (b: z.infer<typeof shopBody>) =>
+  [b.storeName, b.ownerName, b.address, b.pincode, b.lat ?? null, b.lng ?? null, b.gstin, b.fssai, b.payoutUpi];
+
+async function shopOf(userId: number) {
+  const v = await db.one(
+    `SELECT v.*, (SELECT coalesce(json_agg(json_build_object('name', a.name, 'pincode', a.pincode) ORDER BY a.name), '[]')
+       FROM vendor_areas va JOIN delivery_areas a ON a.id = va.area_id WHERE va.vendor_id = v.id) AS areas
+     FROM vendors v WHERE owner_user_id=$1`, [userId]);
+  return v ? { ...v, effectiveCommissionBps: v.commissionBps ?? (await getSettings()).commissionBps } : null;
+}
+vendor.get("/me", async (_req, res) => { res.json({ vendor: await shopOf(res.locals.user.id) }); });
+vendor.post("/register", async (req, res) => {
+  const b = shopBody.parse(req.body);
+  const uid = res.locals.user.id;
+  // A rejected applicant may correct the details and apply again.
+  const n = await db.run(
+    `INSERT INTO vendors (store_name, owner_name, address, pincode, lat, lng, gstin, fssai, payout_upi, owner_user_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+     ON CONFLICT (owner_user_id) DO UPDATE SET store_name=$1, owner_name=$2, address=$3, pincode=$4, lat=$5, lng=$6, gstin=$7, fssai=$8,
+       payout_upi=$9, status='pending', status_note='' WHERE vendors.status='rejected'`, [...shopValues(b), uid]);
+  if (!n) throw conflict("already_registered", "You have already registered a shop");
+  res.status(201).json({ vendor: await shopOf(uid) });
+});
+
+vendor.use(requireVendor);
+vendor.put("/me", async (req, res) => {
+  await db.run(
+    `UPDATE vendors SET store_name=$1, owner_name=$2, address=$3, pincode=$4, lat=$5, lng=$6, gstin=$7, fssai=$8, payout_upi=$9 WHERE id=$10`,
+    [...shopValues(shopBody.parse(req.body)), res.locals.vendor.id]);
+  res.json({ vendor: await shopOf(res.locals.user.id) });
+});
+vendor.post("/me/open", async (req, res) => {
+  await db.run("UPDATE vendors SET is_open=$2 WHERE id=$1", [res.locals.vendor.id, z.object({ isOpen: z.boolean() }).parse(req.body).isOpen]);
+  res.json({ vendor: await shopOf(res.locals.user.id) });
+});
+
+vendor.get("/dashboard", async (_req, res) => {
+  res.json(await db.one(
+    `SELECT
+      (SELECT count(*) FROM vendor_orders WHERE vendor_id=$1 AND status='placed') AS new_orders,
+      (SELECT count(*) FROM vendor_orders WHERE vendor_id=$1 AND status IN ('accepted','packed','out_for_delivery')) AS active_orders,
+      (SELECT count(*) FROM products WHERE vendor_id=$1 AND NOT is_deleted) AS products,
+      (SELECT count(*) FROM products WHERE vendor_id=$1 AND NOT is_deleted AND stock <= 5) AS low_stock,
+      (SELECT coalesce(sum(subtotal),0) FROM vendor_orders WHERE vendor_id=$1 AND status='delivered'
+         AND (delivered_at AT TIME ZONE 'Asia/Kolkata')::date = (now() AT TIME ZONE 'Asia/Kolkata')::date) AS today_sales,
+      (SELECT coalesce(sum(amount) FILTER (WHERE type IN ('sale','sale_reversal')),0) FROM vendor_ledger WHERE vendor_id=$1) AS total_sales,
+      (SELECT coalesce(-sum(amount) FILTER (WHERE type IN ('commission','commission_reversal')),0) FROM vendor_ledger WHERE vendor_id=$1) AS total_commission,
+      (SELECT coalesce(sum(amount) FILTER (WHERE type IN ('sale','sale_reversal','commission','commission_reversal')),0) FROM vendor_ledger WHERE vendor_id=$1) AS total_earnings,
+      (SELECT coalesce(sum(amount),0) FROM vendor_ledger WHERE vendor_id=$1) AS balance`, [res.locals.vendor.id]));
+});
+vendor.get("/ledger", async (req, res) => {
+  const page = f.page.parse(req.query.page);
+  const rows = await db.many(
+    `SELECT l.id, l.type, l.amount, l.note, l.created_at, 'SM' || (100000 + vo.order_id) AS order_code
+     FROM vendor_ledger l LEFT JOIN vendor_orders vo ON vo.id = l.vendor_order_id WHERE l.vendor_id=$1 ORDER BY l.id DESC LIMIT 51 OFFSET $2`,
+    [res.locals.vendor.id, (page - 1) * 50]);
+  res.json({ items: rows.slice(0, 50), hasMore: rows.length > 50 });
+});
+
+/* ---------- products ---------- */
+vendor.get("/products", async (_req, res) => {
+  res.json(await db.many(`SELECT ${VENDOR_PRODUCT} FROM products WHERE vendor_id=$1 AND NOT is_deleted ORDER BY name, id`, [res.locals.vendor.id]));
+});
+vendor.post("/products", requireApprovedVendor, async (req, res) => {
+  res.status(201).json(await createProduct(res.locals.vendor.id, productBody.parse(req.body)));
+});
+vendor.put("/products/:id", requireApprovedVendor, async (req, res) => {
+  res.json(await updateProduct(idParam(req), res.locals.vendor.id, productBody.parse(req.body)));
+});
+/** Adjusts by a delta so a sale that happens meanwhile is not overwritten. */
+vendor.post("/products/:id/stock", requireApprovedVendor, async (req, res) => {
+  const { delta } = z.object({ delta: z.number().int().min(-100_000).max(100_000) }).parse(req.body);
+  const row = await db.one(
+    `UPDATE products SET stock = greatest(0, stock + $3), updated_at=now() WHERE id=$1 AND vendor_id=$2 AND NOT is_deleted RETURNING ${VENDOR_PRODUCT}`,
+    [idParam(req), res.locals.vendor.id, delta]);
+  if (!row) throw notFound("Product");
+  res.json(row);
+});
+vendor.delete("/products/:id", async (req, res) => {
+  await deleteProduct(idParam(req), res.locals.vendor.id);
+  res.json({ ok: true });
+});
+vendor.post("/uploads", requireApprovedVendor, imageUpload, async (req, res) => {
+  res.status(201).json({ url: await savePublicImage(req.file) });
+});
+
+/* ---------- orders: unpaid UPI orders stay hidden until the admin verifies payment ---------- */
+const ORDER_SQL = `SELECT vo.*, 'SM' || (100000 + o.id) AS code, o.address, o.note, o.payment_method, o.payment_status,
+    CASE WHEN o.payment_method='cod' THEN vo.total ELSE 0 END AS collect_cash,
+    (SELECT json_agg(i ORDER BY i.id) FROM order_items i WHERE i.vendor_order_id = vo.id) AS items
+  FROM vendor_orders vo JOIN orders o ON o.id = vo.order_id WHERE vo.vendor_id=$1
+    AND (vo.status <> 'awaiting_payment') AND (o.payment_method = 'cod' OR o.payment_status = 'verified')`;
+const oneOrder = async (vendorId: number, id: number) => {
+  const o = await db.one(`${ORDER_SQL} AND vo.id=$2`, [vendorId, id]);
+  if (!o) throw notFound("Order");
+  return o;
+};
+const TABS: Record<string, string> = {
+  new: "'placed'", active: "'accepted','packed','out_for_delivery'", done: "'delivered','cancelled','refunded'",
+};
+vendor.get("/orders", async (req, res) => {
+  const q = z.object({ tab: z.enum(["new", "active", "done"]).default("new"), page: f.page }).parse(req.query);
+  const rows = await db.many(`${ORDER_SQL} AND vo.status IN (${TABS[q.tab]}) ORDER BY vo.id DESC LIMIT 31 OFFSET $2`, [res.locals.vendor.id, (q.page - 1) * 30]);
+  res.json({ items: rows.slice(0, 30), hasMore: rows.length > 30 });
+});
+vendor.get("/orders/:id", async (req, res) => { res.json(await oneOrder(res.locals.vendor.id, idParam(req))); });
+vendor.post("/orders/:id/status", async (req, res) => {
+  const { status } = z.object({ status: z.enum(["accepted", "packed", "out_for_delivery", "delivered"]) }).parse(req.body);
+  await advance(idParam(req), status, "vendor", res.locals.vendor.id);
+  res.json(await oneOrder(res.locals.vendor.id, idParam(req)));
+});
+vendor.post("/orders/:id/cancel", async (req, res) => {
+  const { reason } = z.object({ reason: f.text("Reason", 200) }).parse(req.body);
+  await cancelVendorOrder(idParam(req), "vendor", reason, res.locals.vendor.id);
+  res.json(await oneOrder(res.locals.vendor.id, idParam(req)));
+});

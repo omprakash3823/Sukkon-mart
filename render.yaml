@@ -1,0 +1,23 @@
+# Render Blueprint: hosts the API and the admin panel on the free plan. The database is a free Neon project.
+services:
+  - type: web
+    name: sukoon-mart
+    runtime: node
+    plan: free
+    region: singapore
+    branch: main
+    rootDir: backend
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - { key: NODE_ENV, value: production }
+      - { key: NODE_VERSION, value: "22" }
+      - { key: TRUST_PROXY, value: "1" }
+      - { key: OTP_PROVIDER, value: pin }
+      - { key: ADMIN_USERNAME, value: admin }
+      # Render asks for these. Never write them in this file.
+      - { key: DATABASE_URL, sync: false }
+      - { key: ADMIN_PASSWORD, sync: false }
+      - { key: OWNER_PHONE, sync: false }
+      - { key: TEST_PIN, sync: false }

@@ -1,0 +1,233 @@
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import type { AddressInfo } from "node:net";
+import type { Server } from "node:http";
+import pg from "pg";
+
+const base = process.env.TEST_DATABASE_SERVER ?? "postgres://sukoon:sukoon@127.0.0.1:5544";
+Object.assign(process.env, {
+  NODE_ENV: "test", DATABASE_URL: `${base}/sukoon_test`, UPLOAD_DIR: "./uploads/test",
+  ADMIN_USERNAME: "admin", ADMIN_PASSWORD: "test-password", OWNER_PHONE: "9000000001", OTP_PROVIDER: "console",
+});
+
+let server: Server, url: string, mod: typeof import("../src/db.js"), orders: typeof import("../src/services/orders.js");
+let admin = "", owner = "", shop2 = "", cust = "", other = "";
+let A = 0, B = 0, addressId = 0, ownId = 0, shop2Id = 0;
+
+type Res = { status: number; body: any };
+async function call(method: string, path: string, token = "", body?: unknown): Promise<Res> {
+  const form = body instanceof FormData;
+  const r = await fetch(url + path, {
+    method, headers: { ...(token && { authorization: `Bearer ${token}` }), ...(body && !form ? { "content-type": "application/json" } : {}) },
+    body: form ? (body as FormData) : body ? JSON.stringify(body) : undefined,
+  });
+  return { status: r.status, body: r.headers.get("content-type")?.includes("json") ? await r.json() : await r.arrayBuffer() };
+}
+async function ok(method: string, path: string, token = "", body?: unknown) {
+  const r = await call(method, path, token, body);
+  assert.ok(r.status < 300, `${method} ${path} -> ${r.status} ${JSON.stringify(r.body)}`);
+  return r.body;
+}
+async function login(phone: string) {
+  const { devOtp } = await ok("POST", "/auth/otp/request", "", { phone });
+  return (await ok("POST", "/auth/otp/verify", "", { phone, code: devOtp })).token as string;
+}
+const stock = async (id: number) => (await mod.db.one("SELECT stock FROM products WHERE id=$1", [id]))!.stock;
+const balance = async (v: number) => (await mod.db.one("SELECT coalesce(sum(amount),0) b FROM vendor_ledger WHERE vendor_id=$1", [v]))!.b;
+let key = 0;
+async function order(items: { productId: number; qty: number }[], paymentMethod: "cod" | "upi", token = cust, addr = addressId) {
+  const q = await ok("POST", "/cart/quote", "", { pincode: "110001", items });
+  return call("POST", "/orders", token, { addressId: addr, items, paymentMethod, expectedTotal: q.total, idempotencyKey: `test-key-${++key}` });
+}
+const deliver = async (voId: number, token: string) => {
+  for (const status of ["accepted", "packed", "out_for_delivery", "delivered"]) await ok("POST", `/vendor/orders/${voId}/status`, token, { status });
+};
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+function paymentForm(utr: string, bytes: Buffer = PNG) {
+  const fd = new FormData();
+  fd.set("utr", utr);
+  fd.set("image", new Blob([new Uint8Array(bytes)], { type: "image/png" }), "s.png");
+  return fd;
+}
+
+before(async () => {
+  const c = new pg.Client({ connectionString: `${base}/postgres` });
+  await c.connect();
+  await c.query("DROP DATABASE IF EXISTS sukoon_test WITH (FORCE)");
+  await c.query("CREATE DATABASE sukoon_test");
+  await c.end();
+  mod = await import("../src/db.js");
+  orders = await import("../src/services/orders.js");
+  await (await import("../src/migrations.js")).runMigrations();
+  server = (await import("../src/app.js")).createApp().listen(0);
+  await new Promise((r) => server.once("listening", r));
+  url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1`;
+
+  admin = (await ok("POST", "/admin/login", "", { username: "admin", password: "test-password" })).token;
+  owner = await login("9000000001"); shop2 = await login("9000000002"); cust = await login("9111111111"); other = await login("9222222222");
+  const area = await ok("POST", "/admin/areas", admin, { name: "CP", city: "Delhi", pincode: "110001", deliveryFee: 2501, freeAbove: 100000, minOrder: 1000, etaMinutes: 15 });
+  const cat = await ok("POST", "/admin/categories", admin, { name: "Veg" });
+  ownId = (await ok("GET", "/vendor/me", owner)).vendor.id;
+  await ok("PUT", `/admin/vendors/${ownId}`, admin, { storeName: "Own", address: "x", pincode: "110001", commissionBps: 0, areaIds: [area.id] });
+  A = (await ok("POST", "/vendor/products", owner, { categoryId: cat.id, name: "Tomato", unit: "1 kg", mrp: 5000, price: 4000, stock: 10 })).id;
+
+  const applied = await ok("POST", "/vendor/register", shop2, { storeName: "Shop2", ownerName: "S", address: "y", pincode: "110001" });
+  shop2Id = applied.vendor.id;
+  const product = { categoryId: cat.id, name: "Chips", unit: "90 g", mrp: 3333, price: 3333, stock: 10 };
+  assert.equal((await call("POST", "/vendor/products", shop2, product)).status, 403, "unapproved shop cannot sell");
+  await ok("POST", `/admin/vendors/${shop2Id}/status`, admin, { status: "approved" });
+  B = (await ok("POST", "/vendor/products", shop2, product)).id;
+  await ok("PUT", "/admin/settings", admin, { commissionBps: 1250, upiId: "sukoon@upi", upiName: "Sukoon Mart", codEnabled: true, upiEnabled: true, codCollector: "vendor", paymentWindowMinutes: 30, supportPhone: "" });
+  addressId = (await ok("POST", "/addresses", cust, { label: "Home", recipient: "C", phone: "9111111111", line1: "1 St", city: "Delhi", pincode: "110001" })).id;
+});
+after(async () => { server.close(); await mod.pool.end(); });
+
+test("OTP: wrong codes lock out, codes are single use", async () => {
+  const { devOtp } = await ok("POST", "/auth/otp/request", "", { phone: "9333333333" });
+  const wrong = devOtp === "111111" ? "222222" : "111111";
+  for (let i = 0; i < 5; i++) assert.equal((await call("POST", "/auth/otp/verify", "", { phone: "9333333333", code: wrong })).status, 400);
+  assert.equal((await call("POST", "/auth/otp/verify", "", { phone: "9333333333", code: devOtp })).body.error.code, "otp_expired");
+});
+
+test("permissions: roles and owners are isolated", async () => {
+  assert.equal((await call("GET", "/admin/dashboard", cust)).status, 401);
+  assert.equal((await call("GET", "/orders", admin)).status, 401);
+  assert.equal((await call("GET", "/vendor/dashboard", cust)).status, 403);
+  assert.equal((await call("DELETE", `/vendor/products/${A}`, shop2)).status, 404);
+  assert.equal((await call("POST", `/vendor/products/${A}/stock`, shop2, { delta: 5 })).status, 404);
+  const o = (await order([{ productId: A, qty: 1 }], "cod")).body;
+  assert.equal((await call("GET", `/orders/${o.id}`, other)).status, 404);
+  assert.equal((await call("POST", `/orders/${o.id}/cancel`, other, {})).status, 404);
+  assert.equal((await call("POST", `/vendor/orders/${o.vendorOrders[0].id}/status`, shop2, { status: "accepted" })).status, 404);
+  assert.equal((await order([{ productId: A, qty: 1 }], "cod", other)).status, 404, "cannot use someone else's address");
+  await ok("POST", `/orders/${o.id}/cancel`, cust, {});
+});
+
+test("COD multi-vendor order: split, commission, stock, ledger, settlement", async () => {
+  const [sA, sB, b0] = [await stock(A), await stock(B), await balance(shop2Id)];
+  const r = await order([{ productId: A, qty: 2 }, { productId: B, qty: 3 }], "cod");
+  assert.equal(r.status, 201);
+  const o = r.body;
+  assert.equal(o.subtotal, 8000 + 9999);
+  assert.equal(o.total, 17999 + 2501);
+  assert.equal(o.vendorOrders.length, 2);
+  assert.equal(o.vendorOrders.reduce((a: number, v: any) => a + v.total, 0), o.total, "parts add up to the order");
+  assert.equal(o.vendorOrders[0].commission, undefined, "customers never see commission");
+  assert.deepEqual([await stock(A), await stock(B)], [sA - 2, sB - 3]);
+
+  const vo = o.vendorOrders.find((v: any) => v.vendorId === shop2Id);
+  const seen = await ok("GET", `/vendor/orders/${vo.id}`, shop2);
+  assert.equal(seen.commission, 1250); // 12.5% of 9999 = 1249.875
+  assert.equal(seen.vendorEarning, 9999 - 1250);
+  assert.equal((await call("POST", `/vendor/orders/${vo.id}/status`, shop2, { status: "delivered" })).status, 409, "no skipping steps");
+  assert.equal(await balance(shop2Id), b0, "nothing booked before delivery");
+  // Changing the rate later must not touch an existing order.
+  await mod.db.run("UPDATE settings SET commission_bps=5000");
+  await deliver(vo.id, shop2);
+  await ok("POST", `/vendor/orders/${vo.id}/status`, shop2, { status: "delivered" }); // repeated tap
+  await mod.db.run("UPDATE settings SET commission_bps=1250");
+  assert.equal(await balance(shop2Id) - b0, -(1250 + vo.deliveryShare), "shop holds the cash, so it owes commission + delivery");
+  const owes = -(await balance(shop2Id));
+  assert.equal((await call("POST", `/admin/vendors/${shop2Id}/settle`, admin, { amount: owes + 1, note: "x" })).status, 400);
+  await ok("POST", `/admin/vendors/${shop2Id}/settle`, admin, { amount: owes, note: "cash" });
+  assert.equal(await balance(shop2Id), 0);
+
+  const mine = o.vendorOrders.find((v: any) => v.vendorId === ownId);
+  assert.equal((await ok("GET", `/vendor/orders/${mine.id}`, owner)).commission, 0, "own store pays no commission");
+});
+
+test("UPI: hidden until verified, UTR reuse blocked, refund reverses the books", async () => {
+  const o = (await order([{ productId: B, qty: 1 }], "upi")).body;
+  const vo = o.vendorOrders[0].id;
+  assert.match(o.upi.uri, /pa=sukoon%40upi.*am=58\.34/);
+  assert.equal((await call("GET", `/orders/${o.id}/upi-qr.png`, cust)).status, 200);
+  assert.equal((await call("GET", `/vendor/orders/${vo}`, shop2)).status, 404, "unpaid order hidden from the shop");
+  assert.equal((await call("POST", `/orders/${o.id}/payment`, cust, paymentForm("123456789012", Buffer.from("<script>")))).body.error.code, "bad_image");
+  assert.equal((await ok("POST", `/orders/${o.id}/payment`, cust, paymentForm("123456789012"))).paymentStatus, "submitted");
+  assert.equal((await call("POST", `/orders/${o.id}/cancel`, cust, {})).status, 409);
+
+  const pay = async () => (await ok("GET", "/admin/payments?status=submitted", admin)).items[0];
+  const p1 = await pay();
+  assert.equal((await call("GET", `/admin/payments/${p1.id}/screenshot`, cust)).status, 401);
+  assert.equal((await call("GET", `/admin/payments/${p1.id}/screenshot`, admin)).status, 200);
+  await ok("POST", `/admin/payments/${p1.id}/review`, admin, { approve: false, note: "not received" });
+  await ok("POST", `/orders/${o.id}/payment`, cust, paymentForm("123456789012")); // retry after rejection
+  await ok("POST", `/admin/payments/${(await pay()).id}/review`, admin, { approve: true });
+
+  const o2 = (await order([{ productId: B, qty: 1 }], "upi")).body;
+  assert.equal((await call("POST", `/orders/${o2.id}/payment`, cust, paymentForm("123456789012"))).body.error.code, "utr_used");
+  await ok("POST", `/orders/${o2.id}/cancel`, cust, {});
+
+  const b0 = await balance(shop2Id);
+  await deliver(vo, shop2);
+  assert.equal(await balance(shop2Id) - b0, 3333 - 417, "platform holds the money and owes the earning");
+  const commission = async () => (await ok("GET", "/admin/dashboard", admin)).commission;
+  const c0 = await commission();
+  await ok("POST", `/admin/vendor-orders/${vo}/refund`, admin, { reason: "damaged" });
+  assert.equal(await balance(shop2Id), b0);
+  assert.equal(await commission(), c0 - 417);
+  const refund = (await ok("GET", "/admin/refunds?status=pending", admin)).items[0];
+  assert.equal(refund.amount, 3333 + 2501);
+  await ok("POST", `/admin/refunds/${refund.id}/resolve`, admin, { status: "processed", reference: "UTR1" });
+  assert.equal((await call("POST", `/admin/refunds/${refund.id}/resolve`, admin, { status: "processed", reference: "UTR1" })).status, 404);
+});
+
+test("vendor cancels a paid order: stock back, refund queued", async () => {
+  const s = await stock(B);
+  const o = (await order([{ productId: B, qty: 2 }], "upi")).body;
+  await ok("POST", `/orders/${o.id}/payment`, cust, paymentForm("999999999999"));
+  const p = (await ok("GET", "/admin/payments?status=submitted", admin)).items[0];
+  await ok("POST", `/admin/payments/${p.id}/review`, admin, { approve: true });
+  await ok("POST", `/vendor/orders/${o.vendorOrders[0].id}/cancel`, shop2, { reason: "No stock" });
+  assert.equal(await stock(B), s);
+  const seen = await ok("GET", `/orders/${o.id}`, cust);
+  assert.equal(seen.status, "cancelled");
+  assert.equal(seen.vendorOrders[0].refund.amount, o.total);
+});
+
+test("unpaid UPI order expires and releases stock", async () => {
+  const s = await stock(A);
+  const o = (await order([{ productId: A, qty: 2 }], "upi")).body;
+  assert.equal(await stock(A), s - 2);
+  assert.equal(await orders.expireUnpaid(), 0);
+  await mod.db.run("UPDATE orders SET payment_due_at = now() - interval '1 minute' WHERE id=$1", [o.id]);
+  assert.equal(await orders.expireUnpaid(), 1);
+  assert.equal(await stock(A), s);
+  assert.equal((await call("POST", `/orders/${o.id}/payment`, cust, paymentForm("888888888888"))).body.error.code, "order_cancelled");
+});
+
+test("no overselling under concurrency; retries are idempotent; stale prices are rejected", async () => {
+  await mod.db.run("UPDATE products SET stock=5 WHERE id=$1", [A]);
+  const rs = await Promise.all(Array.from({ length: 12 }, () => order([{ productId: A, qty: 1 }], "cod")));
+  assert.equal(rs.filter((r) => r.status === 201).length, 5);
+  assert.equal(await stock(A), 0);
+
+  await mod.db.run("UPDATE products SET stock=5 WHERE id=$1", [A]);
+  const body = { addressId, items: [{ productId: A, qty: 1 }], paymentMethod: "cod", expectedTotal: 6501, idempotencyKey: "same-key-1" };
+  const same = await Promise.all([1, 2, 3].map(() => call("POST", "/orders", cust, body)));
+  assert.equal(new Set(same.map((r) => r.body.id)).size, 1);
+  assert.equal(await stock(A), 4);
+  assert.equal((await call("POST", "/orders", cust, { ...body, expectedTotal: 1, idempotencyKey: "same-key-2" })).body.error.code, "cart_changed");
+});
+
+test("catalogue respects area, search and shop state", async () => {
+  const list = async (qs: string) => (await ok("GET", `/products?${qs}`)).items.map((p: any) => p.name);
+  assert.deepEqual(await list("pincode=110001&q=tom"), ["Tomato"]);
+  assert.deepEqual(await list("pincode=110002"), []);
+  assert.deepEqual(await list("pincode=110001&q=%25"), [], "wildcards are escaped");
+  await ok("POST", `/admin/vendors/${shop2Id}/status`, admin, { status: "suspended" });
+  assert.deepEqual(await list("pincode=110001&q=chips"), []);
+  assert.equal((await call("GET", "/products?pincode=abc")).status, 400);
+});
+
+test("photos are stored in the database, and private ones are not public", async () => {
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  const { savePublicImage, savePrivateImage } = await import("../src/services/storage.js");
+  const file = { buffer: png } as Express.Multer.File;
+  const root = new URL(url).origin;
+  const open = await fetch(root + (await savePublicImage(file)));
+  assert.equal(open.status, 200);
+  assert.equal(open.headers.get("content-type"), "image/png");
+  assert.deepEqual(Buffer.from(await open.arrayBuffer()), png);
+  assert.equal((await fetch(`${root}/uploads/${await savePrivateImage(file)}`)).status, 404);
+});

@@ -1,0 +1,6 @@
+# Built apps contain a server address, and are rebuilt from source
+apk/
+.env
+*.jks
+*.keystore
+*.log

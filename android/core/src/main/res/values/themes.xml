@@ -1,0 +1,8 @@
+<resources>
+    <color name="launcher_background">#FFFFFF</color>
+    <style name="Theme.SukoonMart" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@android:color/white</item>
+        <item name="android:colorPrimary">#1F7A0C</item>
+        <item name="android:colorAccent">#1F7A0C</item>
+    </style>
+</resources>

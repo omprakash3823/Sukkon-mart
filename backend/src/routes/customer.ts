@@ -1,0 +1,146 @@
+import { Router } from "express";
+import QRCode from "qrcode";
+import { z } from "zod";
+import { db, type Row } from "../db.js";
+import { f, idParam, notFound } from "../lib/http.js";
+import { logout, requestOtp, requireUser, verifyOtp } from "../services/auth.js";
+import { findArea, home, PRODUCT_COLUMNS, searchProducts } from "../services/catalog.js";
+import { cancelByCustomer, getSettings, loadOrders, placeOrder, quote, submitPayment } from "../services/orders.js";
+import { imageUpload, savePrivateImage } from "../services/storage.js";
+import { otpLimiter } from "./limits.js";
+
+export const customer = Router();
+
+/* ---------- auth & profile (shared by the Customer and Vendor apps) ---------- */
+customer.post("/auth/otp/request", otpLimiter, async (req, res) => {
+  const { phone } = z.object({ phone: f.phone }).parse(req.body);
+  res.json({ ok: true, ...(await requestOtp(phone)) });
+});
+customer.post("/auth/otp/verify", otpLimiter, async (req, res) => {
+  const b = z.object({ phone: f.phone, code: z.string().regex(/^\d{6}$/, "Enter the 6-digit OTP") }).parse(req.body);
+  res.json(await verifyOtp(b.phone, b.code));
+});
+customer.post("/auth/logout", async (req, res) => {
+  await logout(req);
+  res.json({ ok: true });
+});
+customer.get("/me", requireUser, (_req, res) => { res.json(res.locals.user); });
+customer.patch("/me", requireUser, async (req, res) => {
+  const b = z.object({ name: f.text("Name", 80), email: z.union([z.literal(""), z.email("Enter a valid email")]).default("") }).parse(req.body);
+  res.json(await db.one("UPDATE users SET name=$2, email=$3 WHERE id=$1 RETURNING id, phone, name, email", [res.locals.user.id, b.name, b.email]));
+});
+
+/* ---------- catalogue (public) ---------- */
+const pinQuery = z.object({ pincode: f.pincode });
+customer.get("/areas", async (_req, res) => {
+  res.json(await db.many("SELECT id, name, city, pincode, eta_minutes FROM delivery_areas WHERE is_active ORDER BY city, name"));
+});
+customer.get("/areas/check", async (req, res) => {
+  const area = await findArea(pinQuery.parse(req.query).pincode);
+  res.json({ serviceable: !!area, area: area ?? null });
+});
+customer.get("/categories", async (_req, res) => {
+  res.json(await db.many("SELECT id, name, image_url FROM categories WHERE is_active ORDER BY sort_order, name"));
+});
+customer.get("/home", async (req, res) => { res.json(await home(pinQuery.parse(req.query).pincode)); });
+customer.get("/products", async (req, res) => {
+  const q = pinQuery.extend({
+    categoryId: z.coerce.number().int().positive().optional(), vendorId: z.coerce.number().int().positive().optional(),
+    q: z.string().trim().max(60).optional(), page: f.page,
+  }).parse(req.query);
+  res.json(await searchProducts(q));
+});
+customer.get("/products/:id", async (req, res) => {
+  const p = await db.one(
+    `SELECT ${PRODUCT_COLUMNS}, c.name AS category_name FROM products p JOIN vendors v ON v.id=p.vendor_id JOIN categories c ON c.id=p.category_id
+     WHERE p.id=$1 AND p.is_active AND NOT p.is_deleted AND NOT p.is_blocked AND v.status='approved' AND c.is_active`, [idParam(req)]);
+  if (!p) throw notFound("Product");
+  res.json(p);
+});
+
+/* ---------- addresses ---------- */
+const addressBody = z.object({
+  label: f.text("Label", 30), recipient: f.text("Name", 80), phone: f.phone, line1: f.text("Address", 250),
+  landmark: f.optText(120), city: f.text("City", 60), pincode: f.pincode, lat: f.lat, lng: f.lng,
+});
+const ADDRESS = `id, label, recipient, phone, line1, landmark, city, pincode, lat, lng,
+  EXISTS (SELECT 1 FROM delivery_areas d WHERE d.pincode = addresses.pincode AND d.is_active) AS serviceable`;
+const addressValues = (b: z.infer<typeof addressBody>) =>
+  [b.label, b.recipient, b.phone, b.line1, b.landmark, b.city, b.pincode, b.lat ?? null, b.lng ?? null];
+customer.get("/addresses", requireUser, async (_req, res) => {
+  res.json(await db.many(`SELECT ${ADDRESS} FROM addresses WHERE user_id=$1 ORDER BY id DESC`, [res.locals.user.id]));
+});
+customer.post("/addresses", requireUser, async (req, res) => {
+  res.status(201).json(await db.one(
+    `INSERT INTO addresses (label, recipient, phone, line1, landmark, city, pincode, lat, lng, user_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING ${ADDRESS}`, [...addressValues(addressBody.parse(req.body)), res.locals.user.id]));
+});
+customer.put("/addresses/:id", requireUser, async (req, res) => {
+  const row = await db.one(
+    `UPDATE addresses SET label=$1, recipient=$2, phone=$3, line1=$4, landmark=$5, city=$6, pincode=$7, lat=$8, lng=$9
+     WHERE id=$10 AND user_id=$11 RETURNING ${ADDRESS}`, [...addressValues(addressBody.parse(req.body)), idParam(req), res.locals.user.id]);
+  if (!row) throw notFound("Address");
+  res.json(row);
+});
+customer.delete("/addresses/:id", requireUser, async (req, res) => {
+  if (!(await db.run("DELETE FROM addresses WHERE id=$1 AND user_id=$2", [idParam(req), res.locals.user.id]))) throw notFound("Address");
+  res.json({ ok: true });
+});
+
+/* ---------- cart & orders ---------- */
+const cartItems = z.array(z.object({ productId: z.number().int().positive().max(2147483647), qty: z.number().int().min(1).max(50) }))
+  .min(1, "Your cart is empty").max(60)
+  .refine((a) => new Set(a.map((i) => i.productId)).size === a.length, "Duplicate items in cart");
+customer.post("/cart/quote", async (req, res) => {
+  const b = z.object({ pincode: f.pincode, items: cartItems }).parse(req.body);
+  res.json(await quote(b.pincode, b.items));
+});
+
+async function withUpi(order: Row) {
+  const s = await getSettings();
+  return {
+    ...order, supportPhone: s.supportPhone,
+    upi: order.paymentMethod === "upi" && order.status === "awaiting_payment"
+      ? { id: s.upiId, name: s.upiName, uri: upiUri(s, order), qrUrl: s.upiQrUrl } : null,
+  };
+}
+const upiUri = (s: Row, order: Row) =>
+  `upi://pay?pa=${encodeURIComponent(s.upiId)}&pn=${encodeURIComponent(s.upiName)}&am=${(order.total / 100).toFixed(2)}&cu=INR&tn=${order.code}`;
+async function ownOrder(id: number, userId: number): Promise<Row> {
+  const [o] = await loadOrders("o.id=$1 AND o.user_id=$2", [id, userId], { audience: "customer" });
+  if (!o) throw notFound("Order");
+  return withUpi(o);
+}
+
+customer.post("/orders", requireUser, async (req, res) => {
+  const b = z.object({
+    addressId: z.number().int().positive(), items: cartItems, paymentMethod: z.enum(["cod", "upi"]),
+    expectedTotal: f.paise, idempotencyKey: z.string().min(8).max(64), note: f.optText(200),
+  }).parse(req.body);
+  res.status(201).json(await ownOrder(await placeOrder(res.locals.user.id, b), res.locals.user.id));
+});
+customer.get("/orders", requireUser, async (req, res) => {
+  const page = f.page.parse(req.query.page);
+  const rows = await loadOrders("o.user_id=$1", [res.locals.user.id], { audience: "customer", limit: 21, offset: (page - 1) * 20 });
+  res.json({ items: rows.slice(0, 20), hasMore: rows.length > 20 });
+});
+customer.get("/orders/:id", requireUser, async (req, res) => { res.json(await ownOrder(idParam(req), res.locals.user.id)); });
+customer.get("/orders/:id/upi-qr.png", requireUser, async (req, res) => {
+  const o = await ownOrder(idParam(req), res.locals.user.id) as Row;
+  if (!o.upi) throw notFound("QR code");
+  res.type("png").send(await QRCode.toBuffer(o.upi.uri, { width: 600, margin: 2 }));
+});
+customer.post("/orders/:id/payment", requireUser, imageUpload, async (req, res) => {
+  const { utr } = z.object({
+    utr: z.string({ error: "Enter the UTR / reference number" }).trim().toUpperCase().regex(/^[A-Z0-9]{10,24}$/, "Enter a valid UTR / reference number (usually 12 digits)"),
+  }).parse(req.body);
+  const id = idParam(req);
+  await ownOrder(id, res.locals.user.id); // reject strangers before writing a file
+  await submitPayment(id, res.locals.user.id, utr, req.file ? await savePrivateImage(req.file) : null);
+  res.json(await ownOrder(id, res.locals.user.id));
+});
+customer.post("/orders/:id/cancel", requireUser, async (req, res) => {
+  const id = idParam(req);
+  await cancelByCustomer(id, res.locals.user.id, f.optText(200).parse(req.body?.reason) || "Cancelled by customer");
+  res.json(await ownOrder(id, res.locals.user.id));
+});

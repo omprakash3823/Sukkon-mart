@@ -1,0 +1,110 @@
+package com.sukoonmart.core.net
+
+import kotlinx.serialization.Serializable
+
+// All money values are integer paise, exactly as the server stores them.
+
+@Serializable data class Ok(val ok: Boolean = true)
+@Serializable data class ErrorBody(val error: ErrorInfo)
+@Serializable data class ErrorInfo(val code: String, val message: String)
+@Serializable data class Page<T>(val items: List<T>, val hasMore: Boolean = false)
+
+@Serializable data class OtpRequest(val phone: String)
+@Serializable data class OtpSent(val devOtp: String? = null)
+@Serializable data class OtpVerify(val phone: String, val code: String)
+@Serializable data class User(val id: Int, val phone: String, val name: String = "", val email: String = "")
+@Serializable data class LoginResult(val token: String, val user: User)
+@Serializable data class ProfileUpdate(val name: String, val email: String)
+
+@Serializable data class Area(val id: Int, val name: String, val city: String, val pincode: String, val etaMinutes: Int)
+@Serializable data class AreaCheck(val serviceable: Boolean, val area: Area? = null)
+@Serializable data class Category(val id: Int, val name: String, val imageUrl: String? = null)
+@Serializable data class Product(
+    val id: Int, val name: String, val unit: String, val mrp: Int, val price: Int, val stock: Int,
+    val description: String = "", val imageUrl: String? = null, val categoryId: Int = 0, val categoryName: String = "",
+    val vendorId: Int = 0, val vendorName: String = "", val vendorOpen: Boolean = true,
+) {
+    val discountPercent get() = if (mrp > price) (mrp - price) * 100 / mrp else 0
+    val available get() = stock > 0 && vendorOpen
+}
+@Serializable data class HomeSection(val category: Category, val products: List<Product>)
+@Serializable data class Home(val area: Area? = null, val categories: List<Category>, val deals: List<Product>, val sections: List<HomeSection>)
+
+@Serializable data class AddressInput(
+    val label: String, val recipient: String, val phone: String, val line1: String, val landmark: String,
+    val city: String, val pincode: String, val lat: Double? = null, val lng: Double? = null,
+)
+@Serializable data class Address(
+    val id: Int = 0, val label: String = "", val recipient: String = "", val phone: String = "", val line1: String = "", val landmark: String = "",
+    val city: String = "", val pincode: String = "", val lat: Double? = null, val lng: Double? = null, val serviceable: Boolean = true,
+) {
+    val oneLine get() = listOf(line1, landmark, city, pincode).filter { it.isNotBlank() }.joinToString(", ")
+}
+
+@Serializable data class CartItem(val productId: Int, val qty: Int)
+@Serializable data class QuoteRequest(val pincode: String, val items: List<CartItem>)
+@Serializable data class QuoteLine(val productId: Int, val qty: Int, val product: Product? = null, val lineTotal: Int, val problem: String? = null)
+@Serializable data class Quote(
+    val items: List<QuoteLine>, val subtotal: Int, val savings: Int, val deliveryFee: Int, val total: Int, val minOrder: Int,
+    val freeAbove: Int? = null, val etaMinutes: Int, val codEnabled: Boolean, val upiEnabled: Boolean, val canCheckout: Boolean,
+)
+@Serializable data class PlaceOrder(
+    val addressId: Int, val items: List<CartItem>, val paymentMethod: String, val expectedTotal: Int, val idempotencyKey: String, val note: String,
+)
+
+@Serializable data class OrderItem(
+    val id: Int, val name: String, val unit: String, val imageUrl: String? = null, val mrp: Int, val price: Int, val qty: Int, val lineTotal: Int,
+)
+@Serializable data class OrderEvent(val status: String, val note: String = "", val createdAt: String)
+@Serializable data class Refund(val amount: Int, val status: String, val reference: String = "")
+@Serializable data class ShopOrder(
+    val id: Int, val status: String, val storeName: String, val storePhone: String = "", val subtotal: Int, val deliveryShare: Int, val total: Int,
+    val cancelReason: String = "", val items: List<OrderItem>, val events: List<OrderEvent> = emptyList(), val refund: Refund? = null,
+)
+@Serializable data class Payment(val utr: String, val status: String, val note: String = "")
+@Serializable data class UpiDetails(val id: String, val name: String, val uri: String, val qrUrl: String? = null)
+@Serializable data class Order(
+    val id: Int, val code: String, val status: String, val createdAt: String, val address: Address, val subtotal: Int, val deliveryFee: Int, val total: Int,
+    val payable: Int, val paymentMethod: String, val paymentStatus: String, val paymentDueAt: String? = null, val etaMinutes: Int, val note: String = "",
+    val vendorOrders: List<ShopOrder>, val payment: Payment? = null, val upi: UpiDetails? = null, val supportPhone: String = "",
+) {
+    /** True while the customer still has to send payment details. */
+    val needsPayment get() = status == "awaiting_payment" && (paymentStatus == "awaiting" || paymentStatus == "rejected")
+    val isOpen get() = status !in listOf("delivered", "cancelled", "refunded")
+}
+
+/* ---------- vendor app ---------- */
+@Serializable data class ShopArea(val name: String, val pincode: String)
+@Serializable data class Shop(
+    val id: Int, val storeName: String, val ownerName: String, val address: String, val pincode: String, val lat: Double? = null, val lng: Double? = null,
+    val gstin: String = "", val fssai: String = "", val payoutUpi: String = "", val status: String, val statusNote: String = "",
+    val isOpen: Boolean, val isPlatformStore: Boolean = false, val effectiveCommissionBps: Int = 0, val areas: List<ShopArea> = emptyList(),
+)
+@Serializable data class ShopResult(val vendor: Shop? = null)
+@Serializable data class ShopInput(
+    val storeName: String, val ownerName: String, val address: String, val pincode: String, val lat: Double? = null, val lng: Double? = null,
+    val gstin: String, val fssai: String, val payoutUpi: String,
+)
+@Serializable data class OpenInput(val isOpen: Boolean)
+@Serializable data class Dashboard(
+    val newOrders: Int, val activeOrders: Int, val products: Int, val lowStock: Int, val todaySales: Long, val totalSales: Long,
+    val totalCommission: Long, val totalEarnings: Long, val balance: Long,
+)
+@Serializable data class LedgerEntry(val id: Int, val type: String, val amount: Int, val note: String = "", val createdAt: String, val orderCode: String? = null)
+@Serializable data class VendorProduct(
+    val id: Int, val categoryId: Int, val name: String, val description: String = "", val unit: String, val mrp: Int, val price: Int, val stock: Int,
+    val imageUrl: String? = null, val isActive: Boolean = true, val isBlocked: Boolean = false,
+)
+@Serializable data class ProductInput(
+    val categoryId: Int, val name: String, val description: String, val unit: String, val mrp: Int, val price: Int, val stock: Int,
+    val imageUrl: String?, val isActive: Boolean,
+)
+@Serializable data class StockDelta(val delta: Int)
+@Serializable data class Uploaded(val url: String)
+@Serializable data class VendorOrder(
+    val id: Int, val code: String, val status: String, val createdAt: String, val address: Address, val note: String = "", val paymentMethod: String,
+    val collectCash: Int, val subtotal: Int, val total: Int, val commissionBps: Int, val commission: Int, val vendorEarning: Int,
+    val cancelReason: String = "", val items: List<OrderItem>,
+)
+@Serializable data class StatusInput(val status: String)
+@Serializable data class ReasonInput(val reason: String)
