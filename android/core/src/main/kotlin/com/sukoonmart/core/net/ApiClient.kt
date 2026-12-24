@@ -19,7 +19,7 @@ class ApiClient(session: Session) {
 
     val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS) // a sleeping free server needs about a minute to wake
         .addInterceptor { chain ->
             val token = session.token.value
             val ours = chain.request().url.host == base.host && chain.request().url.port == base.port

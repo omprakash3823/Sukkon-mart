@@ -13,7 +13,7 @@ services:
     envVars:
       - { key: NODE_ENV, value: production }
       - { key: NODE_VERSION, value: "22" }
-      - { key: TRUST_PROXY, value: "1" }
+      - { key: TRUST_PROXY, value: "3" } # Render puts three proxies in front of the server
       - { key: OTP_PROVIDER, value: pin }
       - { key: ADMIN_USERNAME, value: admin }
       # Render asks for these. Never write them in this file.
