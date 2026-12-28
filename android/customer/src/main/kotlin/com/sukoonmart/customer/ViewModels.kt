@@ -134,7 +134,7 @@ class OrderVm(app: Application, state: SavedStateHandle) : BaseVm(app) {
 class ProfileVm(app: Application) : BaseVm(app) {
     private val account = app.sukoon.account
     val user = Loader(viewModelScope) { account.me() }.also { it.refresh() }
-    fun save(name: String, email: String, onDone: () -> Unit) = action { user.set(account.updateMe(ProfileUpdate(name, email))); onDone() }
+    fun save(name: String, onDone: () -> Unit) = action { user.set(account.updateMe(ProfileUpdate(name))); onDone() }
     fun logout() = viewModelScope.launch {
         runCatching { account.logout() }
         getApplication<Application>().sukoon.session.logout()

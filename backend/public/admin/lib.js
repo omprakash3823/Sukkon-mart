@@ -80,7 +80,7 @@ function control(f) {
   if (f.type === "checks") return h("div", { className: "checks" }, f.options.length ? f.options.map(([val, text]) => h("label", {}, h("input", { type: "checkbox", name: f.name, value: val, checked: v.includes(val) }), " ", text)) : "None yet");
   if (f.type === "image") return h("div", {}, v && h("img", { src: v, alt: "", className: "preview" }), h("input", { type: "file", name: f.name, accept: "image/png,image/jpeg,image/webp" }), v && h("label", {}, h("input", { type: "checkbox", name: `${f.name}__clear` }), " Remove image"));
   const scaled = f.type === "money" || f.type === "percent", numeric = scaled || f.type === "number" || f.type === "decimal";
-  return h("input", { type: numeric ? "number" : f.type ?? "text", name: f.name, step: scaled ? "0.01" : f.type === "decimal" ? "any" : numeric ? "1" : null, min: numeric && f.type !== "decimal" ? "0" : null, required: f.required, autocomplete: "off", value: v == null ? "" : scaled ? v / 100 : v });
+  return h("input", { type: numeric ? "number" : f.type ?? "text", name: f.name, step: scaled ? "0.01" : f.type === "decimal" ? "any" : numeric ? "1" : null, min: numeric && f.type !== "decimal" ? "0" : null, required: f.required, autocomplete: f.type === "password" ? "new-password" : "off", placeholder: f.placeholder, value: v == null ? "" : scaled ? v / 100 : v });
 }
 async function read(form, f) {
   const el = form.elements[f.name];

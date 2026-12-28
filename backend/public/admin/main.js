@@ -6,7 +6,7 @@ function login() {
   const form = formEl([{ name: "username", label: "Username", required: true }, { name: "password", label: "Password", type: "password", required: true }], "Log in", async (b) => {
     session.set((await api.post("/login", b)).token); start();
   });
-  form.prepend(h("img", { src: "logo.png", alt: "", className: "mark" }), h("img", { src: "wordmark.png", alt: "Sukoon Mart", className: "word" }));
+  form.prepend(h("img", { src: "logo.png", alt: "Sukoon Mart", className: "mark" }));
   app.replaceChildren(h("div", { className: "login" }, form));
 }
 let turn = 0;
@@ -25,7 +25,7 @@ async function counts() {
   if (d) for (const el of document.querySelectorAll(".count")) { el.textContent = d[el.dataset.key]; el.hidden = !d[el.dataset.key]; }
 }
 function start() {
-  app.replaceChildren(h("div", { className: "shell" }, h("nav", { className: "side", "aria-label": "Main" }, h("img", { src: "wordmark.png", alt: "Sukoon Mart" }),
+  app.replaceChildren(h("div", { className: "shell" }, h("nav", { className: "side", "aria-label": "Main" }, h("img", { src: "logo.png", alt: "Sukoon Mart" }),
     Object.entries(pages).map(([k, [name, , count]]) => { const a = h("a", { href: `#${k}` }, name); if (count) { const c = h("span", { className: "count", hidden: true }); c.dataset.key = count; a.append(c); } return a; }),
     button("Log out", async () => { await api.post("/logout").catch(() => {}); session.set(null); login(); }, "")), h("main", {})));
   show();

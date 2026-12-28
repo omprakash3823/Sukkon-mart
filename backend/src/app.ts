@@ -20,6 +20,9 @@ export function createApp() {
   app.get("/health", async (_req, res) => { await db.one("SELECT 1"); res.json({ ok: true }); });
 
   app.get("/uploads/:name", (req, res) => sendImage(res, req.params.name, true));
+  app.get("/logo.png", (_req, res) => { // shown inside emails, so other sites may load it
+    res.set("Cross-Origin-Resource-Policy", "cross-origin").sendFile(path.resolve("public/admin/logo.png"), { maxAge: "7d" });
+  });
   app.use("/seed", express.static(path.resolve("seed-images"), { index: false }));
   app.use("/admin", express.static(path.resolve("public/admin")));
   app.get("/", (_req, res) => res.redirect("/admin/"));

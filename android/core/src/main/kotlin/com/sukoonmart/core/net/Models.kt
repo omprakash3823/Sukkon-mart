@@ -9,12 +9,16 @@ import kotlinx.serialization.Serializable
 @Serializable data class ErrorInfo(val code: String, val message: String)
 @Serializable data class Page<T>(val items: List<T>, val hasMore: Boolean = false)
 
-@Serializable data class OtpRequest(val phone: String)
-@Serializable data class OtpSent(val devOtp: String? = null)
-@Serializable data class OtpVerify(val phone: String, val code: String)
+@Serializable data class LoginInput(val login: String, val password: String)
+/** Sent twice: without a code to get one by email, then with it. */
+@Serializable data class SignupInput(val name: String, val phone: String, val email: String, val password: String, val seller: Boolean, val code: String = "")
+@Serializable data class EmailInput(val email: String)
+@Serializable data class ResetInput(val email: String, val code: String, val password: String)
+/** [devCode] is only filled in by a development server without email. */
+@Serializable data class CodeSent(val devCode: String? = null)
 @Serializable data class User(val id: Int, val phone: String, val name: String = "", val email: String = "")
 @Serializable data class LoginResult(val token: String, val user: User)
-@Serializable data class ProfileUpdate(val name: String, val email: String)
+@Serializable data class ProfileUpdate(val name: String)
 
 @Serializable data class Area(val id: Int, val name: String, val city: String, val pincode: String, val etaMinutes: Int)
 @Serializable data class AreaCheck(val serviceable: Boolean, val area: Area? = null)

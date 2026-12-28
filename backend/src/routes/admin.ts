@@ -2,7 +2,9 @@ import { Router } from "express";
 import { z } from "zod";
 import { db, tx } from "../db.js";
 import { badRequest, f, idParam, notFound } from "../lib/http.js";
-import { adminLogin, logout, requireAdmin } from "../services/auth.js";
+import { adminLogin, logout, requireAdmin, setLoginEmail } from "../services/auth.js";
+import { testEmail } from "../services/emails.js";
+import { mailProblem, mailStatus, saveMailSettings, sendMail } from "../services/mailer.js";
 import { advance, cancelVendorOrder, getSettings, loadOrders, refundDelivered, reviewPayment } from "../services/orders.js";
 import { deleteProduct, productBody, updateProduct } from "../services/products.js";
 import { imageUpload, savePublicImage, sendImage } from "../services/storage.js";
@@ -47,14 +49,19 @@ admin.get("/dashboard", async (_req, res) => {
 admin.get("/customers", async (req, res) => {
   const { q, page } = listQuery.parse(req.query);
   res.json(paged(await db.many(
-    `SELECT u.id, u.phone, u.name, u.email, u.is_blocked, u.created_at, count(o.id) AS orders,
+    `SELECT u.id, u.phone, u.name, u.email, u.email_verified_at IS NOT NULL AS can_log_in, u.is_blocked, u.created_at, count(o.id) AS orders,
        EXISTS (SELECT 1 FROM vendors v WHERE v.owner_user_id=u.id) AS is_vendor
-     FROM users u LEFT JOIN orders o ON o.user_id=u.id WHERE u.phone LIKE $1 OR u.name ILIKE $1
+     FROM users u LEFT JOIN orders o ON o.user_id=u.id WHERE u.phone LIKE $1 OR u.name ILIKE $1 OR u.email ILIKE $1
      GROUP BY u.id ORDER BY u.id DESC LIMIT ${LIMIT + 1} OFFSET $2`, [like(q), (page - 1) * LIMIT])));
 });
 admin.post("/customers/:id/block", async (req, res) => {
   const { blocked } = z.object({ blocked: z.boolean() }).parse(req.body);
   mustChange(await db.run("UPDATE users SET is_blocked=$2 WHERE id=$1", [idParam(req), blocked]), "Customer");
+  res.json({ ok: true });
+});
+
+admin.post("/customers/:id/email", async (req, res) => {
+  mustChange(await setLoginEmail(idParam(req), z.object({ email: f.email }).parse(req.body).email), "Customer");
   res.json({ ok: true });
 });
 
@@ -239,4 +246,21 @@ admin.put("/settings", async (req, res) => {
     `UPDATE settings SET commission_bps=$1, upi_id=$2, upi_name=$3, upi_qr_url=$4, cod_enabled=$5, upi_enabled=$6, cod_collector=$7, payment_window_minutes=$8, support_phone=$9`,
     [b.commissionBps, b.upiId, b.upiName, b.upiQrUrl ?? null, b.codEnabled, b.upiEnabled, b.codCollector, b.paymentWindowMinutes, b.supportPhone]);
   res.json(await getSettings());
+});
+
+/* ---------- outgoing email ---------- */
+admin.get("/mail", async (_req, res) => { res.json(await mailStatus()); });
+admin.put("/mail", async (req, res) => {
+  await saveMailSettings(z.object({
+    provider: z.enum(["brevo", "gmail", "smtp"]), fromEmail: f.email,
+    smtpHost: z.string().trim().max(200).regex(/^[\w.\-]*$/, "Enter only the server name, e.g. smtp.example.com").default(""),
+    smtpPort: z.number({ error: "Enter the port" }).int().min(1).max(65535).default(587), smtpUser: f.optText(200), secret: z.string().max(500).default(""),
+  }).parse(req.body));
+  res.json(await mailStatus());
+});
+admin.post("/mail/test", async (req, res) => {
+  const { to } = z.object({ to: f.email }).parse(req.body);
+  if (!(await mailStatus()).configured) throw badRequest("mail_not_ready", "Save your email settings first");
+  try { await sendMail(testEmail(to)); } catch (e) { console.error("test email failed", e); throw badRequest("mail_failed", mailProblem(e)); }
+  res.json({ ok: true });
 });

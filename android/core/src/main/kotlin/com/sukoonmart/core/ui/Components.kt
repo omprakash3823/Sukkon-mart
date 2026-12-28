@@ -21,6 +21,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -44,11 +46,17 @@ fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifi
 fun Field(
     value: String, onChange: (String) -> Unit, label: String, modifier: Modifier = Modifier, keyboard: KeyboardType = KeyboardType.Text,
     max: Int = 250, singleLine: Boolean = true, help: String? = null, prefix: String? = null, digitsOnly: Boolean = false,
-) = OutlinedTextField(
-    value, { new -> (if (digitsOnly) new.filter(Char::isDigit) else new).let { if (it.length <= max) onChange(it) } },
-    modifier.fillMaxWidth(), label = { Text(label) }, singleLine = singleLine, shape = MaterialTheme.shapes.medium,
-    keyboardOptions = KeyboardOptions(keyboardType = keyboard), supportingText = help?.let { { Text(it) } }, prefix = prefix?.let { { Text(it) } },
-)
+    secret: Boolean = false,
+) {
+    var hidden by remember { mutableStateOf(secret) }
+    OutlinedTextField(
+        value, { new -> (if (digitsOnly) new.filter(Char::isDigit) else new).let { if (it.length <= max) onChange(it) } },
+        modifier.fillMaxWidth(), label = { Text(label) }, singleLine = singleLine, shape = MaterialTheme.shapes.medium,
+        keyboardOptions = KeyboardOptions(keyboardType = if (secret) KeyboardType.Password else keyboard), supportingText = help?.let { { Text(it) } }, prefix = prefix?.let { { Text(it) } },
+        visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
+        trailingIcon = if (secret) ({ TextButton({ hidden = !hidden }) { Text(if (hidden) "Show" else "Hide") } }) else null,
+    )
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

@@ -20,6 +20,8 @@ export const idParam = (req: Request, name = "id"): number => {
 /** Reusable field schemas. */
 export const f = {
   phone: z.string().trim().regex(/^[6-9]\d{9}$/, "Enter a valid 10-digit mobile number"),
+  email: z.string().trim().toLowerCase().max(120).pipe(z.email("Enter a valid email")),
+  password: z.string({ error: "Password is required" }).min(8, "Use at least 8 characters for your password").max(128, "Password is too long"),
   pincode: z.string().trim().regex(/^[1-9]\d{5}$/, "Enter a valid 6-digit pincode"),
   text: (label: string, max = 120) => z.string({ error: `${label} is required` }).trim().min(1, `${label} is required`).max(max, `${label} is too long`),
   optText: (max = 300) => z.string().trim().max(max).default(""),

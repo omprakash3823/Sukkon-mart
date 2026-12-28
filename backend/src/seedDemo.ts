@@ -2,6 +2,7 @@
 import { config } from "./config.js";
 import { db, pool, tx } from "./db.js";
 import { runMigrations } from "./migrations.js";
+import { hashPassword } from "./services/auth.js";
 
 if (config.isProd) throw new Error("Demo data is not allowed in production");
 await runMigrations();
@@ -39,7 +40,8 @@ if (await db.one("SELECT 1 FROM products")) {
     await t.run(`INSERT INTO delivery_areas (name, city, pincode, delivery_fee, free_above, min_order, eta_minutes) VALUES
       ('Connaught Place','New Delhi','110001',2500,19900,4900,15), ('Lajpat Nagar','New Delhi','110024',2500,29900,9900,20),
       ('Sector 18','Noida','201301',3000,29900,9900,25) ON CONFLICT DO NOTHING`);
-    const user = await t.one(`INSERT INTO users (phone, name) VALUES ('9000000002','Demo Vendor') ON CONFLICT (phone) DO UPDATE SET phone=excluded.phone RETURNING id`);
+    const user = await t.one(`INSERT INTO users (phone, name, email, email_verified_at, password_hash) VALUES ('9000000002','Demo Vendor','vendor@example.com',now(),$1)
+      ON CONFLICT (phone) DO UPDATE SET email=excluded.email, email_verified_at=now(), password_hash=excluded.password_hash RETURNING id`, [hashPassword("demo-vendor")]);
     const kirana = await t.one(`INSERT INTO vendors (owner_user_id, store_name, owner_name, address, pincode, status)
       VALUES ($1,'Demo Kirana','Demo Vendor','12 Main Market','110001','approved') RETURNING id`, [user!.id]);
     const own = await t.one("SELECT id FROM vendors WHERE is_platform_store");
@@ -49,6 +51,6 @@ if (await db.one("SELECT 1 FROM products")) {
       await t.run(`INSERT INTO products (vendor_id, category_id, name, unit, mrp, price, stock, image_url, description) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
         [shop === "own" ? own!.id : kirana!.id, catIds[c], name, unit, mrp * 100, price * 100, stock, `/seed/${img}.png`, `${name}, ${unit}. Demo product.`]);
   });
-  console.log("Demo data added. Pincode 110001 has both shops. Demo vendor login: 9000000002");
+  console.log("Demo data added. Pincode 110001 has both shops. Demo vendor login: 9000000002, password demo-vendor");
 }
 await pool.end();

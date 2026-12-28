@@ -150,9 +150,9 @@ const areas = simple({
 });
 
 const customers = list({
-  title: "Customers", path: "/customers", search: "Name or mobile",
-  render: (rows, draw) => table([["Customer", (u) => [h("b", {}, u.name || "No name"), h("small", {}, u.email)]], ["Mobile", (u) => u.phone], ["Joined", (u) => when(u.createdAt)], ["Status", (u) => [pill(u.isBlocked ? "blocked" : "active"), u.isVendor && [" ", pill("", "Vendor")]]], ["Orders", (u) => u.orders, true],
-    ["", (u) => actions(button(u.isBlocked ? "Unblock" : "Block", () => confirmDialog(u.isBlocked ? "Unblock customer?" : "Block customer?", u.isBlocked ? "They can log in and order again." : `They are signed out and cannot log in.${u.isVendor ? " They also can't manage their shop." : ""}`, u.isBlocked ? "Unblock" : "Block", () => api.post(`/customers/${u.id}/block`, { blocked: !u.isBlocked }).then(done("Customer updated", draw))), u.isBlocked ? "small" : "small danger"))]], rows, "No customers found"),
+  title: "Customers", path: "/customers", search: "Name, mobile or email",
+  render: (rows, draw) => table([["Customer", (u) => [h("b", {}, u.name || "No name"), h("small", {}, u.email), !u.canLogIn && h("small", {}, "Can't log in: no confirmed email")]], ["Mobile", (u) => u.phone], ["Joined", (u) => when(u.createdAt)], ["Status", (u) => [pill(u.isBlocked ? "blocked" : "active"), u.isVendor && [" ", pill("", "Vendor")]]], ["Orders", (u) => u.orders, true],
+    ["", (u) => actions(button("Login email", () => formDialog(`Login email for ${u.name || u.phone}`, [{ name: "email", label: "Email (check that it is really theirs)", type: "email", value: u.email, required: true }], "Save", (b) => api.post(`/customers/${u.id}/email`, b).then(done("Email saved. They can now use Forgot password.", draw)))), button(u.isBlocked ? "Unblock" : "Block", () => confirmDialog(u.isBlocked ? "Unblock customer?" : "Block customer?", u.isBlocked ? "They can log in and order again." : `They are signed out and cannot log in.${u.isVendor ? " They also can't manage their shop." : ""}`, u.isBlocked ? "Unblock" : "Block", () => api.post(`/customers/${u.id}/block`, { blocked: !u.isBlocked }).then(done("Customer updated", draw))), u.isBlocked ? "small" : "small danger"))]], rows, "No customers found"),
 });
 
 async function settings(reload) {
@@ -167,4 +167,35 @@ async function settings(reload) {
   ], "Save settings", (b) => api.put("/settings", b).then(done("Settings saved", reload))))];
 }
 
-export const pages = { dashboard: ["Dashboard", dashboard], orders: ["Orders", orders], payments: ["Payments", payments, "paymentsToVerify"], refunds: ["Refunds", refunds, "refundsPending"], vendors: ["Vendors", vendors, "vendorsPending"], products: ["Products", products], categories: ["Categories", categories], areas: ["Delivery areas", areas], customers: ["Customers", customers], settings: ["Settings", settings] };
+/* ---------- outgoing email ---------- */
+async function email(reload) {
+  const m = await api.get("/mail"), saved = m.source === "admin", keep = saved ? "Leave empty to keep the saved one." : "";
+  const form = formEl([
+    { name: "provider", label: "Send emails with", type: "select", value: m.provider ?? "brevo", options: [["brevo", "Brevo (works on Render's free plan)"], ["gmail", "Gmail"], ["smtp", "Other mail server (SMTP)"]] },
+    { name: "fromEmail", label: "Your sending email address", type: "email", value: m.fromEmail, required: true, placeholder: "you@gmail.com" },
+    { name: "smtpHost", label: "SMTP server", value: m.smtpHost, placeholder: "smtp.example.com" }, { name: "smtpPort", label: "Port", type: "number", value: m.smtpPort ?? 587, help: "Usually 587, or 465." },
+    { name: "smtpUser", label: "Username", value: m.smtpUser, help: "Usually your full email address." },
+    { name: "secret", label: "Password", type: "password", help: " " },
+  ], "Save email settings", (b) => api.put("/mail", { ...b, smtpPort: b.smtpPort ?? 587 }).then(done("Email settings saved. Now send a test email.", reload)));
+  const guide = {
+    brevo: ["Brevo API key", ["Create a free account on brevo.com.", "In Senders, add and verify the email address you want to send from.", "In SMTP & API > API keys, create a key and paste it below."]],
+    gmail: ["Gmail app password", ["Turn on 2-Step Verification in your Google account.", "Open myaccount.google.com/apppasswords and create an app password.", "Paste the 16 letters below. Your normal Gmail password will not work.", "Gmail does not work on Render's free plan. Use Brevo there."]],
+    smtp: ["Password", ["Your email or hosting company gives you these details.", "SMTP does not work on Render's free plan. Use Brevo there."]],
+  };
+  const el = form.elements, steps = h("ol", { className: "steps" });
+  const show = () => {
+    const [name, lines] = guide[el.provider.value];
+    for (const k of ["smtpHost", "smtpPort", "smtpUser"]) el[k].closest(".field").hidden = el.provider.value !== "smtp";
+    el.secret.closest(".field").firstChild.textContent = name;
+    el.secret.closest(".field").querySelector("small").textContent = keep;
+    steps.replaceChildren(...lines.map((t) => h("li", {}, t)));
+  };
+  el.provider.addEventListener("change", show); el.provider.closest(".field").after(steps); show();
+  return [head("Email"),
+    h("div", { className: "card" }, h("h2", {}, "Outgoing email ", pill(m.configured ? "active" : "pending", m.configured ? "Set up" : "Not set up")),
+      h("p", { className: "muted" }, "Used for sign-up codes, forgot password codes and welcome emails. ", !m.configured && "Until this is set up, customers and vendors can't sign up or reset a password.", m.source === "server" && "Now using the settings on the server. Saving here replaces them."), form),
+    m.configured && h("div", { className: "card" }, h("h2", {}, "Send a test email"),
+      formEl([{ name: "to", label: "Send to", type: "email", required: true, placeholder: "you@gmail.com" }], "Send test", (b) => api.post("/mail/test", b).then(done("Test email sent. Check the inbox and the spam folder."))))].filter(Boolean);
+}
+
+export const pages = { dashboard: ["Dashboard", dashboard], orders: ["Orders", orders], payments: ["Payments", payments, "paymentsToVerify"], refunds: ["Refunds", refunds, "refundsPending"], vendors: ["Vendors", vendors, "vendorsPending"], products: ["Products", products], categories: ["Categories", categories], areas: ["Delivery areas", areas], customers: ["Customers", customers], email: ["Email", email], settings: ["Settings", settings] };

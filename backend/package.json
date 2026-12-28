@@ -14,13 +14,15 @@
     "db:up": "docker compose up -d --wait",
     "migrate": "tsx src/migrate.ts",
     "seed:demo": "tsx src/seedDemo.ts",
-    "test": "tsx --test --test-concurrency=1 test/*.test.ts"
+    "mail:test": "tsx src/mailTest.ts",
+    "test": "tsx --test test/*.test.ts"
   },
   "dependencies": {
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.6",
     "helmet": "^8.3.1",
     "multer": "^2.5.0",
+    "nodemailer": "^11.4.1",
     "pg": "^8.23.1",
     "qrcode": "^1.5.4",
     "zod": "^4.6.7"
@@ -29,8 +31,11 @@
     "@types/express": "^5.0.6",
     "@types/multer": "^2.3.0",
     "@types/node": "^20.19.43",
+    "@types/nodemailer": "^8.0.2",
     "@types/pg": "^8.23.1",
     "@types/qrcode": "^1.5.6",
+    "@types/smtp-server": "^3.5.13",
+    "smtp-server": "^3.23.5",
     "tsx": "^4.23.16",
     "typescript": "^5.9.3"
   }

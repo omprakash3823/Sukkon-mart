@@ -7,7 +7,8 @@ import pg from "pg";
 const base = process.env.TEST_DATABASE_SERVER ?? "postgres://sukoon:sukoon@127.0.0.1:5544";
 Object.assign(process.env, {
   NODE_ENV: "test", DATABASE_URL: `${base}/sukoon_test`, UPLOAD_DIR: "./uploads/test",
-  ADMIN_USERNAME: "admin", ADMIN_PASSWORD: "test-password", OWNER_PHONE: "9000000001", OTP_PROVIDER: "console",
+  ADMIN_USERNAME: "admin", ADMIN_PASSWORD: "test-password", OWNER_PHONE: "9000000001",
+  MAIL_FROM: "", SMTP_HOST: "", BREVO_API_KEY: "", OWNER_EMAIL: "u9000000001@example.com",
 });
 
 let server: Server, url: string, mod: typeof import("../src/db.js"), orders: typeof import("../src/services/orders.js");
@@ -28,9 +29,10 @@ async function ok(method: string, path: string, token = "", body?: unknown) {
   assert.ok(r.status < 300, `${method} ${path} -> ${r.status} ${JSON.stringify(r.body)}`);
   return r.body;
 }
+const person = (phone: string) => ({ name: "Test", phone, email: `u${phone}@example.com`, password: `pass-${phone}` });
 async function login(phone: string) {
-  const { devOtp } = await ok("POST", "/auth/otp/request", "", { phone });
-  return (await ok("POST", "/auth/otp/verify", "", { phone, code: devOtp })).token as string;
+  const { devCode } = await ok("POST", "/auth/signup/code", "", person(phone));
+  return (await ok("POST", "/auth/signup", "", { ...person(phone), code: devCode })).token as string;
 }
 const stock = async (id: number) => (await mod.db.one("SELECT stock FROM products WHERE id=$1", [id]))!.stock;
 const balance = async (v: number) => (await mod.db.one("SELECT coalesce(sum(amount),0) b FROM vendor_ledger WHERE vendor_id=$1", [v]))!.b;
@@ -64,7 +66,12 @@ before(async () => {
   url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1`;
 
   admin = (await ok("POST", "/admin/login", "", { username: "admin", password: "test-password" })).token;
-  owner = await login("9000000001"); shop2 = await login("9000000002"); cust = await login("9111111111"); other = await login("9222222222");
+  
+  // The owner's account exists from the first start, so they set a password with "Forgot password".
+  const { email, password } = person("9000000001");
+  const { devCode } = await ok("POST", "/auth/password/code", "", { email });
+  owner = (await ok("POST", "/auth/password", "", { email, password, code: devCode })).token;
+  shop2 = await login("9000000002"); cust = await login("9111111111"); other = await login("9222222222");
   const area = await ok("POST", "/admin/areas", admin, { name: "CP", city: "Delhi", pincode: "110001", deliveryFee: 2501, freeAbove: 100000, minOrder: 1000, etaMinutes: 15 });
   const cat = await ok("POST", "/admin/categories", admin, { name: "Veg" });
   ownId = (await ok("GET", "/vendor/me", owner)).vendor.id;
@@ -82,11 +89,36 @@ before(async () => {
 });
 after(async () => { server.close(); await mod.pool.end(); });
 
-test("OTP: wrong codes lock out, codes are single use", async () => {
-  const { devOtp } = await ok("POST", "/auth/otp/request", "", { phone: "9333333333" });
-  const wrong = devOtp === "111111" ? "222222" : "111111";
-  for (let i = 0; i < 5; i++) assert.equal((await call("POST", "/auth/otp/verify", "", { phone: "9333333333", code: wrong })).status, 400);
-  assert.equal((await call("POST", "/auth/otp/verify", "", { phone: "9333333333", code: devOtp })).body.error.code, "otp_expired");
+test("codes: wrong guesses lock out, codes are single use and tied to their purpose", async () => {
+  const p = person("9333333333");
+  const { devCode } = await ok("POST", "/auth/signup/code", "", p);
+  const wrong = devCode === "111111" ? "222222" : "111111";
+  for (let i = 0; i < 5; i++) assert.equal((await call("POST", "/auth/signup", "", { ...p, code: wrong })).body.error.code, "code_wrong");
+  assert.equal((await call("POST", "/auth/signup", "", { ...p, code: devCode })).body.error.code, "code_expired");
+
+  const reset = (await ok("POST", "/auth/password/code", "", { email: p.email })).devCode;
+  assert.equal((await call("POST", "/auth/signup", "", { ...p, code: reset })).status, 400, "a reset code cannot create an account");
+  const c = (await ok("POST", "/auth/signup/code", "", p)).devCode;
+  assert.equal((await call("POST", "/auth/signup", "", { ...p, email: "someone@else.com", code: c })).status, 400, "a code only works for its own email");
+  await ok("POST", "/auth/signup", "", { ...p, code: c });
+  assert.equal((await call("POST", "/auth/signup/code", "", p)).body.error.code, "account_exists");
+  await ok("POST", "/auth/password/code", "", { email: p.email });
+  assert.equal((await call("POST", "/auth/password/code", "", { email: p.email })).status, 429);
+});
+
+test("accounts from before email login can only be opened through the admin", async () => {
+  await mod.db.run("INSERT INTO users (phone, email) VALUES ('9444444444', 'u9444444444@example.com')");
+  const p = person("9444444444"), creds = { login: p.phone, password: p.password };
+  assert.equal((await call("POST", "/auth/signup/code", "", p)).body.error.code, "account_exists");
+  assert.equal((await call("POST", "/auth/login", "", creds)).body.error.code, "bad_login");
+  const early = (await ok("POST", "/auth/password/code", "", { email: p.email })).devCode;
+  assert.equal((await call("POST", "/auth/password", "", { email: p.email, password: p.password, code: early })).status, 400, "unchecked email");
+  const u = (await ok("GET", "/admin/customers?q=9444444444", admin)).items[0];
+  assert.equal(u.canLogIn, false);
+  await ok("POST", `/admin/customers/${u.id}/email`, admin, { email: p.email });
+  const { devCode } = await ok("POST", "/auth/password/code", "", { email: p.email });
+  await ok("POST", "/auth/password", "", { email: p.email, password: p.password, code: devCode });
+  await ok("POST", "/auth/login", "", creds);
 });
 
 test("permissions: roles and owners are isolated", async () => {

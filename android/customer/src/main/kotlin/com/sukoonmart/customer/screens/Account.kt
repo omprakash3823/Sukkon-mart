@@ -188,13 +188,12 @@ fun ProfileScreen(nav: NavHostController, vm: ProfileVm = viewModel()) {
         BackBar("Profile", null)
         LoadContent(load, { vm.user.refresh() }) { u ->
             var name by remember(u) { mutableStateOf(u.name) }
-            var email by remember(u) { mutableStateOf(u.email) }
             Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("+91 ${u.phone}", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Text(u.email, color = Brand.Muted)
                 Field(name, { name = it; saved = false }, "Your name", max = 80)
-                Field(email, { email = it; saved = false }, "Email (optional)", keyboard = KeyboardType.Email, max = 120)
                 ErrorText(error)
-                PrimaryButton(if (saved) "Saved" else "Save", { vm.save(name.trim(), email.trim()) { saved = true } }, Modifier.fillMaxWidth(), name.isNotBlank() && (name != u.name || email != u.email), busy)
+                PrimaryButton(if (saved) "Saved" else "Save", { vm.save(name.trim()) { saved = true } }, Modifier.fillMaxWidth(), name.isNotBlank() && name != u.name, busy)
                 HorizontalDivider(Modifier.padding(vertical = 6.dp))
                 TextButton({ nav.navigate("addresses") }) { Icon(Icons.Default.LocationOn, null); Text("  Delivery addresses") }
                 TextButton({ nav.openTab("orders") }) { Icon(Icons.Default.ShoppingCart, null); Text("  Your orders") }

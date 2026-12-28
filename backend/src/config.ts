@@ -13,7 +13,16 @@ export const config = {
   adminUsername: env.ADMIN_USERNAME ?? "admin",
   adminPassword: env.ADMIN_PASSWORD ?? "",
   ownerPhone: env.OWNER_PHONE ?? "",
-  otpProvider: env.OTP_PROVIDER ?? "console",
-  testPin: env.TEST_PIN ?? "",
+  ownerEmail: (env.OWNER_EMAIL ?? "").trim().toLowerCase(),
+  /** The server's public address, for the logo in emails. Render sets its own. */
+  publicUrl: (env.PUBLIC_URL || env.RENDER_EXTERNAL_URL || "").replace(/\/+$/, ""),
+  mail: {
+    from: (env.MAIL_FROM ?? "").trim(),
+    brevoApiKey: env.BREVO_API_KEY ?? "",
+    smtpHost: env.SMTP_HOST ?? "",
+    smtpPort: Number(env.SMTP_PORT || 587),
+    smtpUser: env.SMTP_USER ?? "",
+    smtpPass: env.SMTP_PASS ?? "",
+  },
   trustProxy: Number(env.TRUST_PROXY ?? 0),
 };

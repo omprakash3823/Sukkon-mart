@@ -3,22 +3,35 @@ import QRCode from "qrcode";
 import { z } from "zod";
 import { db, type Row } from "../db.js";
 import { f, idParam, notFound } from "../lib/http.js";
-import { logout, requestOtp, requireUser, verifyOtp } from "../services/auth.js";
+import { login, logout, requestReset, requestSignup, requireUser, resetPassword, signup } from "../services/auth.js";
 import { findArea, home, PRODUCT_COLUMNS, searchProducts } from "../services/catalog.js";
 import { cancelByCustomer, getSettings, loadOrders, placeOrder, quote, submitPayment } from "../services/orders.js";
 import { imageUpload, savePrivateImage } from "../services/storage.js";
-import { otpLimiter } from "./limits.js";
+import { accountLimiter, authLimiter } from "./limits.js";
 
 export const customer = Router();
 
 /* ---------- auth & profile (shared by the Customer and Vendor apps) ---------- */
-customer.post("/auth/otp/request", otpLimiter, async (req, res) => {
-  const { phone } = z.object({ phone: f.phone }).parse(req.body);
-  res.json({ ok: true, ...(await requestOtp(phone)) });
+const code = z.string().regex(/^\d{6}$/, "Enter the 6-digit code");
+const signupBody = z.object({ name: f.text("Name", 80), phone: f.phone, email: f.email, password: f.password, seller: z.boolean().default(false) });
+/** Step 1 checks the details and emails a code. Step 2 sends the same details with the code, so nothing half-finished is stored. */
+customer.post("/auth/signup/code", authLimiter, async (req, res) => {
+  const b = signupBody.parse(req.body);
+  res.json({ ok: true, ...(await requestSignup(b.phone, b.email)) });
 });
-customer.post("/auth/otp/verify", otpLimiter, async (req, res) => {
-  const b = z.object({ phone: f.phone, code: z.string().regex(/^\d{6}$/, "Enter the 6-digit OTP") }).parse(req.body);
-  res.json(await verifyOtp(b.phone, b.code));
+customer.post("/auth/signup", authLimiter, async (req, res) => {
+  res.status(201).json(await signup(signupBody.extend({ code }).parse(req.body)));
+});
+customer.post("/auth/login", authLimiter, accountLimiter, async (req, res) => {
+  const b = z.object({ login: f.text("Mobile number or email"), password: z.string().min(1, "Password is required").max(128) }).parse(req.body);
+  res.json(await login(b.login, b.password));
+});
+customer.post("/auth/password/code", authLimiter, async (req, res) => {
+  res.json({ ok: true, ...(await requestReset(z.object({ email: f.email }).parse(req.body).email)) });
+});
+customer.post("/auth/password", authLimiter, async (req, res) => {
+  const b = z.object({ email: f.email, code, password: f.password }).parse(req.body);
+  res.json(await resetPassword(b.email, b.code, b.password));
 });
 customer.post("/auth/logout", async (req, res) => {
   await logout(req);
@@ -26,8 +39,9 @@ customer.post("/auth/logout", async (req, res) => {
 });
 customer.get("/me", requireUser, (_req, res) => { res.json(res.locals.user); });
 customer.patch("/me", requireUser, async (req, res) => {
-  const b = z.object({ name: f.text("Name", 80), email: z.union([z.literal(""), z.email("Enter a valid email")]).default("") }).parse(req.body);
-  res.json(await db.one("UPDATE users SET name=$2, email=$3 WHERE id=$1 RETURNING id, phone, name, email", [res.locals.user.id, b.name, b.email]));
+  // The email is the login, so it can't be changed here without checking it. The admin can change it.
+  const b = z.object({ name: f.text("Name", 80) }).parse(req.body);
+  res.json(await db.one("UPDATE users SET name=$2 WHERE id=$1 RETURNING id, phone, name, email", [res.locals.user.id, b.name]));
 });
 
 /* ---------- catalogue (public) ---------- */

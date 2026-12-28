@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { config } from "./config.js";
 import { db, tx } from "./db.js";
-import { hashPassword } from "./services/auth.js";
+import { hashPassword, setLoginEmail } from "./services/auth.js";
 import { importDiskImages } from "./services/storage.js";
 
 /** Applies migrations/NNN_*.sql once each, in order, then makes sure the first admin and your store exist. */
@@ -38,5 +38,14 @@ async function bootstrap() {
       `INSERT INTO vendors (owner_user_id, store_name, owner_name, address, pincode, status, commission_bps, is_platform_store)
        VALUES ($1,'Sukoon Mart Store','Owner','Set your store address in the admin panel','110001','approved',0,true)`, [user!.id]);
     console.log("created your store");
+  }
+  if (config.ownerEmail) { // only fills a gap; later changes are made in the admin panel
+    const owner = await db.one("SELECT u.id FROM users u JOIN vendors v ON v.owner_user_id=u.id WHERE v.is_platform_store AND u.email_verified_at IS NULL");
+    if (owner) {
+      // Must not stop the server, e.g. when the owner already shops with this email.
+      const ok = await setLoginEmail(owner.id, config.ownerEmail).catch(() => 0);
+      if (!ok) console.error("OWNER_EMAIL was not added: another account already uses it");
+      else console.log("added OWNER_EMAIL to your store's login: use Forgot password in the app to set a password");
+    }
   }
 }

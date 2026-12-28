@@ -19,7 +19,7 @@ Needs Node 20.12+ and Docker.
 ```bash
 cd backend
 npm install
-cp .env.example .env      # then set ADMIN_PASSWORD and OWNER_PHONE
+cp .env.example .env      # then set ADMIN_PASSWORD, OWNER_PHONE and OWNER_EMAIL
 npm run db:up             # PostgreSQL in Docker, port 5544
 npm run seed:demo         # optional: demo shops, products and areas
 npm run dev               # http://localhost:4321/admin/
@@ -32,7 +32,7 @@ Without `seed:demo` you start clean: `npm run dev` creates the tables, your admi
 1. **Settings**: your UPI ID, global commission %, support mobile, and who keeps the cash on COD orders.
 2. **Delivery areas**: a pincode, delivery fee, minimum order and delivery time for each area.
 3. **Vendors > your store > Edit**: your store address and the areas it delivers to.
-4. **Categories**, then add products in the app: choose **Vendor login** and use `OWNER_PHONE`.
+4. **Categories**, then add products in the app: choose **Vendor login**, then **Forgot password** with `OWNER_EMAIL` to set your password.
 
 ### 3. Android apps
 
@@ -57,11 +57,29 @@ The emulator works as is. For a **real phone**, put both devices on the same Wi-
 | Who | Login |
 |---|---|
 | Admin | the username and password in `.env` |
-| Your store (Vendor login) | the number in `OWNER_PHONE` |
-| Demo vendor (Vendor login) | 9000000002 |
-| Customer | any 10-digit mobile; use pincode 110001 to see both shops |
+| Your store (Vendor login) | `OWNER_EMAIL`: set a password with **Forgot password** |
+| Demo vendor (Vendor login) | 9000000002, password `demo-vendor` |
+| Customer | create an account; use pincode 110001 to see both shops |
 
-In development the OTP is shown on the login screen, so no SMS is needed.
+Without a mail server (development only) the code is shown in the app and emails are printed in the server log.
+
+## Accounts and email
+
+- Customers and vendors sign up with name, mobile, email and password. A 6-digit code sent to the email confirms it. They log in with mobile or email.
+- **Forgot password** emails a new code. Setting a new password signs out every other phone.
+- A **welcome email** goes out when the account is created: how to order for customers, how to set up the shop for vendors. The texts are in `backend/src/services/emails.ts`.
+- Codes work for 10 minutes and 5 guesses. An address gets at most 4 codes in 10 minutes and 15 a day.
+- The mobile number is not checked, only the email. Accounts from before email login have no password: open **Customers > Login email** in the admin panel, add an email you have checked, and the person uses **Forgot password**.
+
+Set up the mail server in the admin panel under **Email**, and press **Send test**. The password or key is stored in the database and never shown again. Until this is done, a live server cannot send codes, so nobody can sign up or reset a password.
+
+Or set it on the server in `backend/.env` (the admin panel wins if both are set) and check it with `npm run mail:test -- you@example.com`:
+
+| Mail server | Settings |
+|---|---|
+| Gmail | `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, `SMTP_USER` = your address, `SMTP_PASS` = an [app password](https://myaccount.google.com/apppasswords), `MAIL_FROM` = your address |
+| Any other SMTP server | the host, port, user and password from your provider, and `MAIL_FROM` |
+| Brevo (needed on Render's free plan, which blocks SMTP) | `BREVO_API_KEY`, and `MAIL_FROM` = a sender you verified in Brevo |
 
 ## How orders and money work
 
@@ -83,7 +101,7 @@ Order states: `awaiting_payment > placed > accepted > packed > out_for_delivery 
 backend/
   migrations/          SQL, applied in order at startup
   src/routes/          customer.ts, vendor.ts, admin.ts: validation and HTTP only
-  src/services/        orders.ts (orders, stock, commission, ledgers), catalog, products, auth, storage, otpSender
+  src/services/        orders.ts (orders, stock, commission, ledgers), catalog, products, auth, storage, mailer, emails
   src/lib/             money and HTTP helpers
   public/admin/        admin panel (plain ES modules, no build step)
   test/                integration tests against a real database
@@ -96,21 +114,21 @@ android/
 
 All money is stored as whole paise and all rates as basis points (1000 = 10%), so there are no rounding surprises.
 
-Run the backend tests with `npm test` in `backend/`. They create and drop their own `sukoon_test` database.
+Run the backend tests with `npm test` in `backend/`. They create and drop their own `sukoon_test` databases.
 
 ## Host it free (for testing)
 
 Render runs the server and Neon keeps the database, both on their free plans.
 
 1. [Neon](https://neon.com): create a project in Singapore and copy its **connection string**.
-2. [Render](https://dashboard.render.com/blueprints): **New > Blueprint**, choose this repository, and fill in `DATABASE_URL` (from Neon), `ADMIN_PASSWORD`, `OWNER_PHONE` and `TEST_PIN` (6 digits you make up).
+2. [Render](https://dashboard.render.com/blueprints): **New > Blueprint**, choose this repository, and fill in `DATABASE_URL` (from Neon), `ADMIN_PASSWORD`, `OWNER_PHONE` and `OWNER_EMAIL`. After it starts, set up **Email** in the admin panel with Brevo (see [Accounts and email](#accounts-and-email)).
 3. The admin panel is at `https://<your-service>.onrender.com/admin/`. Build the apps with `-Psukoon.apiUrl=https://<your-service>.onrender.com/`.
 
-There is no SMS yet, so every login uses the `TEST_PIN`. **Anyone who knows it can log in as any number**: share it with testers only. The free server sleeps after 15 quiet minutes and then takes about a minute to wake.
+The free server sleeps after 15 quiet minutes and then takes about a minute to wake.
 
 ## Before you go live
 
-1. **SMS OTP**: no SMS provider is connected. Add one in `backend/src/services/otpSender.ts` (India needs a DLT-registered template). With `NODE_ENV=production` the server refuses to start until you do.
+1. **Email**: send from your own domain with SPF and DKIM set up at your mail provider, so codes don't land in spam.
 2. **Hosting**: see "Host it free" below, or run the backend behind HTTPS (`npm run build && npm start`), set `TRUST_PROXY=1` behind nginx, and use a strong `ADMIN_PASSWORD`. Release builds of the apps only talk to `https://`.
 3. **Backups** of PostgreSQL (photos are stored in it too).
 4. **Play Store**: a signing key, a privacy policy and an account-deletion option, which Google requires and this MVP does not have yet.

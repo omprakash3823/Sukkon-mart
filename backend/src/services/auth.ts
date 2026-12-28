@@ -1,8 +1,10 @@
 import { createHash, randomBytes, randomInt, scryptSync, timingSafeEqual } from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
-import { db, tx } from "../db.js";
-import { ApiError, badRequest } from "../lib/http.js";
-import { otpSender } from "./otpSender.js";
+import { type Db, db, tx } from "../db.js";
+import { ApiError, badRequest, conflict } from "../lib/http.js";
+import { codeEmail, welcomeEmail } from "./emails.js";
+import { revealsCode, sendMail } from "./mailer.js";
+import { getSettings } from "./orders.js";
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const unauthorized = () => new ApiError(401, "unauthorized", "Please log in again");
@@ -11,53 +13,128 @@ export function hashPassword(pw: string): string {
   const salt = randomBytes(16).toString("hex");
   return `${salt}:${scryptSync(pw, salt, 64).toString("hex")}`;
 }
-function passwordMatches(pw: string, stored: string): boolean {
-  const [salt = "", hash = ""] = stored.split(":");
-  const expected = Buffer.from(hash, "hex");
-  return timingSafeEqual(scryptSync(pw, salt, 64), expected);
+const NO_PASSWORD = hashPassword(randomBytes(16).toString("hex"));
+/** Does the same work when there is no account or password, so timing doesn't reveal which logins exist. */
+function passwordMatches(pw: string, stored: string | null | undefined): boolean {
+  const [salt = "", hash = ""] = (stored || NO_PASSWORD).split(":");
+  return timingSafeEqual(scryptSync(pw, salt, 64), Buffer.from(hash, "hex")) && !!stored;
 }
 
-async function createSession(col: "user_id" | "admin_id", id: number, days: number): Promise<string> {
+async function createSession(col: "user_id" | "admin_id", id: number, days: number, t: Db = db): Promise<string> {
   const token = randomBytes(32).toString("base64url");
-  await db.run(
+  await t.run(
     `INSERT INTO sessions (token_hash, ${col}, expires_at) VALUES ($1, $2, now() + make_interval(days => $3))`,
     [sha(token), id, days],
   );
   return token;
 }
 
-export async function requestOtp(phone: string): Promise<{ devOtp?: string }> {
-  const code = otpSender.fixedCode ?? String(randomInt(100_000, 1_000_000));
-  await tx(async (t) => {
-    await t.run("SELECT pg_advisory_xact_lock(hashtext($1))", [phone]);
-    const recent = await t.one("SELECT count(*) n FROM otp_codes WHERE phone=$1 AND created_at > now() - interval '10 minutes'", [phone]);
-    if (recent!.n >= 4) throw new ApiError(429, "otp_limit", "Too many OTP requests. Try again in 10 minutes.");
-    await t.run("INSERT INTO otp_codes (phone, code_hash, expires_at) VALUES ($1,$2, now() + interval '5 minutes')", [phone, sha(phone + code)]);
+/* ---------- codes sent by email ---------- */
+type Purpose = "signup" | "reset";
+const CODE_MINUTES = 10;
+const codeHash = (email: string, purpose: Purpose, code: string) => sha(`${purpose}:${email}:${code}`);
+
+/** Stores a new code, which replaces the last one. Limits per address protect inboxes and the daily email quota. */
+async function newCode(email: string, purpose: Purpose) {
+  const code = String(randomInt(100_000, 1_000_000));
+  const id = await tx(async (t) => {
+    await t.run("SELECT pg_advisory_xact_lock(hashtext($1))", [email]);
+    const n = (await t.one(`SELECT count(*) FILTER (WHERE created_at > now() - interval '10 minutes') AS recent, count(*) AS today
+      FROM email_codes WHERE email=$1 AND created_at > now() - interval '1 day'`, [email]))!;
+    if (n.recent >= 4) throw new ApiError(429, "code_limit", "Too many codes requested. Try again in 10 minutes.");
+    if (n.today >= 15) throw new ApiError(429, "code_limit", "Too many codes requested today. Try again tomorrow.");
+    return (await t.one("INSERT INTO email_codes (email, purpose, code_hash, expires_at) VALUES ($1,$2,$3, now() + make_interval(mins => $4)) RETURNING id",
+      [email, purpose, codeHash(email, purpose, code), CODE_MINUTES]))!.id as number;
   });
-  await otpSender.send(phone, code);
-  return otpSender.revealsCode ? { devOtp: code } : {};
+  return { id, code };
 }
 
-export async function verifyOtp(phone: string, code: string) {
+async function useCode(email: string, purpose: Purpose, code: string) {
   // Counting the attempt in the same statement stops parallel guesses from sharing one attempt.
-  const otp = await db.one(
-    `UPDATE otp_codes SET attempts = attempts + 1
-     WHERE id = (SELECT id FROM otp_codes WHERE phone=$1 ORDER BY id DESC LIMIT 1)
+  const row = await db.one(
+    `UPDATE email_codes SET attempts = attempts + 1
+     WHERE id = (SELECT id FROM email_codes WHERE email=$1 AND purpose=$2 ORDER BY id DESC LIMIT 1)
        AND consumed_at IS NULL AND expires_at > now() AND attempts < 5
-     RETURNING id, code_hash`,
-    [phone],
-  );
-  if (!otp) throw badRequest("otp_expired", "OTP expired. Please request a new one.");
-  if (otp.codeHash !== sha(phone + code)) throw badRequest("otp_wrong", "Incorrect OTP");
-  if (!(await db.run("UPDATE otp_codes SET consumed_at = now() WHERE id=$1 AND consumed_at IS NULL", [otp.id])))
-    throw badRequest("otp_expired", "OTP already used. Please request a new one.");
-  const user = await db.one(
-    `INSERT INTO users (phone) VALUES ($1) ON CONFLICT (phone) DO UPDATE SET phone = excluded.phone
-     RETURNING id, phone, name, email, is_blocked`,
-    [phone],
-  );
-  if (user!.isBlocked) throw new ApiError(403, "blocked", "This account is blocked. Please contact support.");
-  return { token: await createSession("user_id", user!.id, 60), user };
+     RETURNING id, code_hash`, [email, purpose]);
+  if (!row) throw badRequest("code_expired", "This code has expired. Please request a new one.");
+  if (row.codeHash !== codeHash(email, purpose, code)) throw badRequest("code_wrong", "Incorrect code");
+  if (!(await db.run("UPDATE email_codes SET consumed_at = now() WHERE id=$1 AND consumed_at IS NULL", [row.id])))
+    throw badRequest("code_expired", "This code was already used. Please request a new one.");
+}
+
+/* ---------- customers and vendors ---------- */
+const USER = "id, phone, name, email";
+const blocked = () => new ApiError(403, "blocked", "This account is blocked. Please contact support.");
+
+async function assertNew(phone: string, email: string) {
+  const u = await db.one("SELECT email_verified_at, lower(email)=$2 AS same_email FROM users WHERE phone=$1 OR (lower(email)=$2 AND email_verified_at IS NOT NULL) LIMIT 1", [phone, email]);
+  if (!u) return;
+  // Accounts from before email login. We can't tell who owns the number, so only the admin may attach an email.
+  if (!u.emailVerifiedAt) throw conflict("account_exists", "This mobile number already has an account. Contact support to add your email to it.");
+  throw conflict("account_exists", u.sameEmail ? "This email already has an account. Log in or use Forgot password." : "This mobile number already has an account. Log in or use Forgot password.");
+}
+
+export async function requestSignup(phone: string, email: string): Promise<{ devCode?: string }> {
+  await assertNew(phone, email);
+  const reveal = await revealsCode();
+  const { id, code } = await newCode(email, "signup");
+  try {
+    await sendMail(codeEmail(email, "signup", code, CODE_MINUTES));
+  } catch (e) {
+    console.error("signup email failed", e);
+    await db.run("DELETE FROM email_codes WHERE id=$1", [id]);
+    throw new ApiError(502, "mail_failed", "We couldn't send the email. Check the address and try again.");
+  }
+  return reveal ? { devCode: code } : {};
+}
+
+export async function signup(b: { name: string; phone: string; email: string; password: string; seller: boolean; code: string }) {
+  await assertNew(b.phone, b.email); // before the code is used up
+  await useCode(b.email, "signup", b.code);
+  const user = (await db.one(
+    `INSERT INTO users (phone, name, email, password_hash, email_verified_at) VALUES ($1,$2,$3,$4, now()) RETURNING ${USER}`,
+    [b.phone, b.name, b.email, hashPassword(b.password)]))!;
+  // The account works even if this email doesn't get through, so nobody waits for it.
+  getSettings().then((s) => sendMail(welcomeEmail(user, b.seller, s))).catch((e) => console.error("welcome email failed", e));
+  return { token: await createSession("user_id", user.id, 60), user };
+}
+
+export async function login(name: string, password: string) {
+  const email = name.includes("@");
+  const u = await db.one(`SELECT ${USER}, password_hash, is_blocked FROM users WHERE ${email ? "lower(email)=$1 AND email_verified_at IS NOT NULL" : "phone=$1"}`,
+    [email ? name.toLowerCase() : name.replace(/^\+91/, "").replace(/\s/g, "")]);
+  if (!passwordMatches(password, u?.passwordHash)) throw badRequest("bad_login", "Wrong mobile number, email or password");
+  if (u!.isBlocked) throw blocked();
+  return { token: await createSession("user_id", u!.id, 60), user: { id: u!.id, phone: u!.phone, name: u!.name, email: u!.email } };
+}
+
+/** Answers the same way whether or not the account exists. */
+export async function requestReset(email: string): Promise<{ devCode?: string }> {
+  const reveal = await revealsCode();
+  const { code } = await newCode(email, "reset");
+  if (await db.one("SELECT 1 FROM users WHERE lower(email)=$1 AND email_verified_at IS NOT NULL AND NOT is_blocked", [email]))
+    sendMail(codeEmail(email, "reset", code, CODE_MINUTES)).catch((e) => console.error("reset email failed", e));
+  return reveal ? { devCode: code } : {};
+}
+
+export async function resetPassword(email: string, code: string, password: string) {
+  await useCode(email, "reset", code);
+  return tx(async (t) => {
+    const user = await t.one(`UPDATE users SET password_hash=$2 WHERE lower(email)=$1 AND email_verified_at IS NOT NULL AND NOT is_blocked RETURNING ${USER}`, [email, hashPassword(password)]);
+    if (!user) throw badRequest("code_wrong", "Incorrect code");
+    await t.run("DELETE FROM sessions WHERE user_id=$1", [user.id]); // signs out whoever knew the old password
+    return { token: await createSession("user_id", user.id, 60, t), user };
+  });
+}
+
+/** Admin only: attaches a checked email. The person then sets a password with Forgot password. */
+export async function setLoginEmail(userId: number, email: string): Promise<number> {
+  return tx(async (t) => {
+    const n = await t.run(
+      `UPDATE users SET password_hash = CASE WHEN lower(email)=$2 AND email_verified_at IS NOT NULL THEN password_hash END, email=$2, email_verified_at=now() WHERE id=$1`, [userId, email]);
+    await t.run("DELETE FROM sessions WHERE user_id=$1", [userId]);
+    return n;
+  });
 }
 
 export async function adminLogin(username: string, password: string) {

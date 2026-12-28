@@ -14,10 +14,9 @@ services:
       - { key: NODE_ENV, value: production }
       - { key: NODE_VERSION, value: "22" }
       - { key: TRUST_PROXY, value: "3" } # Render puts three proxies in front of the server
-      - { key: OTP_PROVIDER, value: pin }
       - { key: ADMIN_USERNAME, value: admin }
       # Render asks for these. Never write them in this file.
       - { key: DATABASE_URL, sync: false }
       - { key: ADMIN_PASSWORD, sync: false }
       - { key: OWNER_PHONE, sync: false }
-      - { key: TEST_PIN, sync: false }
+      - { key: OWNER_EMAIL, sync: false }

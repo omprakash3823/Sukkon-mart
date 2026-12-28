@@ -5,8 +5,11 @@ import okhttp3.RequestBody
 import retrofit2.http.*
 
 interface AccountApi {
-    @POST("auth/otp/request") suspend fun requestOtp(@Body b: OtpRequest): OtpSent
-    @POST("auth/otp/verify") suspend fun verifyOtp(@Body b: OtpVerify): LoginResult
+    @POST("auth/login") suspend fun login(@Body b: LoginInput): LoginResult
+    @POST("auth/signup/code") suspend fun signupCode(@Body b: SignupInput): CodeSent
+    @POST("auth/signup") suspend fun signup(@Body b: SignupInput): LoginResult
+    @POST("auth/password/code") suspend fun resetCode(@Body b: EmailInput): CodeSent
+    @POST("auth/password") suspend fun resetPassword(@Body b: ResetInput): LoginResult
     @POST("auth/logout") suspend fun logout(): Ok
     @GET("me") suspend fun me(): User
     @PATCH("me") suspend fun updateMe(@Body b: ProfileUpdate): User
