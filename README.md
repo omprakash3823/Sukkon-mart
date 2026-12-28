@@ -71,7 +71,7 @@ Without a mail server (development only) the code is shown in the app and emails
 - Codes work for 10 minutes and 5 guesses. An address gets at most 4 codes in 10 minutes and 15 a day.
 - The mobile number is not checked, only the email. Accounts from before email login have no password: open **Customers > Login email** in the admin panel, add an email you have checked, and the person uses **Forgot password**.
 
-Set up the mail server in the admin panel under **Email**, and press **Send test**. The password or key is stored in the database and never shown again. Until this is done, a live server cannot send codes, so nobody can sign up or reset a password.
+Set up the mail server in the admin panel under **Email**: press **Test connection** until it says **Connected**, save, then press **Send test**. The password or key is stored in the database and never shown again. Until this is done, a live server cannot send codes, so nobody can sign up or reset a password.
 
 Or set it on the server in `backend/.env` (the admin panel wins if both are set) and check it with `npm run mail:test -- you@example.com`:
 

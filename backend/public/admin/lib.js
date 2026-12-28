@@ -106,6 +106,7 @@ export function formEl(fields, submitText, onsubmit, cancel) {
     try { const out = {}; for (const f of fields) out[f.name] = await read(form, f); await onsubmit(out); }
     catch (x) { err.textContent = x.message; } finally { go.disabled = false; }
   });
+  form.values = async () => { const out = {}; for (const f of fields) out[f.name] = await read(form, f); return out; };
   return form;
 }
 export function formDialog(title, fields, submitText, onsubmit) {

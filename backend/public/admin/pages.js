@@ -170,13 +170,17 @@ async function settings(reload) {
 /* ---------- outgoing email ---------- */
 async function email(reload) {
   const m = await api.get("/mail"), saved = m.source === "admin", keep = saved ? "Leave empty to keep the saved one." : "";
+  const clean = (b) => ({ ...b, smtpPort: b.smtpPort ?? 587 });
   const form = formEl([
     { name: "provider", label: "Send emails with", type: "select", value: m.provider ?? "brevo", options: [["brevo", "Brevo (works on Render's free plan)"], ["gmail", "Gmail"], ["smtp", "Other mail server (SMTP)"]] },
     { name: "fromEmail", label: "Your sending email address", type: "email", value: m.fromEmail, required: true, placeholder: "you@gmail.com" },
     { name: "smtpHost", label: "SMTP server", value: m.smtpHost, placeholder: "smtp.example.com" }, { name: "smtpPort", label: "Port", type: "number", value: m.smtpPort ?? 587, help: "Usually 587, or 465." },
     { name: "smtpUser", label: "Username", value: m.smtpUser, help: "Usually your full email address." },
     { name: "secret", label: "Password", type: "password", help: " " },
-  ], "Save email settings", (b) => api.put("/mail", { ...b, smtpPort: b.smtpPort ?? 587 }).then(done("Email settings saved. Now send a test email.", reload)));
+  ], "Save email settings", async (b) => {
+    const r = await api.put("/mail", clean(b));
+    toast(r.problem ? "Saved, but not connected" : "Saved and connected. Now send a test email."); await reload();
+  });
   const guide = {
     brevo: ["Brevo API key", ["Create a free account on brevo.com.", "In Senders, add and verify the email address you want to send from.", "In SMTP & API > API keys, create a key and paste it below."]],
     gmail: ["Gmail app password", ["Turn on 2-Step Verification in your Google account.", "Open myaccount.google.com/apppasswords and create an app password.", "Paste the 16 letters below. Your normal Gmail password will not work.", "Gmail does not work on Render's free plan. Use Brevo there."]],
@@ -190,9 +194,24 @@ async function email(reload) {
     el.secret.closest(".field").querySelector("small").textContent = keep;
     steps.replaceChildren(...lines.map((t) => h("li", {}, t)));
   };
+  const tag = h("span"), near = h("span", { role: "status", className: "near" }); // in the title, and next to the button
+  const setTag = (state) => [tag, near].forEach((t) => t.replaceChildren(state === "yes" ? pill("active", "✓ Connected") : state === "no" ? pill("rejected", "✕ Not connected") : pill("pending", state === "changed" ? "Not tested" : "Not set up")));
+  setTag(m.connected ? "yes" : !m.configured ? "none" : saved ? "no" : "changed");
+  const why = h("p", { className: "error", role: "alert" });
+  const test = h("button", { type: "button", className: "btn" }, "Test connection");
+  let turn = 0; // a result for values that were edited meanwhile must not show as Connected
+  form.addEventListener("input", () => { turn++; why.textContent = ""; setTag("changed"); });
+  test.addEventListener("click", async () => {
+    if (!form.reportValidity()) return;
+    const mine = ++turn; test.disabled = true; test.textContent = "Connecting…"; why.textContent = "";
+    try { await api.post("/mail/connect", clean(await form.values())); if (mine === turn) { setTag("yes"); toast("Connected"); } }
+    catch (e) { if (mine === turn) { setTag("no"); why.textContent = e.message; } }
+    finally { test.disabled = false; test.textContent = "Test connection"; }
+  });
+  form.querySelector(".foot").before(why); form.querySelector(".foot").prepend(near, test);
   el.provider.addEventListener("change", show); el.provider.closest(".field").after(steps); show();
   return [head("Email"),
-    h("div", { className: "card" }, h("h2", {}, "Outgoing email ", pill(m.configured ? "active" : "pending", m.configured ? "Set up" : "Not set up")),
+    h("div", { className: "card" }, h("h2", {}, "Outgoing email ", tag),
       h("p", { className: "muted" }, "Used for sign-up codes, forgot password codes and welcome emails. ", !m.configured && "Until this is set up, customers and vendors can't sign up or reset a password.", m.source === "server" && "Now using the settings on the server. Saving here replaces them."), form),
     m.configured && h("div", { className: "card" }, h("h2", {}, "Send a test email"),
       formEl([{ name: "to", label: "Send to", type: "email", required: true, placeholder: "you@gmail.com" }], "Send test", (b) => api.post("/mail/test", b).then(done("Test email sent. Check the inbox and the spam folder."))))].filter(Boolean);

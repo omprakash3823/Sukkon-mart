@@ -4,7 +4,7 @@ import { db, tx } from "../db.js";
 import { badRequest, f, idParam, notFound } from "../lib/http.js";
 import { adminLogin, logout, requireAdmin, setLoginEmail } from "../services/auth.js";
 import { testEmail } from "../services/emails.js";
-import { mailProblem, mailStatus, saveMailSettings, sendMail } from "../services/mailer.js";
+import { mailProblem, mailStatus, saveMailSettings, sendMail, testConnection } from "../services/mailer.js";
 import { advance, cancelVendorOrder, getSettings, loadOrders, refundDelivered, reviewPayment } from "../services/orders.js";
 import { deleteProduct, productBody, updateProduct } from "../services/products.js";
 import { imageUpload, savePublicImage, sendImage } from "../services/storage.js";
@@ -250,13 +250,18 @@ admin.put("/settings", async (req, res) => {
 
 /* ---------- outgoing email ---------- */
 admin.get("/mail", async (_req, res) => { res.json(await mailStatus()); });
+const mailBody = z.object({
+  provider: z.enum(["brevo", "gmail", "smtp"]), fromEmail: f.email,
+  smtpHost: z.string().trim().max(200).regex(/^[\w.\-]*$/, "Enter only the server name, e.g. smtp.example.com").default(""),
+  smtpPort: z.number({ error: "Enter the port" }).int().min(1).max(65535).default(587), smtpUser: f.optText(200), secret: z.string().max(500).default(""),
+});
 admin.put("/mail", async (req, res) => {
-  await saveMailSettings(z.object({
-    provider: z.enum(["brevo", "gmail", "smtp"]), fromEmail: f.email,
-    smtpHost: z.string().trim().max(200).regex(/^[\w.\-]*$/, "Enter only the server name, e.g. smtp.example.com").default(""),
-    smtpPort: z.number({ error: "Enter the port" }).int().min(1).max(65535).default(587), smtpUser: f.optText(200), secret: z.string().max(500).default(""),
-  }).parse(req.body));
-  res.json(await mailStatus());
+  const { problem } = await saveMailSettings(mailBody.parse(req.body));
+  res.json({ ...(await mailStatus()), problem });
+});
+admin.post("/mail/connect", async (req, res) => {
+  await testConnection(mailBody.parse(req.body));
+  res.json({ connected: true });
 });
 admin.post("/mail/test", async (req, res) => {
   const { to } = z.object({ to: f.email }).parse(req.body);

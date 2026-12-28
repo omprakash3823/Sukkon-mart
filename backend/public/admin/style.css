@@ -38,6 +38,7 @@ dialog form,dialog .body { padding:22px; } .field { display:block; margin-bottom
 .field input:not([type=checkbox]),.field select,.field textarea { width:100%; } .field.check { display:flex; gap:8px; align-items:center; } .field.check > span { margin:0; } .field.check small { margin:0; }
 .checks { border:1px solid var(--line); border-radius:8px; padding:8px 12px; max-height:180px; overflow:auto; } .checks label { display:block; padding:3px 0; }
 .field[hidden] { display:none; } .steps { margin:0 0 14px; padding:12px 12px 12px 32px; background:var(--leaf); border-radius:8px; }
+.near { margin-right:auto; align-self:center; } .foot { flex-wrap:wrap; }
 .foot { display:flex; gap:8px; justify-content:flex-end; margin-top:18px; } .error { color:var(--red); font-weight:600; min-height:1.5em; margin:0; }
 .preview { max-width:120px; max-height:120px; display:block; margin:6px 0; border-radius:8px; } .shot { max-width:100%; display:block; margin:0 auto; }
 .order { background:#fff; border:1px solid var(--line); border-radius:12px; margin-bottom:12px; } .order > header { display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap; padding:14px 18px; }
