@@ -210,6 +210,7 @@ fun ProfileScreen(nav: NavHostController, vm: ProfileVm = viewModel()) {
                 TextButton({ nav.openTab("orders") }) { Icon(Icons.Default.ShoppingCart, null); Text("  Your orders") }
                 TextButton({ vm.logout() }) { Text("Log out", color = Brand.Red) }
                 DeleteAccountButton()
+                LegalLinks()
             }
         }
     }

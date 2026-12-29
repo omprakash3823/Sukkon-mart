@@ -8,6 +8,7 @@ import { admin } from "./routes/admin.js";
 import { customer } from "./routes/customer.js";
 import { vendor } from "./routes/vendor.js";
 import { fileForLink } from "./services/invoices.js";
+import { legalPage, PAGES } from "./services/legal.js";
 import { sendImage } from "./services/storage.js";
 
 export function createApp() {
@@ -31,6 +32,7 @@ export function createApp() {
   app.use("/seed", express.static(path.resolve("seed-images"), { index: false }));
   app.use("/site", express.static(path.resolve("public/site"), { index: false }));
   app.get("/delete-account", (_req, res) => res.sendFile(path.resolve("public/site/delete-account.html"))); // Google Play links here
+  for (const key of Object.keys(PAGES)) app.get(`/${key}`, async (_req, res) => { res.type("html").send(await legalPage(key)); });
   app.use("/admin", express.static(path.resolve("public/admin")));
   app.get("/", (_req, res) => res.redirect("/admin/"));
 

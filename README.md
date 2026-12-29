@@ -110,6 +110,13 @@ Order states: `awaiting_payment > placed > accepted > packed > out_for_delivery 
 - Name, mobile, email, password, addresses, payment screenshots and the delivery details on past orders are removed. Bills keep what is printed on them, and money records stay. If a bill is still missing a tax detail, the order keeps the name and address for it until the bill is made.
 - Database backups made before the deletion still contain the details, so do not keep them longer than you need.
 
+## Legal pages
+
+- The server shows `/privacy`, `/terms`, `/refunds`, `/delivery` and `/contact`. The app links to them at sign-up, under **Profile** and under **My shop**.
+- Fill in the blanks under **Settings > Legal pages**. Until then the blanks are marked, the page says *Draft* and search engines are asked to skip it.
+- The text is in `services/legal.ts` and describes what the app does today. Payment times and the delivery code follow Settings by themselves. When you collect or share something new (SMS, a payment gateway, analytics), change the text and its date.
+- It is a careful draft, not legal advice: have a lawyer check it.
+
 ## Notifications and late orders
 
 - **Set up**: open **Notifications** in the admin panel and follow the steps there. You need a free Firebase project and two files from it. The app gets the project from the server, so it does not have to be built again. Then press **Send test**.
@@ -192,7 +199,7 @@ The free server sleeps after 15 quiet minutes and then takes about a minute to w
 1. **Email**: send from your own domain with SPF and DKIM set up at your mail provider, so codes don't land in spam.
 2. **Hosting**: see "Host it free" below, or run the backend behind HTTPS (`npm run build && npm start`), set `TRUST_PROXY=1` behind nginx, and use a strong `ADMIN_PASSWORD`. Release builds of the apps only talk to `https://`.
 3. **Backups** of PostgreSQL (photos are stored in it too).
-4. **Play Store**: a signing key, a privacy policy and an account-deletion option, which Google requires and this MVP does not have yet.
+4. **Play Store**: a signing key, and the links `https://<your server>/privacy` and `/delete-account`, which Google asks for. Fill in the blanks of the legal pages first (see below).
 5. Replace the demo product pictures (Noto emoji art).
 
 ## Where future features plug in

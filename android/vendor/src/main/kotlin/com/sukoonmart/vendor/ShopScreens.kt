@@ -113,6 +113,7 @@ fun ShopTab(vm: ShopVm) {
             DistancePanel(vm, s, busy) { vm.error.value = null; editing = true }
             TextButton({ vm.logout() }) { Text("Log out", color = Brand.Red) }
             if (!s.isPlatformStore) DeleteAccountButton(shop = true)
+            LegalLinks()
         }
     }
 }

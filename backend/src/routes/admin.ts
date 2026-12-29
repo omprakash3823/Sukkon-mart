@@ -14,6 +14,7 @@ import { advance, cancelVendorOrder, getSettings, loadOrders, refundDelivered, r
 import { approveRange, endActive, rangeList, rejectRange, stopRange, withReach, withShopCounts } from "../services/range.js";
 import { pushStatus, savePush, testPush } from "../services/push.js";
 import { addStaff, changeOwnPassword, editStaff, logList, newStaff, recordChanges, requireRole, resetStaffPassword, staffList, updateStaff } from "../services/staff.js";
+import { legalBody, missing, saveLegal } from "../services/legal.js";
 import { deleteProduct, productBody, updateProduct } from "../services/products.js";
 import { imageUpload, savePublicImage, sendImage } from "../services/storage.js";
 import { adminAccountLimiter, adminLoginLimiter } from "./limits.js";
@@ -366,6 +367,10 @@ admin.put("/settings", async (req, res) => {
   if (b.accept) await db.run("UPDATE settings SET accept_remind_minutes=$1, accept_cancel_minutes=$2", [b.accept.remindMinutes, b.accept.cancelMinutes]);
   res.json(await getSettings());
 });
+
+/** Kept apart from the other settings, so that a blank here never stops those from being saved. */
+admin.get("/legal", async (_req, res) => { res.json({ missing: missing(await getSettings()) }); });
+admin.put("/legal", async (req, res) => { res.json({ missing: missing(await saveLegal(legalBody.parse(req.body))) }); });
 
 /* ---------- push notifications ---------- */
 admin.get("/push", async (_req, res) => { res.json(await pushStatus()); });

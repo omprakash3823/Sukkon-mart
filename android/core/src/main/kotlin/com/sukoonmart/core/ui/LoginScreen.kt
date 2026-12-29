@@ -104,6 +104,7 @@ fun LoginScreen(vendor: Boolean, onVendorChange: (Boolean) -> Unit) {
                 Field(email, { email = it }, "Email", keyboard = KeyboardType.Email, max = 120)
                 Field(password, { password = it }, "Choose a password", max = 128, help = "At least 8 characters", secret = true)
                 ErrorText(error)
+                SignUpTerms()
                 PrimaryButton("Send code", { sendCode() }, button, name.isNotBlank() && phone.length == 10 && emailOk && password.length >= 8, busy)
                 TextButton({ go(Step.Login) }, enabled = !busy) { Text("Already have an account? Log in") }
             }

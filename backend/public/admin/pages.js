@@ -228,7 +228,7 @@ const customers = list({
 });
 
 async function settings(reload) {
-  const s = await api.get("/settings");
+  const [s, legal] = await Promise.all([api.get("/settings"), api.get("/legal")]);
   return [head("Settings"), h("div", { className: "card" }, formEl([
     { name: "commissionBps", label: "Global commission %", type: "percent", value: s.commissionBps, required: true, help: "Used for every vendor without their own rate. Changes apply to new orders only." },
     { name: "maxRadiusKm", label: "How far other shops may deliver (km)", type: "number", value: s.maxRadiusKm, max: 100, required: true, help: "Each shop can choose less. For more, it applies and you decide the charge under Long distance. Your own store has no limit." },
@@ -253,7 +253,19 @@ async function settings(reload) {
     { name: "tcsBps", label: "TCS %", type: "percent", value: s.tcsBps, required: true }, { name: "tcsGstin", label: "Your TCS GSTIN", value: s.tcsGstin, help: "The number from the TCS registration, with a C in the 14th place." },
     { name: "einvoice", label: "I must e-invoice: my turnover is above the government limit", type: "check", value: !!s.einvoiceFrom, help: "The limit was ₹5 crore a year when this was written; ask your CA. Applies to bills with a business GSTIN, from the moment you turn it on." },
     { name: "gstRates", label: "GST rates vendors can choose (%)", value: s.gstRates.map((r) => r / 100).join(", "), required: true, help: "Separate with commas. If the law changes a rate, change it here and then on the products." },
-  ], "Save settings", ({ autoAreas, ownRadiusKm, autoDeliveryFee, autoFreeAbove, autoMinOrder, autoEtaMinutes, acceptRemindMinutes, acceptCancelMinutes, ...b }) => api.put("/settings", { ...b, accept: { remindMinutes: acceptRemindMinutes, cancelMinutes: acceptCancelMinutes }, auto: { areas: autoAreas, ownRadiusKm, deliveryFee: autoDeliveryFee, freeAbove: autoFreeAbove, minOrder: autoMinOrder, etaMinutes: autoEtaMinutes }, gstRates: b.gstRates.split(",").filter((x) => x.trim()).map((x) => Math.round(Number(x) * 100)) }).then(done("Settings saved", reload))))];
+  ], "Save settings", ({ autoAreas, ownRadiusKm, autoDeliveryFee, autoFreeAbove, autoMinOrder, autoEtaMinutes, acceptRemindMinutes, acceptCancelMinutes, ...b }) => api.put("/settings", { ...b, accept: { remindMinutes: acceptRemindMinutes, cancelMinutes: acceptCancelMinutes }, auto: { areas: autoAreas, ownRadiusKm, deliveryFee: autoDeliveryFee, freeAbove: autoFreeAbove, minOrder: autoMinOrder, etaMinutes: autoEtaMinutes }, gstRates: b.gstRates.split(",").filter((x) => x.trim()).map((x) => Math.round(Number(x) * 100)) }).then(done("Settings saved", reload)))), h("div", { className: "card" }, h("h2", {}, "Legal pages"),
+    h("p", { className: "muted" }, "Customers, Google Play and payment companies read these. Ask a lawyer to check them before you publish the app."),
+    actions([["privacy", "Privacy policy"], ["terms", "Terms of use"], ["refunds", "Cancellation and refunds"], ["delivery", "Delivery"], ["contact", "Contact us"]].map(([p, t]) => h("a", { href: `/${p}`, target: "_blank", rel: "noopener" }, t))),
+    legal.missing.length ? h("p", { className: "error" }, `Still blank: ${legal.missing.join(", ")}. Business name, address and support mobile are in the form above.`) : h("p", {}, pill("active", "Complete")),
+    formEl([
+      { name: "supportEmail", label: "Support email", type: "email", value: s.supportEmail },
+      { name: "grievanceName", label: "Complaints officer: name", value: s.grievanceName, help: "Indian e-commerce rules ask for a named person who handles complaints. In a small business this can be you." },
+      { name: "grievanceRole", label: "Complaints officer: job title", value: s.grievanceRole, help: "For example: Owner, or Customer support manager" },
+      { name: "grievancePhone", label: "Complaints officer: mobile", value: s.grievancePhone }, { name: "grievanceEmail", label: "Complaints officer: email", type: "email", value: s.grievanceEmail },
+      { name: "reportProblemHours", label: "Hours after delivery to report a problem", type: "number", value: s.reportProblemHours, max: 720, help: "For example 24. Choose what you will really accept." },
+      { name: "refundDays", label: "Working days to pay an approved refund", type: "number", value: s.refundDays, max: 30, help: "Choose what you can always keep, for example 5." },
+      { name: "courtsCity", label: "City of the courts for disputes", value: s.courtsCity, help: "Usually the city of your business." },
+    ], "Save legal pages", (v) => api.put("/legal", v).then(done("Legal pages saved", reload))))];
 }
 
 /* ---------- GST reports ---------- */
@@ -417,7 +429,7 @@ const DID = {
   "POST /ranges/:id/approve": "Approved long distance", "POST /ranges/:id/reject": "Rejected long distance", "POST /ranges/:id/stop": "Stopped long distance",
   "PUT /products/:id": "Edited product", "POST /products/:id/block": "Blocked or unblocked product", "DELETE /products/:id": "Deleted product", "POST /categories": "Added category", "PUT /categories/:id": "Edited category", "DELETE /categories/:id": "Deleted category",
   "POST /areas": "Added area", "PUT /areas/:id": "Edited area", "DELETE /areas/:id": "Deleted area", "POST /customers/:id/block": "Blocked or unblocked customer", "POST /customers/:id/email": "Changed login email of customer", "POST /customers/:id/delete": "Deleted account of customer",
-  "PUT /settings": "Changed settings", "PUT /mail": "Changed email settings", "POST /mail/test": "Sent a test email", "PUT /push": "Changed notification settings", "POST /push/test": "Sent a test notification",
+  "PUT /settings": "Changed settings", "PUT /legal": "Changed legal pages", "PUT /mail": "Changed email settings", "POST /mail/test": "Sent a test email", "PUT /push": "Changed notification settings", "POST /push/test": "Sent a test notification",
   "POST /staff": "Added login", "PUT /staff/:id": "Edited login", "POST /staff/:id/password": "Gave a new password", "POST /gst/export": "Downloaded GST report", "POST /einvoices/file": "Downloaded e-invoice file", "POST /einvoices/numbers": "Added e-invoice numbers",
 };
 const MONEY = /price|mrp|fee|amount|minOrder|freeAbove|subtotal/i, words = (k) => label(k.replace(/Bps$/, "").replace(/([A-Z])/g, " $1").toLowerCase());

@@ -40,10 +40,10 @@ const clean = (v: any): any => v && typeof v === "object" && !Array.isArray(v)
 /** Only what is different, as [old, new]. */
 export function changes(old: Row, now: Row): Row {
   const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-  return Object.fromEntries(Object.keys(now).filter((k) => k !== "updatedAt" && k in old && !same(old[k], now[k])).map((k) => [k, [old[k] ?? null, now[k] ?? null]]));
+  return Object.fromEntries(Object.keys(now).filter((k) => k !== "updatedAt" && k !== "legalChangedAt" && k in old && !same(old[k], now[k])).map((k) => [k, [old[k] ?? null, now[k] ?? null]]));
 }
 /** The rows whose old and new values are compared by themselves. */
-const EDITED: Record<string, string> = { vendors: "vendors", products: "products", categories: "categories", areas: "delivery_areas", settings: "settings", staff: "admins" };
+const EDITED: Record<string, string> = { vendors: "vendors", products: "products", categories: "categories", areas: "delivery_areas", settings: "settings", legal: "settings", staff: "admins" };
 const rowOf = async (kind: string, id: number): Promise<Row | null> => {
   const row = EDITED[kind] && await db.one(`SELECT * FROM ${EDITED[kind]} WHERE id=$1`, [id]);
   if (!row) return null;
@@ -65,7 +65,7 @@ export const record = (adminId: number, action: string, target = "", detail: Row
 /** Records every successful change, also of routes added later, before the answer goes out. */
 export async function recordChanges(req: Request, res: Response, next: NextFunction) {
   if (req.method === "GET" || req.method === "HEAD" || QUIET.test(req.path) || req.path === "/logout") return next();
-  const [, kind = "", idText] = req.path.split("/"), isId = /^\d{1,9}$/.test(idText ?? ""), id = kind === "settings" ? 1 : isId ? Number(idText) : 0;
+  const [, kind = "", idText] = req.path.split("/"), isId = /^\d{1,9}$/.test(idText ?? ""), id = kind === "settings" || kind === "legal" ? 1 : isId ? Number(idText) : 0;
   const old = id ? await rowOf(kind, id) : null;
   const target = isId ? (NAME[kind] && (await db.one(NAME[kind], [id]))?.n) || `#${id}` : "";
   const answer = res.json.bind(res);
