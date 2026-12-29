@@ -12,16 +12,36 @@ import { mailProblem, mailStatus, saveMailSettings, sendMail, testConnection } f
 import { advance, cancelVendorOrder, getSettings, loadOrders, refundDelivered, removeBody, removeItems, resolveRefund, reviewPayment } from "../services/orders.js";
 import { approveRange, endActive, rangeList, rejectRange, stopRange, withReach, withShopCounts } from "../services/range.js";
 import { pushStatus, savePush, testPush } from "../services/push.js";
+import { addStaff, changeOwnPassword, editStaff, logList, newStaff, recordChanges, requireRole, resetStaffPassword, staffList, updateStaff } from "../services/staff.js";
 import { deleteProduct, productBody, updateProduct } from "../services/products.js";
 import { imageUpload, savePublicImage, sendImage } from "../services/storage.js";
-import { adminLoginLimiter } from "./limits.js";
+import { adminAccountLimiter, adminLoginLimiter } from "./limits.js";
 
 export const admin = Router();
-admin.post("/login", adminLoginLimiter, async (req, res) => {
+admin.post("/login", adminLoginLimiter, adminAccountLimiter, async (req, res) => {
   const b = z.object({ username: z.string().max(60), password: z.string().max(200) }).parse(req.body);
   res.json(await adminLogin(b.username, b.password));
 });
-admin.use(requireAdmin);
+admin.use(requireAdmin, requireRole, recordChanges); // staff.ts decides who may use which route
+
+/* ---------- logins ---------- */
+admin.get("/me", (_req, res) => { res.json(res.locals.admin); });
+admin.post("/password", adminLoginLimiter, async (req, res) => {
+  const b = z.object({ current: z.string().max(200), password: f.password }).parse(req.body);
+  await changeOwnPassword(req, res.locals.admin.id, b.current, b.password);
+  res.json({ ok: true });
+});
+admin.get("/staff", async (_req, res) => { res.json(await staffList()); });
+admin.post("/staff", async (req, res) => { res.status(201).json(await addStaff(newStaff.parse(req.body))); });
+admin.put("/staff/:id", async (req, res) => { res.json(await updateStaff(idParam(req), res.locals.admin.id, editStaff.parse(req.body))); });
+admin.post("/staff/:id/password", async (req, res) => {
+  await resetStaffPassword(idParam(req), res.locals.admin.id, z.object({ password: f.password }).parse(req.body).password);
+  res.json({ ok: true });
+});
+admin.get("/log", async (req, res) => {
+  const { page } = listQuery.parse(req.query), staff = z.coerce.number().int().positive().nullable().catch(null).parse(req.query.status || null);
+  res.json(paged(await logList(staff, LIMIT + 1, (page - 1) * LIMIT)));
+});
 admin.post("/logout", async (req, res) => { await logout(req); res.json({ ok: true }); });
 admin.post("/uploads", imageUpload, async (req, res) => { res.status(201).json({ url: await savePublicImage(req.file) }); });
 
@@ -51,6 +71,10 @@ admin.get("/dashboard", async (_req, res) => {
   const daily = await db.many(`SELECT to_char(d, 'YYYY-MM-DD') AS day, coalesce(sum(vo.net_sales),0) AS sales, coalesce(sum(vo.net_commission),0) AS commission
     FROM generate_series((now() AT TIME ZONE 'Asia/Kolkata')::date - 13, (now() AT TIME ZONE 'Asia/Kolkata')::date, interval '1 day') d
     LEFT JOIN vendor_orders vo ON vo.status='delivered' AND (vo.delivered_at AT TIME ZONE 'Asia/Kolkata')::date = d::date GROUP BY d ORDER BY d`);
+  if (res.locals.admin.role === "orders") { // no business totals
+    const t = totals as Record<string, unknown>;
+    return void res.json({ ordersToday: t.ordersToday, openOrders: t.openOrders, lateOrders: t.lateOrders });
+  }
   res.json({ ...totals, daily });
 });
 
@@ -300,7 +324,10 @@ admin.get("/commission-bills", async (_req, res) => { res.json(await commissionB
 admin.post("/commission-bills/:id/link", async (req, res) => { res.json(await commissionBillLink(idParam(req), null)); });
 
 /* ---------- settings ---------- */
-admin.get("/settings", async (_req, res) => { res.json(await getSettings()); });
+admin.get("/settings", async (_req, res) => {
+  const s = await getSettings();
+  res.json(res.locals.admin.role === "owner" ? s : { gstRates: s.gstRates }); // staff only need the rates, to edit a product
+});
 admin.get("/states", (_req, res) => { res.json(Object.entries(STATES)); });
 admin.put("/settings", async (req, res) => {
   const b = z.object({

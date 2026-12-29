@@ -27,7 +27,7 @@ async function bootstrap() {
   if (!(await db.one("SELECT 1 FROM admins"))) {
     if (config.adminPassword.length < 8 || (config.isProd && config.adminPassword === "change-me-now"))
       throw new Error("Set ADMIN_PASSWORD in .env (at least 8 characters, not the example value in production)");
-    await db.run("INSERT INTO admins (username, password_hash) VALUES ($1,$2)", [config.adminUsername, hashPassword(config.adminPassword)]);
+    await db.run("INSERT INTO admins (username, password_hash, role) VALUES ($1,$2,'owner')", [config.adminUsername, hashPassword(config.adminPassword)]);
     console.log(`created admin "${config.adminUsername}"`);
   }
   if (!(await db.one("SELECT 1 FROM vendors WHERE is_platform_store"))) {

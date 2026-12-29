@@ -1,5 +1,5 @@
-import { api, button, formEl, h, session } from "./lib.js";
-import { pages } from "./pages.js";
+import { api, button, formEl, h, me, session } from "./lib.js";
+import { myPages, passwordForm } from "./pages.js";
 
 const app = document.getElementById("app");
 function login() {
@@ -12,6 +12,7 @@ function login() {
 let turn = 0;
 async function show() {
   if (!session.get()) return login();
+  const pages = myPages();
   const mine = ++turn, key = location.hash.slice(1) in pages ? location.hash.slice(1) : "dashboard", main = document.querySelector("main");
   document.querySelectorAll(".side a").forEach((a) => (a.hash === `#${key}` ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")));
   document.querySelector(".side [aria-current]")?.scrollIntoView({ block: "nearest", inline: "center" });
@@ -24,12 +25,20 @@ async function counts() {
   const d = await api.get("/dashboard").catch(() => null);
   if (d) for (const el of document.querySelectorAll(".count")) { el.textContent = d[el.dataset.key]; el.hidden = !d[el.dataset.key]; }
 }
-function start() {
+async function start() {
+  try { Object.assign(me, await api.get("/me")); }
+  catch (e) { app.replaceChildren(h("div", { className: "login" }, h("div", {}, h("p", { className: "error" }, e.message), button("Try again", start, "primary")))); return; }
+  if (me.mustChangePassword) {
+    const form = passwordForm(start);
+    form.prepend(h("h2", {}, "Choose your own password"), h("p", { className: "muted" }, "Someone else gave you this one. Pick a password only you know."));
+    app.replaceChildren(h("div", { className: "login" }, form));
+    return;
+  }
   app.replaceChildren(h("div", { className: "shell" }, h("nav", { className: "side", "aria-label": "Main" }, h("img", { src: "logo.png", alt: "Sukoon Mart" }),
-    Object.entries(pages).map(([k, [name, , count]]) => { const a = h("a", { href: `#${k}` }, name); if (count) { const c = h("span", { className: "count", hidden: true }); c.dataset.key = count; a.append(c); } return a; }),
-    button("Log out", async () => { await api.post("/logout").catch(() => {}); session.set(null); login(); }, "")), h("main", {})));
+    Object.entries(myPages()).map(([k, [name, , count]]) => { const a = h("a", { href: `#${k}` }, name); if (count) { const c = h("span", { className: "count", hidden: true }); c.dataset.key = count; a.append(c); } return a; }),
+    h("small", { className: "muted who" }, `Logged in as ${me.name || me.username}`), button("Log out", async () => { await api.post("/logout").catch(() => {}); session.set(null); location.hash = ""; login(); }, "")), h("main", {})));
   show();
 }
-addEventListener("hashchange", show);
-setInterval(() => session.get() && counts(), 30000);
+addEventListener("hashchange", () => document.querySelector("main") && show());
+setInterval(() => session.get() && !me.mustChangePassword && counts(), 30000);
 session.get() ? start() : login();

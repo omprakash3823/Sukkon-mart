@@ -17,7 +17,7 @@ button,input,select,textarea { font:inherit; color:inherit; }
 .side a { color:var(--ink); text-decoration:none; padding:9px 12px; border-radius:8px; font-weight:500; display:flex; justify-content:space-between; }
 .side a:hover { background:var(--bg); } .side a[aria-current] { background:var(--leaf); color:var(--green-dark); font-weight:700; }
 .side .count { background:var(--orange); color:#fff; border-radius:99px; font-size:12px; padding:1px 8px; align-self:center; }
-.side .btn { margin-top:auto; }
+.side .who { margin-top:auto; padding:12px 12px 6px; } .side .btn { flex:none; }
 main { padding:24px 28px 60px; } .head { display:flex; gap:12px; align-items:center; justify-content:space-between; flex-wrap:wrap; margin-bottom:18px; }
 .tools { display:flex; gap:8px; flex-wrap:wrap; }
 .tools input,.tools select,.field input,.field select,.field textarea { border:1px solid #b9c6b2; border-radius:8px; padding:8px 10px; background:#fff; }

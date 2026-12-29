@@ -1,8 +1,8 @@
-import { actions, api, button, confirmDialog, dialog, formDialog, formEl, h, inr, label, openFile, pct, pill, table, toast, when } from "./lib.js";
+import { may, me, actions, api, button, confirmDialog, dialog, formDialog, formEl, h, inr, label, openFile, pct, pill, table, toast, when } from "./lib.js";
 
 const head = (title, ...tools) => h("div", { className: "head" }, h("h1", {}, title), h("div", { className: "tools" }, tools));
 /** A searchable, filterable, paged list. */
-function list({ title, path, statuses, search, render, tools = [] }) {
+function list({ title, path, statuses, people, search, render, tools = [] }) {
   return async (reload) => {
     const st = { q: "", status: "", page: 1 }, body = h("div");
     const draw = async () => {
@@ -18,6 +18,7 @@ function list({ title, path, statuses, search, render, tools = [] }) {
     return [head(title,
       search && h("input", { type: "search", placeholder: search, "aria-label": search, oninput: (e) => { st.q = e.target.value; clearTimeout(t); t = setTimeout(reset, 300); } }),
       statuses && h("select", { "aria-label": "Status", onchange: (e) => { st.status = e.target.value; reset(); } }, h("option", { value: "" }, "All"), statuses.map((s) => h("option", { value: s }, label(s)))),
+      people && h("select", { "aria-label": "Person", onchange: (e) => { st.status = e.target.value; reset(); } }, h("option", { value: "" }, "Everyone"), people.map((a) => h("option", { value: a.id }, a.name || a.username))),
       tools), body];
   };
 }
@@ -42,6 +43,7 @@ function salesChart(daily) {
 }
 async function dashboard() {
   const d = await api.get("/dashboard"), stat = (t, v, c = "") => h("div", { className: `stat ${c}` }, h("span", {}, t), h("b", {}, v));
+  if (me.role === "orders") return [head("Dashboard"), h("div", { className: "stats" }, stat("Orders today", d.ordersToday), stat("Open orders", d.openOrders), stat("Not accepted in time", d.lateOrders))];
   return [head("Dashboard"),
     h("div", { className: "stats" }, stat("My commission", inr(d.commission), "hero"), stat("Total sales (delivered)", inr(d.totalSales)), stat("My store sales", inr(d.ownStoreSales)), stat("Vendor earnings", inr(d.vendorEarnings)), stat("Delivery fees", inr(d.deliveryFees)), stat("Long-distance charges", inr(d.rangeFees))),
     h("div", { className: "card" }, h("h2", {}, "Delivered sales, last 14 days"), salesChart(d.daily)),
@@ -87,10 +89,10 @@ const orders = list({
     o.vendorOrders.map((v) => h("section", { className: "part" },
       h("div", {}, h("b", {}, v.storeName), " ", pill(v.status), v.status === "placed" && v.lateAt && [" ", pill("late", "Not accepted yet"), h("div", { className: "muted" }, `Call the shop: ${v.storePhone}${v.acceptBy ? ` · cancels by itself at ${when(v.acceptBy)}` : ""}`)], h("ul", {}, v.items.map((i) => h("li", {}, `${i.name} (${i.unit}) × ${i.qty} = ${inr(i.lineTotal)}${i.refundedQty ? ` · ${i.refundedQty} refunded` : ""}`))), v.removals?.length > 0 && h("div", { className: "muted" }, `Removed: ${v.removals.map((m) => `${m.qty} × ${m.name}`).join(", ")}`), v.status === "out_for_delivery" && v.deliveryCode && h("div", { className: "muted" }, `Delivery code: ${v.deliveryCode}${v.deliveryCodeTries ? ` · ${v.deliveryCodeTries} wrong ${v.deliveryCodeTries === 1 ? "try" : "tries"}` : ""}`), v.cancelReason && h("div", { className: "muted" }, `Reason: ${v.cancelReason}`), v.bills.length > 0 && h("div", { className: "muted" }, `Bills: ${v.bills.join(", ")}`)),
       h("div", {}, h("div", { className: "muted" }, `Commission ${pct(v.commissionBps)}: ${inr(v.commission)}${v.commissionGst ? ` + GST ${inr(v.commissionGst)}` : ""} · Vendor earns ${inr(v.vendorEarning)}`), actions(
-        NEXT[v.status] && button(`Mark ${label(NEXT[v.status]).toLowerCase()}`, () => api.post(`/vendor-orders/${v.id}/status`, { status: NEXT[v.status] }).then(done("Order updated", draw))),
-        (NEXT[v.status] || v.status === "awaiting_payment") && button("Cancel", () => reason(v.status === "awaiting_payment" ? "Cancel the whole order" : `Cancel ${v.storeName} part`, "Cancel order", (b) => api.post(`/vendor-orders/${v.id}/cancel`, b).then(done("Order cancelled", draw))), "small danger"),
-        ["placed", "accepted", "packed"].includes(v.status) && button("Remove item", () => removeDialog(v, draw)),
-        v.status === "delivered" && button("Refund", () => refundDialog(v, draw), "small danger")))))))) : h("div", { className: "scroll empty" }, "No orders found"),
+        may("orders") && NEXT[v.status] && button(`Mark ${label(NEXT[v.status]).toLowerCase()}`, () => api.post(`/vendor-orders/${v.id}/status`, { status: NEXT[v.status] }).then(done("Order updated", draw))),
+        may("orders") && (NEXT[v.status] || v.status === "awaiting_payment") && button("Cancel", () => reason(v.status === "awaiting_payment" ? "Cancel the whole order" : `Cancel ${v.storeName} part`, "Cancel order", (b) => api.post(`/vendor-orders/${v.id}/cancel`, b).then(done("Order cancelled", draw))), "small danger"),
+        may("orders") && ["placed", "accepted", "packed"].includes(v.status) && button("Remove item", () => removeDialog(v, draw)),
+        may("accounts") && v.status === "delivered" && button("Refund", () => refundDialog(v, draw), "small danger")))))))) : h("div", { className: "scroll empty" }, "No orders found"),
 });
 
 /* ---------- payments & refunds ---------- */
@@ -151,10 +153,10 @@ const vendors = list({
       ["Commission", (v) => v.commissionBps == null ? "Global" : pct(v.commissionBps)], ["Sales", (v) => inr(v.sales), true], ["My commission", (v) => inr(v.commission), true], ["Earnings", (v) => inr(v.earnings), true],
       ["Balance", (v) => [inr(Math.abs(v.balance)), v.balance !== 0 && h("small", {}, v.balance > 0 ? "you owe" : "owes you")], true],
       ["", (v) => actions(
-        v.status !== "approved" && button("Approve", set(v, "approved"), "small primary"), v.status === "pending" && button("Reject", set(v, "rejected", "Reject vendor", true), "small danger"),
-        button("Edit", () => editVendor(v, draw)), button("Ledger", () => ledger(v)),
+        may() && v.status !== "approved" && button("Approve", set(v, "approved"), "small primary"), may() && v.status === "pending" && button("Reject", set(v, "rejected", "Reject vendor", true), "small danger"),
+        may() && button("Edit", () => editVendor(v, draw)), button("Ledger", () => ledger(v)),
         v.balance !== 0 && button("Settle", () => formDialog(v.balance > 0 ? `Record payout to ${v.storeName}` : `Record payment from ${v.storeName}`, [{ name: "amount", label: "Amount (₹)", type: "money", value: Math.abs(v.balance), required: true }, { name: "note", label: "UTR / reference", required: true, help: "Move the money first, then record it here." }], "Save", (b) => api.post(`/vendors/${v.id}/settle`, b).then(done("Settlement recorded", draw)))),
-        v.status === "approved" && !v.isPlatformStore && button("Suspend", set(v, "suspended", "Suspend vendor", true), "small danger"))],
+        may() && v.status === "approved" && !v.isPlatformStore && button("Suspend", set(v, "suspended", "Suspend vendor", true), "small danger"))],
     ], rows, "No vendors found");
   },
 });
@@ -221,7 +223,7 @@ const areas = simple({
 const customers = list({
   title: "Customers", path: "/customers", search: "Name, mobile or email",
   render: (rows, draw) => table([["Customer", (u) => [h("b", {}, u.name || "No name"), h("small", {}, u.email), !u.canLogIn && h("small", {}, "Can't log in: no confirmed email")]], ["Mobile", (u) => u.phone], ["Joined", (u) => when(u.createdAt)], ["Status", (u) => [pill(u.isBlocked ? "blocked" : "active"), u.isVendor && [" ", pill("", "Vendor")]]], ["Orders", (u) => u.orders, true],
-    ["", (u) => actions(button("Login email", () => formDialog(`Login email for ${u.name || u.phone}`, [{ name: "email", label: "Email (check that it is really theirs)", type: "email", value: u.email, required: true }], "Save", (b) => api.post(`/customers/${u.id}/email`, b).then(done("Email saved. They can now use Forgot password.", draw)))), button(u.isBlocked ? "Unblock" : "Block", () => confirmDialog(u.isBlocked ? "Unblock customer?" : "Block customer?", u.isBlocked ? "They can log in and order again." : `They are signed out and cannot log in.${u.isVendor ? " They also can't manage their shop." : ""}`, u.isBlocked ? "Unblock" : "Block", () => api.post(`/customers/${u.id}/block`, { blocked: !u.isBlocked }).then(done("Customer updated", draw))), u.isBlocked ? "small" : "small danger"))]], rows, "No customers found"),
+    ["", (u) => may() && actions(button("Login email", () => formDialog(`Login email for ${u.name || u.phone}`, [{ name: "email", label: "Email (check that it is really theirs)", type: "email", value: u.email, required: true }], "Save", (b) => api.post(`/customers/${u.id}/email`, b).then(done("Email saved. They can now use Forgot password.", draw)))), button(u.isBlocked ? "Unblock" : "Block", () => confirmDialog(u.isBlocked ? "Unblock customer?" : "Block customer?", u.isBlocked ? "They can log in and order again." : `They are signed out and cannot log in.${u.isVendor ? " They also can't manage their shop." : ""}`, u.isBlocked ? "Unblock" : "Block", () => api.post(`/customers/${u.id}/block`, { blocked: !u.isBlocked }).then(done("Customer updated", draw))), u.isBlocked ? "small" : "small danger"))]], rows, "No customers found"),
 });
 
 async function settings(reload) {
@@ -383,4 +385,52 @@ async function push(reload) {
       formEl([{ name: "phone", label: "Mobile number of an account that is logged in on a phone", required: true }], "Send test", (b) => api.post("/push/test", b).then(done("Sent. Look at the phone."))))].filter(Boolean);
 }
 
-export const pages = { dashboard: ["Dashboard", dashboard], orders: ["Orders", orders, "lateOrders"], payments: ["Payments", payments, "paymentsToVerify"], refunds: ["Refunds", refunds, "refundsPending"], vendors: ["Vendors", vendors, "vendorsPending"], ranges: ["Long distance", ranges, "rangesPending"], products: ["Products", products], categories: ["Categories", categories], areas: ["Delivery areas", areas], gst: ["GST reports", gst], customers: ["Customers", customers], email: ["Email", email], push: ["Notifications", push], settings: ["Settings", settings] };
+/* ---------- logins ---------- */
+const ROLES = [["orders", "Orders: orders, products and categories"], ["accounts", "Accounts: payments, refunds, vendor money and GST"], ["owner", "Owner: everything, including settings and logins"]];
+async function staff(reload) {
+  const rows = await api.get("/staff");
+  const password = { name: "password", label: "First password", type: "password", required: true, help: "At least 8 characters. They must choose their own when they log in." };
+  return [head("Staff", button("Add login", () => formDialog("Add login", [
+    { name: "name", label: "Name", required: true }, { name: "username", label: "Username", required: true, help: "What they type to log in, for example ravi" },
+    { name: "role", label: "What they do", type: "select", value: "orders", options: ROLES }, password,
+  ], "Add login", (b) => api.post("/staff", b).then(done("Login added", reload))), "primary")),
+    h("p", { className: "muted" }, "Give each person their own login, so the change record shows who did what. Switch a login off when someone leaves."),
+    table([["Name", (a) => [h("b", {}, a.name || a.username), a.id === me.id && [" ", pill("", "You")], h("small", {}, a.username)]], ["Role", (a) => label(a.role)],
+      ["Status", (a) => [pill(a.isActive ? "active" : "blocked", a.isActive ? "Active" : "Switched off"), a.isActive && a.mustChangePassword && h("small", {}, "Has not chosen a password yet")]], ["Last login", (a) => when(a.lastLoginAt) || "Never"],
+      ["", (a) => actions(
+        button("Edit", () => formDialog(`Edit ${a.username}`, [{ name: "name", label: "Name", value: a.name, required: true }, ...(a.id === me.id ? [] : [{ name: "role", label: "What they do", type: "select", value: a.role, options: ROLES }, { name: "isActive", label: "Can log in", type: "check", value: a.isActive }])],
+          "Save", (b) => api.put(`/staff/${a.id}`, { role: a.role, isActive: a.isActive, ...b }).then(done("Saved", reload)))),
+        a.id !== me.id && button("New password", () => formDialog(`New password for ${a.username}`, [password], "Save", (b) => api.post(`/staff/${a.id}/password`, b).then(done("Saved. They are signed out everywhere.", reload)))))]], rows)];
+}
+export const passwordForm = (after) => formEl([{ name: "current", label: "Current password", type: "password", required: true }, { name: "password", label: "New password", type: "password", required: true, help: "At least 8 characters" }, { name: "again", label: "New password again", type: "password", required: true }],
+  "Change password", async ({ again, ...b }) => {
+    if (again !== b.password) throw new Error("The two new passwords are not the same");
+    await api.post("/password", b); toast("Password changed. Other devices are signed out."); await after();
+  });
+const myPassword = async (reload) => [head("My password"), h("div", { className: "card" }, passwordForm(reload))];
+
+const DID = {
+  "LOGIN": "Logged in", "RESET on the server": "Password reset on the server", "POST /password": "Changed their own password",
+  "POST /vendor-orders/:id/status": "Moved order", "POST /vendor-orders/:id/cancel": "Cancelled order", "POST /vendor-orders/:id/remove-items": "Removed items from order", "POST /vendor-orders/:id/refund": "Refunded order",
+  "POST /payments/:id/review": "Checked payment", "POST /refunds/:id/resolve": "Closed refund", "POST /vendors/:id/status": "Changed vendor status", "PUT /vendors/:id": "Edited vendor", "POST /vendors/:id/settle": "Recorded settlement",
+  "POST /ranges/:id/approve": "Approved long distance", "POST /ranges/:id/reject": "Rejected long distance", "POST /ranges/:id/stop": "Stopped long distance",
+  "PUT /products/:id": "Edited product", "POST /products/:id/block": "Blocked or unblocked product", "DELETE /products/:id": "Deleted product", "POST /categories": "Added category", "PUT /categories/:id": "Edited category", "DELETE /categories/:id": "Deleted category",
+  "POST /areas": "Added area", "PUT /areas/:id": "Edited area", "DELETE /areas/:id": "Deleted area", "POST /customers/:id/block": "Blocked or unblocked customer", "POST /customers/:id/email": "Changed login email",
+  "PUT /settings": "Changed settings", "PUT /mail": "Changed email settings", "POST /mail/test": "Sent a test email", "PUT /push": "Changed notification settings", "POST /push/test": "Sent a test notification",
+  "POST /staff": "Added login", "PUT /staff/:id": "Edited login", "POST /staff/:id/password": "Gave a new password", "POST /gst/export": "Downloaded GST report", "POST /einvoices/file": "Downloaded e-invoice file", "POST /einvoices/numbers": "Added e-invoice numbers",
+};
+const MONEY = /price|mrp|fee|amount|minOrder|freeAbove|subtotal/i, words = (k) => label(k.replace(/Bps$/, "").replace(/([A-Z])/g, " $1").toLowerCase());
+const shown = (k, v) => v == null || v === "" ? "empty" : v === true ? "yes" : v === false ? "no" : typeof v === "number" && /bps/i.test(k) ? pct(v) : typeof v === "number" && MONEY.test(k) ? inr(v) : typeof v === "object" ? JSON.stringify(v) : String(v);
+const log = async (reload) => {
+  const people = await api.get("/staff");
+  return list({
+    title: "Change record", path: "/log",
+    render: (rows) => table([["When", (l) => when(l.createdAt)], ["Who", (l) => [l.name || l.username, h("small", {}, l.username)]], ["What", (l) => [h("b", {}, DID[l.action] ?? l.action), l.target && h("small", {}, l.target)]],
+      ["Details", (l) => Object.entries(JSON.parse(l.detail)).map(([k, v]) => h("small", {}, `${words(k)}: ${l.action.startsWith("PUT") && Array.isArray(v) && v.length === 2 ? `${shown(k, v[0])} → ${shown(k, v[1])}` : shown(k, v)}`))]], rows, "Nothing recorded yet"),
+    people,
+  })(reload);
+};
+
+export const pages = { dashboard: ["Dashboard", dashboard], orders: ["Orders", orders, "lateOrders"], payments: ["Payments", payments, "paymentsToVerify"], refunds: ["Refunds", refunds, "refundsPending"], vendors: ["Vendors", vendors, "vendorsPending"], ranges: ["Long distance", ranges, "rangesPending"], products: ["Products", products], categories: ["Categories", categories], areas: ["Delivery areas", areas], gst: ["GST reports", gst], customers: ["Customers", customers], email: ["Email", email], push: ["Notifications", push], settings: ["Settings", settings], staff: ["Staff", staff], log: ["Change record", log], password: ["My password", myPassword] };
+const FOR = { orders: ["dashboard", "orders", "products", "categories", "customers", "password"], accounts: ["dashboard", "orders", "payments", "refunds", "vendors", "gst", "password"] };
+export const myPages = () => Object.fromEntries(Object.entries(pages).filter(([k]) => me.role === "owner" || FOR[me.role]?.includes(k)));

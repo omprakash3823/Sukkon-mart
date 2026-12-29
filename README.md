@@ -95,6 +95,14 @@ Or set it on the server in `backend/.env` (the admin panel wins if both are set)
 
 Order states: `awaiting_payment > placed > accepted > packed > out_for_delivery > delivered`, or `cancelled` / `refunded`.
 
+## Staff logins
+
+- Under **Staff** in the admin panel an owner gives each person their own login. **Orders** can handle orders, products and categories. **Accounts** can handle payments, refunds, vendor settlements and GST. **Owner** can do everything. A new person must choose their own password at the first login.
+- What each role may use is one list in `services/staff.ts`. A route that is not on it is for owners only.
+- **Change record** shows who changed what, with the old and new values. It cannot be edited or deleted, and passwords and keys are never written to it.
+- Switch a login off when someone leaves; it is signed out at once. At least one owner always stays.
+- **An owner who forgot the password**: another owner can set a new one. Otherwise run `DATABASE_URL=... npm run admin:password -- admin` in `backend/`.
+
 ## Notifications and late orders
 
 - **Set up**: open **Notifications** in the admin panel and follow the steps there. You need a free Firebase project and two files from it. The app gets the project from the server, so it does not have to be built again. Then press **Send test**.
