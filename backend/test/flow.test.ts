@@ -265,3 +265,45 @@ test("photos are stored in the database, and private ones are not public", async
   assert.deepEqual(Buffer.from(await open.arrayBuffer()), png);
   assert.equal((await fetch(`${root}/uploads/${await savePrivateImage(file)}`)).status, 404);
 });
+
+test("delivery code: the shop needs it from the customer, never sees it, and is locked out after five wrong ones", async () => {
+  const settings = { commissionBps: 1250, upiId: "sukoon@upi", upiName: "Sukoon Mart", codEnabled: true, upiEnabled: true, codCollector: "vendor", paymentWindowMinutes: 30, supportPhone: "" };
+  await mod.db.run("UPDATE products SET stock=50 WHERE id = ANY($1)", [[A, B]]);
+  await ok("POST", `/admin/vendors/${shop2Id}/status`, admin, { status: "approved" }); // suspended by an earlier test
+  const send = async () => {
+    const o = (await order([{ productId: B, qty: 1 }], "cod")).body, vo = o.vendorOrders[0].id;
+    for (const status of ["accepted", "packed", "out_for_delivery"]) await ok("POST", `/vendor/orders/${vo}/status`, shop2, { status });
+    return { id: o.id, vo };
+  };
+  const finish = (vo: number, code?: string | null) => call("POST", `/vendor/orders/${vo}/status`, shop2, { status: "delivered", code });
+  const codeSeen = async (id: number) => (await ok("GET", `/orders/${id}`, cust)).vendorOrders[0].deliveryCode;
+
+  const early = await send(); // sent out while it was off
+  assert.equal(await codeSeen(early.id), null);
+  await ok("PUT", "/admin/settings", admin, { ...settings, deliveryCode: true });
+  await ok("PUT", "/admin/settings", admin, settings); // an older admin panel leaves it out
+  assert.equal((await finish(early.vo)).status, 200, "orders already on their way are not held up");
+
+  const a = await send(), code = await codeSeen(a.id);
+  assert.match(code, /^\d{4}$/);
+  const lists = JSON.stringify([await ok("GET", `/vendor/orders/${a.vo}`, shop2), await ok("GET", "/vendor/orders?tab=active", shop2)]);
+  assert.ok(!lists.includes("deliveryCode\"") && lists.includes('"needsCode":true'));
+  const wrong = code === "1111" ? "2222" : "1111";
+  assert.equal((await finish(a.vo)).body.error.code, "code_needed", "an older app is told what to do");
+  assert.equal((await finish(a.vo, wrong)).body.error.code, "code_wrong");
+  assert.equal((await finish(a.vo, code)).status, 200);
+  assert.equal((await finish(a.vo, wrong)).status, 200, "a repeated tap is harmless");
+  assert.equal(await codeSeen(a.id), null, "gone once it is used");
+
+  const b = await send(), bCode = await codeSeen(b.id), bad = bCode === "1111" ? "2222" : "1111";
+  const tries = await Promise.all(Array.from({ length: 8 }, () => finish(b.vo, bad)));
+  assert.equal(tries.filter((r) => r.body.error.code === "code_wrong").length, 4, "parallel guesses are all counted");
+  assert.equal((await finish(b.vo, bCode)).body.error.code, "code_locked");
+  await ok("POST", `/admin/vendor-orders/${b.vo}/status`, admin, { status: "delivered" });
+  assert.equal((await mod.db.one("SELECT note FROM order_events WHERE vendor_order_id=$1 AND status='delivered'", [b.vo]))!.note, "Without the delivery code");
+
+  const c = await send();
+  await ok("PUT", "/admin/settings", admin, { ...settings, deliveryCode: false });
+  assert.equal(await codeSeen(c.id), null);
+  assert.equal((await finish(c.vo)).status, 200, "turning it off frees orders on their way");
+});

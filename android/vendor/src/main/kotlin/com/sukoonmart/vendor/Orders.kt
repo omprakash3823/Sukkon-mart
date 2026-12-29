@@ -15,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -38,7 +39,7 @@ fun OrdersTab(vm: ShopVm) {
     var delivering by remember { mutableStateOf<VendorOrder?>(null) }
     cancelling?.let { o -> ConfirmDialog(if (o.status == "placed") "Reject ${o.code}?" else "Cancel ${o.code}?", "The items go back into your stock and the customer is told why.", "Confirm", { cancelling = null }, "Reason") { vm.cancel(o, it) } }
     removing?.let { o -> RemoveItemsDialog(o, { removing = null }) { items, outOfStock, reason -> vm.removeItems(o, items, outOfStock, reason) } }
-    delivering?.let { o -> ConfirmDialog("Order delivered?", if (o.collectCash > 0) "Make sure you have collected ${rupees(o.collectCash)} in cash." else "This order is already paid by UPI.", "Yes, delivered", { delivering = null }) { vm.advance(o, "delivered") } }
+    delivering?.let { o -> DeliveredDialog(o, { delivering = null }) { code -> vm.advance(o, "delivered", code) } }
     Column(Modifier.fillMaxSize().background(Brand.Canvas)) {
         BackBar("Orders", null)
         PrimaryTabRow(tabs.indexOfFirst { it.first == tab }) { tabs.forEach { (key, label) -> Tab(key == tab, { vm.openTab(key) }, text = { Text(label) }) } }
@@ -94,6 +95,18 @@ private fun OrderCard(o: VendorOrder, busy: Boolean, onCancel: () -> Unit, onRem
             PrimaryButton(label, { onNext(to) }, Modifier.weight(1f), !busy)
         }
     }
+}
+
+@Composable
+private fun DeliveredDialog(o: VendorOrder, onDismiss: () -> Unit, onDelivered: (String?) -> Unit) {
+    var code by remember { mutableStateOf("") }
+    AlertDialog(onDismiss, { TextButton({ onDismiss(); onDelivered(code.takeIf { o.needsCode }) }, enabled = !o.needsCode || code.length == 4) { Text("Yes, delivered") } },
+        dismissButton = { TextButton(onDismiss) { Text("Go back") } }, title = { Text("Order delivered?") }, text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(if (o.collectCash > 0) "Make sure you have collected ${rupees(o.collectCash)} in cash." else "This order is already paid by UPI.")
+                if (o.needsCode) Field(code, { code = it }, "Delivery code", keyboard = KeyboardType.Number, max = 4, digitsOnly = true, help = "Ask the customer. It is in their app, on the order's page.")
+            }
+        })
 }
 
 /** The rest of the order still goes out. Removing everything is a cancellation, so that is not offered here. */

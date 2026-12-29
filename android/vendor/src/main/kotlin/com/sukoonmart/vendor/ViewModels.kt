@@ -51,7 +51,7 @@ class ShopVm(app: Application) : AndroidViewModel(app) {
     fun openTab(t: String) { if (tab.value != t) { tab.value = t; orders.refresh(clear = true) } }
     fun pollOrders() { dashboard.refresh(quiet = true); if (orders.state.value.items.size <= 30) orders.refresh() }
     private fun orderAction(block: suspend () -> Unit) = action { try { block() } finally { orders.refresh(); dashboard.refresh(quiet = true) } }
-    fun advance(o: VendorOrder, to: String) = orderAction { api.setStatus(o.id, StatusInput(to)) }
+    fun advance(o: VendorOrder, to: String, code: String? = null) = orderAction { api.setStatus(o.id, StatusInput(to, code)) }
     fun removeItems(o: VendorOrder, items: List<ItemQty>, outOfStock: Boolean, reason: String) = orderAction { api.removeItems(o.id, RemoveInput(items, o.subtotal, outOfStock, reason)); products.refresh(quiet = true) }
     fun cancel(o: VendorOrder, reason: String) = orderAction { api.cancel(o.id, ReasonInput(reason)); products.refresh(quiet = true) }
 

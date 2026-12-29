@@ -103,6 +103,12 @@ Order states: `awaiting_payment > placed > accepted > packed > out_for_delivery 
 - **An order nobody accepts**: the shop is rung again every 5 minutes. The first time, the owner of your own store is notified too, and the order shows under **Orders > Late**. After 30 minutes it is cancelled, the stock returns and a UPI payment goes to **Refunds**. Change or switch off both times in **Settings**. The time starts when the shop can see the order, so for UPI after you approve the payment.
 - A reminder always comes before a cancellation. The checks run on the server once a minute, so on a free server that sleeps they are late. Use a server that stays awake before you rely on them.
 
+## Delivery code
+
+- Turn it on in **Settings** once all shops have app 0.8.0 or newer; older apps cannot enter a code. It applies to orders sent out after that.
+- When a shop sends an order out, the customer gets a 4-digit code in the app and in the notification. The shop must enter it to mark the order delivered. Each shop in an order has its own code, and the shop's app is never sent it.
+- After 5 wrong codes the shop cannot finish the order. You see the code under **Orders**, and can mark the order delivered without it; the order's history says so.
+
 ## How far shops deliver
 
 - **Your store** delivers to every area you added, and up to the distance in **Settings** (50 km at first, empty for no limit) in pincodes that opened by themselves. Without a regular GSTIN the law keeps any shop inside its own state, so set your store's real address.
