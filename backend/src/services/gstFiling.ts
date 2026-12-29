@@ -6,7 +6,7 @@ import { type Bill, type BillLine, chargesGst, EINVOICE_NEEDED } from "./invoice
 
 /**
  * Files for the GST portals. The app never logs in there: the owner uploads the file and signs the return.
- * Formats: GSTR-1 and GSTR-8 returns JSON, and e-invoice schema INV-01 version 1.1.
+ * Formats: GSTR-1, GSTR-3B and GSTR-8 returns JSON, and e-invoice schema INV-01 version 1.1.
  */
 const rs = (paise: number) => paise / 100;
 /** Indian calendar date, day first. */
@@ -39,18 +39,28 @@ function group<T>(rows: [string, T][]): [string, T[]][] {
 /** Bills to consumers in other states above this value are listed one by one. */
 const LARGE_B2C = 100_000_00;
 
-export async function gstr1(month: string, seller: "mine" | "all" | number) {
+/** Finds the GSTIN a return is for, and its taxed bills and credit notes of the month. */
+async function billsForReturn(month: string, seller: "mine" | "all" | number) {
   if (seller === "all") throw badRequest("one_seller", "A return is for one GSTIN. Choose your own filing or one shop.");
   const s = (await db.one("SELECT business_gstin, tcs_gstin FROM settings WHERE id=1"))!;
   const v = seller === "mine" ? await db.one("SELECT * FROM vendors WHERE is_platform_store") : await db.one("SELECT * FROM vendors WHERE id=$1", [seller]);
   const gstin: string = seller === "mine" && s.businessGstin ? s.businessGstin : v?.gstin ?? "";
-  if (!gstin) throw badRequest("no_gstin", seller === "mine" ? "Fill in your GSTIN in Settings first" : "This shop has no GSTIN, so it files no GSTR-1");
-  if (gstin !== s.businessGstin && !chargesGst(v!)) throw badRequest("composition", "A shop under the composition scheme does not file GSTR-1");
+  if (!gstin) throw badRequest("no_gstin", seller === "mine" ? "Fill in your GSTIN in Settings first" : "This shop has no GSTIN, so it files no GST return");
+  if (gstin !== s.businessGstin && !chargesGst(v!)) throw badRequest("composition", "A shop under the composition scheme files CMP-08 and GSTR-4, not this return");
   const rows = await db.many(
     `SELECT i.id, i.number, i.kind, i.seller, i.issued_at, i.data, o.data AS original,
        EXISTS (SELECT 1 FROM tcs_entries e WHERE e.vendor_order_id=i.vendor_order_id) AS tcs
      FROM invoices i LEFT JOIN invoices o ON i.kind='credit_note' AND o.vendor_order_id=i.vendor_order_id AND o.seller=i.seller AND o.kind='invoice'
      WHERE i.data->'seller'->>'gstin'=$1 AND i.data->>'tax'<>'none' AND ${IST_MONTH("i.issued_at")}=$2 ORDER BY i.id`, [gstin, month]);
+  const { missing } = await gstReport(month, seller);
+  return { gstin, tcsGstin: s.tcsGstin as string, rows, notes: [
+    !rows.length && "There are no bills in this month.",
+    missing.length && `${missing.length} dispatched order(s) have no bill yet and are not in the file: ${missing.slice(0, 5).join(", ")}.`,
+  ].filter(Boolean) as string[] };
+}
+
+export async function gstr1(month: string, seller: "mine" | "all" | number) {
+  const { gstin, tcsGstin, rows, notes } = await billsForReturn(month, seller);
 
   const b2b: [string, object][] = [], b2cl: [string, object][] = [], cdnr: [string, object][] = [], cdnur: object[] = [];
   const b2cs = new Map<string, { pos: string; rt: number; inter: boolean } & Amounts>(), nil = new Map<string, Amounts>();
@@ -100,12 +110,51 @@ export async function gstr1(month: string, seller: "mine" | "all" | number) {
     ...(nilOut.length && { nil: { inv: nilOut } }),
     ...((hsnOut.hsn_b2b.length || hsnOut.hsn_b2c.length) && { hsn: Object.fromEntries(Object.entries(hsnOut).filter(([, x]) => x.length)) }),
     ...(docs.length && { doc_issue: { doc_det: docs } }),
-    ...(s.tcsGstin && !isZero(viaPlatform) && { supeco: { clttx: [{ etin: s.tcsGstin, suppval: rs(viaPlatform.taxable), igst: rs(viaPlatform.igst), cgst: rs(viaPlatform.cgst), sgst: rs(viaPlatform.sgst), cess: 0 }] } }),
+    ...(tcsGstin && !isZero(viaPlatform) && { supeco: { clttx: [{ etin: tcsGstin, suppval: rs(viaPlatform.taxable), igst: rs(viaPlatform.igst), cgst: rs(viaPlatform.cgst), sgst: rs(viaPlatform.sgst), cess: 0 }] } }),
   };
-  const { missing } = await gstReport(month, seller);
-  return { name: `GSTR1-${gstin}-${fp(month)}.json`, file, notes: [
-    !rows.length && "There are no bills in this month.",
-    missing.length && `${missing.length} dispatched order(s) have no bill yet and are not in the file: ${missing.slice(0, 5).join(", ")}.`,
+  return { name: `GSTR1-${gstin}-${fp(month)}.json`, file, notes };
+}
+
+type Tax = { igst: number; cgst: number; sgst: number };
+/** `credit` is GST paid on purchases, which this app does not know: the owner copies it from GSTR-2B. `giveBack` is the part that may not be claimed. */
+export async function gstr3b(month: string, seller: "mine" | "all" | number, credit: Tax, giveBack: Tax) {
+  const { gstin, rows, notes } = await billsForReturn(month, seller);
+  const sales: Amounts = { taxable: 0, cgst: 0, sgst: 0, igst: 0 }, otherStates = new Map<string, { pos: string } & Amounts>();
+  let exempt = 0;
+  for (const r of rows) {
+    const b = r.data as Bill, sign = r.kind === "credit_note" ? -1 : 1;
+    for (const l of b.lines) {
+      if (!taxed(l)) { exempt += sign * l.taxable; continue; }
+      for (const k of AMOUNTS) sales[k] += sign * l[k];
+      if (inter(b) && !b.buyer.gstin) addTo(otherStates, b.buyer.state, { pos: b.buyer.state }, l, sign);
+    }
+  }
+  const net: Tax = { igst: credit.igst - giveBack.igst, cgst: credit.cgst - giveBack.cgst, sgst: credit.sgst - giveBack.sgst };
+  if (Math.min(net.igst, net.cgst, net.sgst) < 0) throw badRequest("give_back", "The credit to give back cannot be more than the credit itself");
+  const amounts = (t: Tax) => ({ iamt: rs(t.igst), camt: rs(t.cgst), samt: rs(t.sgst), csamt: 0 }), none: Tax = { igst: 0, cgst: 0, sgst: 0 };
+  const file = {
+    gstin, ret_period: fp(month),
+    sup_details: {
+      osup_det: { txval: rs(sales.taxable), ...amounts(sales) }, osup_zero: { txval: 0, iamt: 0, csamt: 0 }, osup_nil_exmp: { txval: rs(exempt) },
+      isup_rev: { txval: 0, ...amounts(none) }, osup_nongst: { txval: 0 },
+    },
+    inter_sup: { unreg_details: [...otherStates.values()].filter((x) => !isZero(x)).map((x) => ({ pos: x.pos, txval: rs(x.taxable), iamt: rs(x.igst) })), comp_details: [], uin_details: [] },
+    eco_dtls: { eco_sup: { txval: 0, ...amounts(none) }, eco_reg_sup: { txval: 0 } }, // only for services such as taxis and restaurants
+    itc_elg: {
+      itc_avl: ["IMPG", "IMPS", "ISRC", "ISD", "OTH"].map((ty) => ({ ty, ...amounts(ty === "OTH" ? credit : none) })),
+      itc_rev: [{ ty: "RUL", ...amounts(giveBack) }, { ty: "OTH", ...amounts(none) }],
+      itc_net: amounts(net),
+      itc_inelg: [{ ty: "RUL", ...amounts(none) }, { ty: "OTH", ...amounts(none) }],
+    },
+    inward_sup: { isup_details: [{ ty: "GST", inter: 0, intra: 0 }, { ty: "NONGST", inter: 0, intra: 0 }] },
+    intr_ltfee: { intr_details: amounts(none) },
+  };
+  const line = (t: Tax) => `IGST ₹${rs(t.igst).toFixed(2)}, CGST ₹${rs(t.cgst).toFixed(2)}, SGST/UTGST ₹${rs(t.sgst).toFixed(2)}`;
+  return { name: `GSTR3B-${gstin}-${fp(month)}.json`, file, notes: [...notes,
+    `GST on sales: ${line(sales)}.`, `Credit claimed: ${line(net)}.`,
+    exempt > 0 && giveBack.igst + giveBack.cgst + giveBack.sgst === 0 && credit.igst + credit.cgst + credit.sgst > 0 && "You also sold 0% goods. Part of the credit usually has to be given back for those (Rule 42). Ask your CA.",
+    "File GSTR-1 first. The portal fills in and locks the sales figures from it, and they should match the ones above.",
+    "Not in this file: purchases with reverse charge, purchases without GST, interest and late fees. Add those on the portal.",
   ].filter(Boolean) as string[] };
 }
 

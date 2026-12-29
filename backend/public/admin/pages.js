@@ -247,11 +247,17 @@ async function gst() {
   const shops = (await api.get("/vendors")).items, bills = await api.get("/commission-bills");
   const st = { month: months[0], seller: "mine" }, body = h("div");
   const select = (key, text, options) => h("select", { "aria-label": text, onchange: (e) => { st[key] = e.target.value; draw(); } }, options.map(([v, t]) => h("option", { value: v }, t)));
-  const get = (file, text) => button(text, async () => {
-    const r = await api.post("/gst/export", { ...st, file });
+  const download = async (body) => {
+    const r = await api.post("/gst/export", { ...st, ...body });
     openFile(r.path);
     if (r.notes.length) dialog("Please check", r.notes.map((n) => h("p", {}, n)));
-  });
+  };
+  const get = (file, text) => button(text, () => download({ file }));
+  const tax = [["igst", "IGST"], ["cgst", "CGST"], ["sgst", "SGST/UTGST"]];
+  const get3b = () => formDialog(`GSTR-3B for ${name(st.month)}`, [
+    ...tax.map(([k, t]) => ({ name: `credit_${k}`, label: `${t} credit on your purchases (₹)`, type: "money", value: 0, required: true, help: k === "igst" ? "Copy these three from GSTR-2B on the GST portal. This app does not know your purchases." : undefined })),
+    ...tax.map(([k, t]) => ({ name: `back_${k}`, label: `${t} credit to give back (₹)`, type: "money", value: 0, required: true, help: k === "igst" ? "For example for 0% goods (Rule 42). Ask your CA." : undefined })),
+  ], "Make file", (b) => { const pick = (p) => Object.fromEntries(tax.map(([k]) => [k, b[`${p}_${k}`]])); return download({ file: "gstr3b-json", credit: pick("credit"), giveBack: pick("back") }); });
   const stat = (t, v) => h("div", { className: "stat" }, h("span", {}, t), h("b", {}, v));
   const draw = async () => {
     try {
@@ -260,7 +266,7 @@ async function gst() {
         r.missing.length ? h("p", { className: "error" }, `Not complete: ${r.missing.length} dispatched order${r.missing.length === 1 ? " has" : "s have"} no bill yet (${r.missing.slice(0, 10).join(", ")}${r.missing.length > 10 ? ", …" : ""}). Press Bill PDF on the order to see what is missing.`) : "",
         h("div", { className: "stats" }, stat("Bills", r.bills), stat("Credit notes", r.creditNotes), stat("Value without GST", inr(t.taxable)), stat("CGST", inr(t.cgst)), stat("SGST/UTGST", inr(t.sgst)), stat("IGST", inr(t.igst)), stat("Total", inr(t.total))),
         h("div", { className: "card" }, h("h2", {}, "Files for your CA"), h("p", { className: "muted" }, "They open in Excel or Google Sheets. Credit notes are negative."), actions(get("bills", "All bills"), get("hsn", "HSN summary"), get("gstr8", "GSTR-8 (TCS)")),
-          h("h2", {}, "Files to upload on the GST portal"), h("p", { className: "muted" }, "In the GST portal open the return and choose Prepare Offline > Upload. Check the figures there with your CA before you file. GSTR-1 is for the seller chosen above; GSTR-8 is always yours."), actions(get("gstr1-json", "GSTR-1 (JSON)"), get("gstr8-json", "GSTR-8 (JSON)"))),
+          h("h2", {}, "Files to upload on the GST portal"), h("p", { className: "muted" }, "In the GST portal open the return and choose Prepare Offline > Upload. Check the figures there with your CA before you file. GSTR-1 and GSTR-3B are for the seller chosen above; GSTR-8 is always yours. File GSTR-1 before GSTR-3B."), actions(get("gstr1-json", "GSTR-1 (JSON)"), button("GSTR-3B (JSON)", get3b), get("gstr8-json", "GSTR-8 (JSON)"))),
         h("div", { className: "card" }, h("h2", {}, "By HSN/SAC and rate"), table([["HSN/SAC", (x) => x.code || "Not set"], ["Seller GSTIN", (x) => x.sellerGstin || "None"], ["GST", (x) => x.gstBps == null ? "-" : pct(x.gstBps), true], ["Quantity", (x) => x.qty, true], ["Value", (x) => inr(x.taxable), true], ["CGST", (x) => inr(x.cgst), true], ["SGST/UTGST", (x) => inr(x.sgst), true], ["IGST", (x) => inr(x.igst), true]], r.hsn, "No bills in this month")),
         h("div", { className: "card" }, h("h2", {}, "GSTR-8: sales by other shops"), table([["Shop", (x) => [h("b", {}, x.storeName), h("small", {}, `${x.sellerNo}${x.registered ? "" : " (not registered)"}`)]], ["Supplied", (x) => inr(x.supplied), true], ["Returned", (x) => inr(x.returned), true], ["Net", (x) => inr(x.net), true], ["TCS", (x) => inr(x.cgst + x.sgst + x.igst), true]], r.gstr8, "Nothing recorded. TCS is turned on in Settings.")));
     } catch (e) { body.replaceChildren(h("p", { className: "error" }, e.message)); }

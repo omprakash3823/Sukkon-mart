@@ -413,6 +413,24 @@ test("GSTR-1 and GSTR-8 files add up to the bills", async () => {
     assert.equal(issued, (await mod.db.one("SELECT count(*) AS n FROM invoices WHERE data->'seller'->>'gstin'=$1 AND to_char(issued_at AT TIME ZONE 'Asia/Kolkata','YYYY-MM')=$2", [gstin, month]))!.n);
     assert.equal(!!g.supeco, gstin === OTHER, "only a shop reports sales through a marketplace");
   }
+  const credit = { igst: 100, cgst: 5050, sgst: 5050 }, giveBack = { igst: 0, cgst: 50, sgst: 50 };
+  const three = (seller: string | number, over = {}) => call("POST", "/admin/gst/export", admin, { month, seller, file: "gstr3b-json", credit, giveBack, ...over });
+  for (const seller of ["mine", gstShopId]) {
+    const r = await three(seller), g = await download(r.body.path), one = (await get("gstr1-json", seller)).json;
+    keepJson(`gstr3b-${seller}.json`, g);
+    const docs = (list: any[], key: string) => (list ?? []).flatMap((c: any) => c[key]).flatMap((i: any) => i.itms.map((x: any) => x.itm_det));
+    const net = (k: string) => [...docs(one.b2b, "inv"), ...docs(one.b2cl, "inv"), ...(one.b2cs ?? [])].reduce((a, x) => a + p2(x[k] ?? 0), 0)
+      - [...docs(one.cdnr, "nt"), ...(one.cdnur ?? []).flatMap((n: any) => n.itms.map((x: any) => x.itm_det))].reduce((a, x) => a + p2(x[k] ?? 0), 0);
+    for (const k of ["txval", "iamt", "camt", "samt"]) assert.equal(p2(g.sup_details.osup_det[k]), net(k), `3B and GSTR-1 agree on ${k}`);
+    assert.equal(p2(g.sup_details.osup_nil_exmp.txval), (one.nil?.inv ?? []).reduce((a: number, x: any) => a + p2(x.expt_amt), 0));
+    assert.equal(g.inter_sup.unreg_details.reduce((a: number, x: any) => a + p2(x.iamt), 0), (one.b2cs ?? []).reduce((a: number, x: any) => a + p2(x.iamt ?? 0), 0));
+    assert.deepEqual(g.itc_elg.itc_net, { iamt: 1, camt: 50, samt: 50, csamt: 0 });
+    assert.ok(r.body.notes.some((n: string) => n.includes("GSTR-1 first")));
+  }
+  assert.equal((await three("mine", { giveBack: { igst: 101, cgst: 0, sgst: 0 } })).body.error.code, "give_back");
+  assert.equal((await three("mine", { credit: { igst: -1, cgst: 0, sgst: 0 } })).status, 400);
+  assert.equal((await three("all")).status, 400);
+  assert.equal((await three(shopId)).status, 400);
   assert.equal((await call("POST", "/admin/gst/export", admin, { month, seller: "all", file: "gstr1-json" })).status, 400);
   assert.equal((await call("POST", "/admin/gst/export", admin, { month, seller: shopId, file: "gstr1-json" })).status, 400, "no GSTIN, no return");
   const { json: e, notes } = await get("gstr8-json", "mine");
@@ -438,6 +456,10 @@ test("a large sale to a consumer in another state is listed one by one, and so i
   if (own !== biz) await mod.db.run("UPDATE settings SET business_gstin=$1", [own]);
   const g = (await gstr1(month, "mine")).file as any;
   keepJson("gstr1-large.json", g);
+  const zero = { igst: 0, cgst: 0, sgst: 0 }, b3 = (await (await import("../src/services/gstFiling.js")).gstr3b(month, "mine", zero, zero)).file;
+  keepJson("gstr3b-large.json", b3);
+  const large = b3.inter_sup.unreg_details.find((x) => x.pos === "09")!;
+  assert.ok(large.txval > 50000 && large.txval < 60000, "one of the two came back");
   await mod.db.run("UPDATE settings SET business_gstin=$1", [biz]);
   assert.deepEqual([g.b2cl[0].pos, g.b2cl[0].inv[0].val, g.b2cl[0].inv[0].itms[0].itm_det.rt], ["09", 120000, 18]);
   assert.deepEqual([g.cdnur[0].typ, g.cdnur[0].val], ["B2CL", 60000], "even though the note itself is small");

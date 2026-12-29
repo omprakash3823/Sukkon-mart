@@ -113,11 +113,11 @@ Prices include GST, so bills never change what the customer pays. A bill is made
 - **GST reports** in the admin panel show a month and export CSV files: all bills, an HSN summary and GSTR-8. They warn about dispatched orders without a bill.
 
 - **Removing an item before dispatch**: the shop (Orders > Something not available?) or the admin takes it out. The delivery fee stays the same. A COD customer pays less; for UPI the difference goes to Refunds.
-- **Portal files**: GST reports also makes GSTR-1 JSON (one GSTIN at a time) and GSTR-8 JSON. You upload them on the GST portal, check them and sign there. Items at 0% are put under "exempted".
+- **Portal files**: GST reports also makes GSTR-1 and GSTR-3B JSON (one GSTIN at a time) and GSTR-8 JSON. For GSTR-3B you type in the GST credit on purchases from GSTR-2B; file GSTR-1 first, because the portal takes the sales figures from it and locks them. Reverse charge, interest and late fees are added on the portal. You upload them on the GST portal, check them and sign there. Items at 0% are put under "exempted".
 - **E-invoices**: turn this on in Settings (your GSTIN) or Vendors > Edit (a shop) once turnover is above the government limit. Bills and credit notes to business buyers then wait under GST reports: download the file, upload it on the e-invoice portal, and bring the result back. The IRN and QR code then print on the bill. The code is matched to the bill, but its government signature is not checked.
 - **Cess**: none is charged. GST compensation cess was set to nil for most goods on 22 September 2025 and for tobacco and pan masala on 1 February 2026.
 
-Not covered yet: sending returns or e-invoices to the portals without a manual upload (this needs an account with a GST Suvidha Provider), GSTR-3B, and GST on the printed retail price, which applies to tobacco and pan masala. Have a CA check the first bills, files and reports.
+Not covered yet: sending returns or e-invoices to the portals without a manual upload (this needs an account with a GST Suvidha Provider), and GST on the printed retail price, which applies to tobacco and pan masala. Have a CA check the first bills, files and reports.
 
 ## Project structure
 

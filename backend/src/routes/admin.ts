@@ -5,7 +5,7 @@ import { isGstin, isTcsGstin, shopState, STATES, stateFromPincode } from "../lib
 import { badRequest, f, idParam, notFound } from "../lib/http.js";
 import { adminLogin, logout, requireAdmin, setLoginEmail } from "../services/auth.js";
 import { testEmail } from "../services/emails.js";
-import { einvoiceFile, einvoicesWaiting, gstr1, gstr8, saveIrns } from "../services/gstFiling.js";
+import { einvoiceFile, einvoicesWaiting, gstr1, gstr3b, gstr8, saveIrns } from "../services/gstFiling.js";
 import { gstReport, reportCsv } from "../services/gstReports.js";
 import { billLink, commissionBillLink, commissionBills, makeLink } from "../services/invoices.js";
 import { mailProblem, mailStatus, saveMailSettings, sendMail, testConnection } from "../services/mailer.js";
@@ -264,10 +264,13 @@ admin.post("/refunds/:id/resolve", async (req, res) => {
 /* ---------- GST reports ---------- */
 const reportQuery = z.object({ month: z.string().regex(/^20\d\d-(0[1-9]|1[0-2])$/, "Choose a month"), seller: z.union([z.enum(["mine", "all"]), z.coerce.number().int().positive()]).default("mine") });
 admin.get("/gst", async (req, res) => { const q = reportQuery.parse(req.query); res.json(await gstReport(q.month, q.seller)); });
+const taxAmount = z.number().int().min(0).max(100_000_000_000); // paise; a month of purchases can be above the limit for one order
+const taxAmounts = z.object({ igst: taxAmount, cgst: taxAmount, sgst: taxAmount });
 admin.post("/gst/export", async (req, res) => {
-  const b = reportQuery.extend({ file: z.enum(["bills", "hsn", "gstr8", "gstr1-json", "gstr8-json"]) }).parse(req.body);
-  if (b.file === "gstr1-json" || b.file === "gstr8-json") {
-    const { name, file, notes } = b.file === "gstr1-json" ? await gstr1(b.month, b.seller) : await gstr8(b.month);
+  const b = reportQuery.extend({ file: z.enum(["bills", "hsn", "gstr8", "gstr1-json", "gstr3b-json", "gstr8-json"]), credit: taxAmounts.optional(), giveBack: taxAmounts.optional() }).parse(req.body);
+  const none = { igst: 0, cgst: 0, sgst: 0 };
+  if (b.file === "gstr1-json" || b.file === "gstr3b-json" || b.file === "gstr8-json") {
+    const { name, file, notes } = b.file === "gstr1-json" ? await gstr1(b.month, b.seller) : b.file === "gstr3b-json" ? await gstr3b(b.month, b.seller, b.credit ?? none, b.giveBack ?? none) : await gstr8(b.month);
     return void res.json({ ...(await makeLink([], name, { type: "json", body: JSON.stringify(file) })), notes });
   }
   res.json({ ...(await makeLink([], `${b.file}-${b.month}.csv`, { type: "csv", body: reportCsv(b.file, await gstReport(b.month, b.seller)) })), notes: [] });
