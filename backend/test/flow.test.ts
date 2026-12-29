@@ -247,7 +247,7 @@ test("no overselling under concurrency; retries are idempotent; stale prices are
 test("catalogue respects area, search and shop state", async () => {
   const list = async (qs: string) => (await ok("GET", `/products?${qs}`)).items.map((p: any) => p.name);
   assert.deepEqual(await list("pincode=110001&q=tom"), ["Tomato"]);
-  assert.deepEqual(await list("pincode=110002"), []);
+  assert.deepEqual(await list("pincode=842001"), [], "far away and in another state");
   assert.deepEqual(await list("pincode=110001&q=%25"), [], "wildcards are escaped");
   await ok("POST", `/admin/vendors/${shop2Id}/status`, admin, { status: "suspended" });
   assert.deepEqual(await list("pincode=110001&q=chips"), []);

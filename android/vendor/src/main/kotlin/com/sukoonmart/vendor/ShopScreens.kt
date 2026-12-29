@@ -125,9 +125,9 @@ private fun DistancePanel(vm: ShopVm, s: Shop, busy: Boolean, onEdit: () -> Unit
     val request = s.range.request
     Panel {
         Text("Delivery distance", fontWeight = FontWeight.Bold)
-        if (s.isPlatformStore) Text("Your store delivers to every area.")
+        if (s.isPlatformStore) Text("Sukoon Mart decides in Settings how far its own store delivers.")
         else if (s.lat == null) {
-            Text("Add your shop's location. Until then only customers in ${s.pincode} can order from you.", color = Brand.DeepOrange)
+            Text("Add your shop's location. Until then your distance of ${s.reachKm} km is measured from the middle of ${s.pincode}.", color = Brand.DeepOrange)
             TextButton(onEdit) { Text("Add location") }
         } else {
             var km by remember(s.reachKm) { mutableIntStateOf(s.reachKm) }

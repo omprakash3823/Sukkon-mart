@@ -2,10 +2,11 @@ import { Router } from "express";
 import QRCode from "qrcode";
 import { z } from "zod";
 import { db, type Row } from "../db.js";
+import { areaList, serve } from "../services/range.js";
 import { STATES, stateFromPincode } from "../lib/gst.js";
 import { f, idParam, notFound } from "../lib/http.js";
 import { login, logout, requestReset, requestSignup, requireUser, resetPassword, signup } from "../services/auth.js";
-import { findArea, home, PRODUCT_COLUMNS, searchProducts } from "../services/catalog.js";
+import { home, PRODUCT_COLUMNS, searchProducts } from "../services/catalog.js";
 import { billLink } from "../services/invoices.js";
 import { cancelByCustomer, getSettings, loadOrders, placeOrder, quote, submitPayment } from "../services/orders.js";
 import { imageUpload, savePrivateImage } from "../services/storage.js";
@@ -52,11 +53,11 @@ const pinQuery = z.object({ pincode: f.pincode });
 const placeQuery = pinQuery.extend({ lat: z.coerce.number().min(-90).max(90).optional(), lng: z.coerce.number().min(-180).max(180).optional() });
 const pointIn = (q: { lat?: number | null; lng?: number | null }) => (q.lat != null && q.lng != null ? { lat: q.lat, lng: q.lng } : null);
 customer.get("/areas", async (_req, res) => {
-  res.json(await db.many("SELECT id, name, city, pincode, eta_minutes FROM delivery_areas WHERE is_active ORDER BY city, name"));
+  res.json(await areaList());
 });
 customer.get("/areas/check", async (req, res) => {
-  const area = await findArea(pinQuery.parse(req.query).pincode);
-  res.json({ serviceable: !!area, area: area ?? null });
+  const q = placeQuery.parse(req.query), { area } = await serve(q.pincode, pointIn(q));
+  res.json({ serviceable: !!area, area });
 });
 customer.get("/categories", async (_req, res) => {
   res.json(await db.many("SELECT id, name, image_url FROM categories WHERE is_active ORDER BY sort_order, name"));
@@ -82,24 +83,24 @@ const addressBody = z.object({
   label: f.text("Label", 30), recipient: f.text("Name", 80), phone: f.phone, line1: f.text("Address", 250),
   landmark: f.optText(120), city: f.text("City", 60), pincode: f.pincode, lat: f.lat, lng: f.lng,
 });
-const ADDRESS = `id, label, recipient, phone, line1, landmark, city, pincode, lat, lng,
-  EXISTS (SELECT 1 FROM delivery_areas d WHERE d.pincode = addresses.pincode AND d.is_active) AS serviceable`;
+const ADDRESS = `id, label, recipient, phone, line1, landmark, city, pincode, lat, lng`;
+const withService = async (a: Row) => ({ ...a, serviceable: !!(await serve(a.pincode, pointIn(a))).area });
 const addressValues = (b: z.infer<typeof addressBody>) =>
   [b.label, b.recipient, b.phone, b.line1, b.landmark, b.city, b.pincode, b.lat ?? null, b.lng ?? null];
 customer.get("/addresses", requireUser, async (_req, res) => {
-  res.json(await db.many(`SELECT ${ADDRESS} FROM addresses WHERE user_id=$1 ORDER BY id DESC`, [res.locals.user.id]));
+  res.json(await Promise.all((await db.many(`SELECT ${ADDRESS} FROM addresses WHERE user_id=$1 ORDER BY id DESC`, [res.locals.user.id])).map(withService)));
 });
 customer.post("/addresses", requireUser, async (req, res) => {
-  res.status(201).json(await db.one(
+  res.status(201).json(await withService((await db.one(
     `INSERT INTO addresses (label, recipient, phone, line1, landmark, city, pincode, lat, lng, user_id)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING ${ADDRESS}`, [...addressValues(addressBody.parse(req.body)), res.locals.user.id]));
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING ${ADDRESS}`, [...addressValues(addressBody.parse(req.body)), res.locals.user.id]))!));
 });
 customer.put("/addresses/:id", requireUser, async (req, res) => {
   const row = await db.one(
     `UPDATE addresses SET label=$1, recipient=$2, phone=$3, line1=$4, landmark=$5, city=$6, pincode=$7, lat=$8, lng=$9
      WHERE id=$10 AND user_id=$11 RETURNING ${ADDRESS}`, [...addressValues(addressBody.parse(req.body)), idParam(req), res.locals.user.id]);
   if (!row) throw notFound("Address");
-  res.json(row);
+  res.json(await withService(row));
 });
 customer.delete("/addresses/:id", requireUser, async (req, res) => {
   if (!(await db.run("DELETE FROM addresses WHERE id=$1 AND user_id=$2", [idParam(req), res.locals.user.id]))) throw notFound("Address");

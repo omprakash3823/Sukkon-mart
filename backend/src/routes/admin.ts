@@ -196,7 +196,7 @@ const areaBody = z.object({
 }).refine((a) => a.stateCode || stateFromPincode(a.pincode), "Choose the state of this pincode");
 const areaValues = (b: z.infer<typeof areaBody>) => [b.name, b.city, b.pincode, b.deliveryFee, b.freeAbove, b.minOrder, b.etaMinutes, b.isActive, b.stateCode || null, b.lat ?? null, b.lng ?? null];
 admin.get("/areas", async (_req, res) => {
-  res.json(await withShopCounts(await db.many("SELECT * FROM delivery_areas ORDER BY city, name")));
+  res.json(await withShopCounts());
 });
 admin.post("/areas", async (req, res) => {
   res.status(201).json(await db.one(
@@ -309,6 +309,8 @@ admin.put("/settings", async (req, res) => {
     commissionGstBps: f.bps.nullish(), commissionSac: z.string().trim().regex(/^\d{4,6}$/, "Enter the SAC code: 4 to 6 digits").optional(),
     tcsMode: z.enum(["off", "collected", "all"]).optional(), tcsBps: z.number().int().min(0).max(200, "TCS can be at most 2%").nullish(),
     einvoice: z.boolean().optional(), maxRadiusKm: z.number().int().min(1).max(100, "The normal limit can be at most 100 km").nullish(),
+    // Sent together, so that an empty "free above" or "my store" can mean "never" and "no limit".
+    auto: z.object({ areas: z.boolean(), deliveryFee: f.paise, freeAbove: f.paise.nullable(), minOrder: f.paise, etaMinutes: z.number({ error: "Enter the delivery time" }).int().min(1).max(1440), ownRadiusKm: z.number().int().min(1).max(5000).nullable() }).optional(),
     tcsGstin: z.string().trim().toUpperCase().refine((s) => s === "" || isTcsGstin(s), "This TCS GSTIN is not valid. It has a C as the 14th character.").optional(),
   }).refine((s) => !s.upiEnabled || s.upiId, "Enter your UPI ID to accept UPI payments")
     .refine((s) => !s.businessGstin || (s.businessName && s.businessAddress && s.deliveryGstBps != null), "With a GSTIN, also fill in the business name, address and GST rate on delivery")
@@ -322,6 +324,8 @@ admin.put("/settings", async (req, res) => {
     [b.commissionBps, b.upiId, b.upiName, b.upiQrUrl ?? null, b.codEnabled, b.upiEnabled, b.codCollector, b.paymentWindowMinutes, b.supportPhone,
      b.businessName ?? null, b.businessAddress ?? null, b.businessGstin ?? null, b.deliveryGstBps ?? null, b.deliverySac ?? null, b.gstRates ? [...new Set(b.gstRates)].sort((x, y) => x - y) : null,
      b.commissionGstBps ?? null, b.commissionSac ?? null, b.tcsMode ?? null, b.tcsBps ?? null, b.tcsGstin ?? null, b.einvoice ?? null, b.maxRadiusKm ?? null]);
+  if (b.auto) await db.run("UPDATE settings SET auto_areas=$1, auto_delivery_fee=$2, auto_free_above=$3, auto_min_order=$4, auto_eta_minutes=$5, own_radius_km=$6",
+    [b.auto.areas, b.auto.deliveryFee, b.auto.freeAbove, b.auto.minOrder, b.auto.etaMinutes, b.auto.ownRadiusKm]);
   res.json(await getSettings());
 });
 

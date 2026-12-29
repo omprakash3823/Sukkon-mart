@@ -3,8 +3,8 @@ import { z } from "zod";
 import { badRequest, conflict, f, notFound } from "../lib/http.js";
 import { addedTax, slice } from "../lib/gst.js";
 import { allocate, commissionOf } from "../lib/money.js";
-import { findArea, productsByIds } from "./catalog.js";
-import { shopsFor, type Point } from "./range.js";
+import { productsByIds } from "./catalog.js";
+import { serve, type Point } from "./range.js";
 import { bookTcs, creditBills, issueBills, returnTcs, TOO_OLD } from "./invoices.js";
 
 export type Actor = "customer" | "vendor" | "admin" | "system";
@@ -14,9 +14,9 @@ export const getSettings = async (t: Db = db): Promise<Row> => (await t.one("SEL
 
 /** Prices a cart from the database. The app only ever sends product ids and quantities. */
 export async function quote(pincode: string, point: Point | null, lines: CartLine[], t: Db = db) {
-  const area = await findArea(pincode, t);
+  const { area, shops } = await serve(pincode, point, t);
   if (!area) throw badRequest("not_serviceable", "We do not deliver to this pincode yet");
-  const found = new Map((await productsByIds(lines.map((l) => l.productId), await shopsFor(area, point, t), t)).map((p) => [p.id, p]));
+  const found = new Map((await productsByIds(lines.map((l) => l.productId), shops, t)).map((p) => [p.id, p]));
   const items = lines.map(({ productId, qty }) => {
     const p = found.get(productId);
     const problem = !p ? "No longer available here"

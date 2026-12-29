@@ -130,7 +130,7 @@ async function editVendor(v, draw) {
     { name: "gstScheme", label: "GST scheme", type: "select", value: v.gstScheme, options: [["regular", "Regular (charges GST)"], ["composition", "Composition (does not charge GST)"]], help: "Only matters with a GSTIN." },
     { name: "einvoice", label: "This shop must e-invoice (turnover above the government limit)", type: "check", value: !!v.einvoiceFrom },
     { name: "gstEnrolment", label: "GST enrolment number", value: v.gstEnrolment, help: "Only for a shop without a GSTIN. The shop gets it on the GST portal with its PAN." }, state,
-    placeField(v, v.isPlatformStore ? "Your store delivers to every area." : `Without it, the shop only delivers in its own pincode. With it, up to ${v.limitKm} km around.`),
+    placeField(v, v.isPlatformStore ? "The distance to customers is measured from here. If empty, the middle of its pincode is used." : `The shop delivers up to ${v.reachKm} km from here. If empty, the middle of its pincode is used.`),
     { name: "commissionBps", label: "Commission %", type: "percent", value: v.commissionBps, help: "Leave empty to use the global rate. Applies to new orders only." },
   ], "Save", (b) => api.put(`/vendors/${v.id}`, withPlace(b)).then(done("Vendor saved", draw)));
 }
@@ -145,8 +145,8 @@ const vendors = list({
     return table([
       ["Shop", (v) => [h("b", {}, v.storeName), v.isPlatformStore && [" ", pill("open", "My store")], h("small", {}, `${v.ownerName} · ${v.phone}`), h("small", {}, `${v.address}, ${v.pincode}`), v.gstin && h("small", {}, `GSTIN ${v.gstin}${v.gstScheme === "composition" ? " (composition)" : ""}`), v.gstEnrolment && h("small", {}, `GST enrolment ${v.gstEnrolment}`), v.fssai && h("small", {}, `FSSAI ${v.fssai}`), v.payoutUpi && h("small", {}, `UPI ${v.payoutUpi}`)]],
       ["Status", (v) => [pill(v.status), v.statusNote && h("small", {}, v.statusNote), h("small", {}, `${v.products} products`)]],
-      ["Delivers", (v) => [v.isPlatformStore ? "Everywhere" : v.lat == null ? "Own pincode only" : `Up to ${v.reachKm} km`, h("small", {}, v.areas.length ? v.areas.map((a) => a.name).join(", ") : "No areas"),
-        !v.isPlatformStore && v.lat == null && h("small", {}, "Add its location under Edit"), v.rangeId && h("small", {}, `Long distance${v.rangeFee ? `: ${inr(v.rangeFee)} a month` : ", free"}`),
+      ["Delivers", (v) => [v.isPlatformStore ? "My store" : `Up to ${v.reachKm} km`, h("small", {}, v.areaCount ? `${v.areaCount} pincode${v.areaCount === 1 ? "" : "s"}: ${v.areas.slice(0, 5).map((a) => `${a.name} ${a.pincode}`).join(", ")}${v.areaCount > 5 ? "…" : ""}` : "No areas"),
+        v.lat == null && h("small", {}, "Measured from the middle of its pincode. Add the exact location under Edit."), v.rangeId && h("small", {}, `Long distance${v.rangeFee ? `: ${inr(v.rangeFee)} a month` : ", free"}`),
         v.otherStateAreas > 0 && h("small", {}, `${v.otherStateAreas} area${v.otherStateAreas === 1 ? " is" : "s are"} in another state than your store's address. That needs a regular GSTIN.`)]],
       ["Commission", (v) => v.commissionBps == null ? "Global" : pct(v.commissionBps)], ["Sales", (v) => inr(v.sales), true], ["My commission", (v) => inr(v.commission), true], ["Earnings", (v) => inr(v.earnings), true],
       ["Balance", (v) => [inr(Math.abs(v.balance)), v.balance !== 0 && h("small", {}, v.balance > 0 ? "you owe" : "owes you")], true],
@@ -198,10 +198,10 @@ const products = list({
       button("Delete", () => confirmDialog("Delete product?", `${p.name} will be removed from ${p.storeName}. Past orders are kept.`, "Delete", () => api.del(`/products/${p.id}`).then(done("Product deleted", draw))), "small danger"))],
   ], rows, "No products found"),
 });
-const simple = ({ title, path, one, fields, columns, send = (b) => b }) => async (reload) => {
+const simple = ({ title, path, one, fields, columns, intro, send = (b) => b }) => async (reload) => {
   const rows = await api.get(path);
   const edit = async (r) => formDialog(r ? `Edit ${r.name}` : `Add ${one}`, await fields(r ?? {}), "Save", async (x) => { const b = send(x); return (r ? api.put(`${path}/${r.id}`, b) : api.post(path, b)).then(done("Saved", reload)); });
-  return [head(title, button(`Add ${one}`, () => edit(), "primary")), table([...columns, ["", (r) => actions(button("Edit", () => edit(r)),
+  return [head(title, button(`Add ${one}`, () => edit(), "primary")), intro && h("p", { className: "muted" }, intro), table([...columns, ["", (r) => actions(button("Edit", () => edit(r)),
     button("Delete", () => confirmDialog(`Delete ${r.name}?`, "This cannot be undone.", "Delete", () => api.del(`${path}/${r.id}`).then(done("Deleted", reload))), "small danger"))]], rows, `No ${title.toLowerCase()} yet`)];
 };
 const active = { name: "isActive", label: "Active", type: "check" };
@@ -212,9 +212,10 @@ const categories = simple({
 });
 const areas = simple({
   title: "Delivery areas", path: "/areas", one: "area", send: withPlace,
-  fields: async (a) => [{ name: "name", label: "Area name", value: a.name, required: true }, { name: "city", label: "City", value: a.city, required: true }, { name: "pincode", label: "Pincode", value: a.pincode, required: true }, await stateField(a.stateCode, "From the pincode"), placeField(a, "The middle of the area. Other shops are matched to it by distance."), { name: "deliveryFee", label: "Delivery fee (₹)", type: "money", value: a.deliveryFee ?? 2500, required: true },
+  intro: "You don't have to add areas: a pincode opens by itself when a shop is near enough, with the prices from Settings. Add one here to give it other prices, or to switch it off (untick Active).",
+  fields: async (a) => [{ name: "name", label: "Area name", value: a.name, required: true }, { name: "city", label: "City", value: a.city, required: true }, { name: "pincode", label: "Pincode", value: a.pincode, required: true }, await stateField(a.stateCode, "From the pincode"), placeField(a, "Optional. If empty, the middle of the pincode is used."), { name: "deliveryFee", label: "Delivery fee (₹)", type: "money", value: a.deliveryFee ?? 2500, required: true },
     { name: "freeAbove", label: "Free delivery above (₹)", type: "money", value: a.freeAbove, help: "Leave empty to always charge" }, { name: "minOrder", label: "Minimum order (₹)", type: "money", value: a.minOrder ?? 0, required: true }, { name: "etaMinutes", label: "Delivery time (minutes)", type: "number", value: a.etaMinutes ?? 20, required: true }, { ...active, value: a.isActive ?? true }],
-  columns: [["Area", (a) => [h("b", {}, a.name), h("small", {}, `${a.city} ${a.pincode}`)]], ["Status", (a) => pill(a.isActive ? "active" : "hidden")], ["Location", (a) => a.lat == null ? h("small", {}, "Missing: only your store and shops in this pincode deliver here") : "Set"], ["Shops", (a) => a.vendors, true], ["Fee", (a) => inr(a.deliveryFee), true], ["Free above", (a) => a.freeAbove == null ? "Never" : inr(a.freeAbove), true], ["Min order", (a) => inr(a.minOrder), true], ["Time", (a) => `${a.etaMinutes} min`, true]],
+  columns: [["Area", (a) => [h("b", {}, a.name), h("small", {}, `${a.city} ${a.pincode}`)]], ["Status", (a) => pill(a.isActive ? "active" : "hidden")], ["Shops", (a) => a.vendors, true], ["Fee", (a) => inr(a.deliveryFee), true], ["Free above", (a) => a.freeAbove == null ? "Never" : inr(a.freeAbove), true], ["Min order", (a) => inr(a.minOrder), true], ["Time", (a) => `${a.etaMinutes} min`, true]],
 });
 
 const customers = list({
@@ -228,6 +229,10 @@ async function settings(reload) {
   return [head("Settings"), h("div", { className: "card" }, formEl([
     { name: "commissionBps", label: "Global commission %", type: "percent", value: s.commissionBps, required: true, help: "Used for every vendor without their own rate. Changes apply to new orders only." },
     { name: "maxRadiusKm", label: "How far other shops may deliver (km)", type: "number", value: s.maxRadiusKm, max: 100, required: true, help: "Each shop can choose less. For more, it applies and you decide the charge under Long distance. Your own store has no limit." },
+    { name: "autoAreas", label: "Open a pincode by itself when a shop is near enough", type: "check", value: s.autoAreas },
+    { name: "ownRadiusKm", label: "How far my own store delivers in those pincodes (km)", type: "number", value: s.ownRadiusKm, help: "Leave empty for no limit. Areas you added yourself are always included." },
+    { name: "autoDeliveryFee", label: "Delivery fee in those pincodes (₹)", type: "money", value: s.autoDeliveryFee, required: true }, { name: "autoFreeAbove", label: "Free delivery above (₹)", type: "money", value: s.autoFreeAbove, help: "Leave empty to always charge" },
+    { name: "autoMinOrder", label: "Minimum order (₹)", type: "money", value: s.autoMinOrder, required: true }, { name: "autoEtaMinutes", label: "Delivery time (minutes)", type: "number", value: s.autoEtaMinutes, required: true },
     { name: "upiId", label: "Your UPI ID", value: s.upiId, help: "Customers pay this ID. UPI stays unavailable in the app until it is set." }, { name: "upiName", label: "Name shown in UPI apps", value: s.upiName, required: true },
     { name: "upiQrUrl", label: "Your own QR image (optional)", type: "image", value: s.upiQrUrl, help: "If empty, each order gets a QR code with the exact amount filled in (recommended)." },
     { name: "upiEnabled", label: "Accept UPI", type: "check", value: s.upiEnabled }, { name: "codEnabled", label: "Accept cash on delivery", type: "check", value: s.codEnabled },
@@ -242,7 +247,7 @@ async function settings(reload) {
     { name: "tcsBps", label: "TCS %", type: "percent", value: s.tcsBps, required: true }, { name: "tcsGstin", label: "Your TCS GSTIN", value: s.tcsGstin, help: "The number from the TCS registration, with a C in the 14th place." },
     { name: "einvoice", label: "I must e-invoice: my turnover is above the government limit", type: "check", value: !!s.einvoiceFrom, help: "The limit was ₹5 crore a year when this was written; ask your CA. Applies to bills with a business GSTIN, from the moment you turn it on." },
     { name: "gstRates", label: "GST rates vendors can choose (%)", value: s.gstRates.map((r) => r / 100).join(", "), required: true, help: "Separate with commas. If the law changes a rate, change it here and then on the products." },
-  ], "Save settings", (b) => api.put("/settings", { ...b, gstRates: b.gstRates.split(",").filter((x) => x.trim()).map((x) => Math.round(Number(x) * 100)) }).then(done("Settings saved", reload))))];
+  ], "Save settings", ({ autoAreas, ownRadiusKm, autoDeliveryFee, autoFreeAbove, autoMinOrder, autoEtaMinutes, ...b }) => api.put("/settings", { ...b, auto: { areas: autoAreas, ownRadiusKm, deliveryFee: autoDeliveryFee, freeAbove: autoFreeAbove, minOrder: autoMinOrder, etaMinutes: autoEtaMinutes }, gstRates: b.gstRates.split(",").filter((x) => x.trim()).map((x) => Math.round(Number(x) * 100)) }).then(done("Settings saved", reload))))];
 }
 
 /* ---------- GST reports ---------- */

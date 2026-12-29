@@ -30,8 +30,8 @@ Without `seed:demo` you start clean: `npm run dev` creates the tables, your admi
 ### 2. First-time setup in the admin panel
 
 1. **Settings**: your UPI ID, global commission %, support mobile, and who keeps the cash on COD orders.
-2. **Delivery areas**: a pincode, delivery fee, minimum order, delivery time and **location** (paste it from Google Maps) for each area.
-3. **Vendors > your store > Edit**: your store address. It delivers to every active area; other shops are matched by distance.
+2. **Delivery areas**: nothing to add. A pincode opens by itself when a shop is near enough, with the delivery fee, minimum order and time from **Settings**. Add an area only to give a pincode other prices, or to switch it off.
+3. **Vendors > your store > Edit**: your real store address, pincode and location. Distances are measured from here.
 4. **Categories**, then add products in the app: choose **Vendor login**, then **Forgot password** with `OWNER_EMAIL` to set your password.
 
 ### 3. Android apps
@@ -97,9 +97,9 @@ Order states: `awaiting_payment > placed > accepted > packed > out_for_delivery 
 
 ## How far shops deliver
 
-- **Your store** delivers to every active delivery area. Without a regular GSTIN the law keeps any shop inside its own state, so set your store's real address.
-- **Other shops** choose a distance up to the limit in **Settings** (10 km at first), measured in a straight line from the shop's location. A shop without a location only serves its own pincode.
-- The customer's exact location is used when the app has it, otherwise the middle of their delivery area. The order itself is checked again on the server.
+- **Your store** delivers to every area you added, and up to the distance in **Settings** (50 km at first, empty for no limit) in pincodes that opened by themselves. Without a regular GSTIN the law keeps any shop inside its own state, so set your store's real address.
+- **Other shops** choose a distance up to the limit in **Settings** (10 km at first), measured in a straight line from the shop's location. Until a shop has a location, the middle of its pincode is used.
+- The customer's exact location is used when the app has it, otherwise the middle of their pincode. The middle of all 19,312 pincodes comes from government data in `backend/data`. The order itself is checked again on the server.
 - **Further than the limit**: the shop applies in the app (My shop > Delivery distance). Under **Long distance** you approve it with a monthly charge, or 0 for free. A charge starts only after the shop agrees to it.
 - The charge, plus GST if you are registered, is taken from the shop's balance that day and then every month. It goes on the monthly commission bill. It ends when the shop or you stop it, or when you suspend the shop; months that have started are not returned.
 

@@ -72,7 +72,8 @@ test("your own store delivers to every area; another state needs a regular GSTIN
   for (const pin of ["842001", "842004", "843109", "843111"]) assert.match(await seen(pin), /Rice/, pin);
   assert.equal(await seen("201301"), "");
   const row = (await ok("GET", "/admin/vendors", admin)).items.find((v: any) => v.id === ownId);
-  assert.deepEqual([row.areas.length, row.otherStateAreas], [4, 1]);
+  assert.equal(row.otherStateAreas, 1);
+  assert.ok(row.areaCount > 30 && row.areas.length === 30, "saved areas and those that opened by themselves");
   const edit = { storeName: "Own", address: "x", pincode: "842001", commissionBps: 0 };
   await ok("PUT", `/admin/vendors/${ownId}`, admin, { ...edit, gstin: fake("10", "AAAAA0000A") });
   assert.equal(await seen("201301"), "Rice");
@@ -80,18 +81,18 @@ test("your own store delivers to every area; another state needs a regular GSTIN
 });
 
 test("other shops stay within the limit around their location", async () => {
-  assert.equal(await seen("842001"), "Rice,Tea", "own pincode works before the shop has a location");
-  assert.equal(await seen("842004"), "Rice");
+  assert.equal(await seen("842001"), "Rice,Tea", "before the shop has a location, the middle of its pincode counts");
+  assert.equal(await seen("843109"), "Rice");
   assert.equal(await code("POST", "/vendor/me/range", shop, { km: 20 }), "no_location");
   await ok("PUT", "/vendor/me", shop, { ...shopForm, ...SHOP });
   assert.equal(await seen("842004"), "Rice,Tea", "8 km");
   assert.equal(await seen("843109"), "Rice", "18 km");
-  assert.equal(await seen("843111"), "Rice", "area without a location");
+  assert.equal(await seen("843111"), "Rice", "27 km, from the middle of the pincode");
   assert.equal(await seen("201301"), "");
 
   await ok("POST", "/vendor/me/distance", shop, { km: 5 });
   assert.equal(await seen("842004"), "Rice", "the shop chose 5 km");
-  assert.deepEqual((await me()).areas.map((a: any) => a.name), ["City"]);
+  assert.deepEqual((await me()).areas.map((a: any) => a.name), ["City", "MIT", "MIC"]);
   assert.equal(await code("POST", "/vendor/me/distance", shop, { km: 11 }), "too_far");
   await ok("POST", "/vendor/me/distance", shop, { km: 10 });
   await ok("PUT", "/admin/settings", admin, { ...settings, maxRadiusKm: 7 });
@@ -191,4 +192,43 @@ test("reject, free approval, and GST with a monthly bill", async () => {
   const bill = (await mod.db.one("SELECT data FROM invoices WHERE vendor_id=$1", [shopId]))!.data;
   assert.deepEqual([bill.total, bill.lines[0].taxable, bill.lines[0].cgst, bill.lines[0].sgst], [59000, 50000, 4500, 4500]);
   assert.match(bill.lines[0].name, /Long-distance delivery \(20 km/);
+});
+
+test("a pincode opens by itself when a shop is near enough", async () => {
+  const check = async (pin: string, at?: { lat: number; lng: number }) => (await ok("GET", `/areas/check?pincode=${pin}${at ? `&lat=${at.lat}&lng=${at.lng}` : ""}`));
+  const auto = { areas: true, deliveryFee: 3000, freeAbove: 50000, minOrder: 0, etaMinutes: 40, ownRadiusKm: 50 };
+  await ok("PUT", "/admin/settings", admin, { ...settings, auto });
+  const { active } = (await me()).range;
+  await ok("POST", `/vendor/me/range/${active.id}/stop`, shop);
+  // Nobody added 843108 (P Kolhua, about 8 km away), 843312 (Aurai, about 29 km) or 800001 (Patna, about 62 km).
+  assert.deepEqual([(await check("843108")).serviceable, await seen("843108"), await seen("843312"), await seen("800001")], [true, "Rice,Tea", "Rice", ""]);
+  assert.equal((await check("800001")).serviceable, false);
+  assert.equal((await check("110001")).serviceable, false, "another state");
+  assert.equal((await check("999999")).serviceable, false, "no such pincode");
+  const list = await ok("GET", "/areas");
+  assert.ok(list.some((a: any) => a.pincode === "843108") && list.length <= 30 && !list.some((a: any) => a.pincode === "201301"));
+  assert.equal(new Set(list.map((a: any) => a.id)).size, list.length);
+
+  const items = [{ productId: tea, qty: 1 }], q = await ok("POST", "/cart/quote", "", { pincode: "843108", items });
+  assert.deepEqual([q.deliveryFee, q.freeAbove, q.etaMinutes, q.canCheckout], [3000, 50000, 40, true]);
+  const address = await ok("POST", "/addresses", cust, { label: "Home", recipient: "A", phone: "9111111111", line1: "1", city: "M", pincode: "843108" });
+  assert.equal(address.serviceable, true);
+  const o = await ok("POST", "/orders", cust, { addressId: address.id, items, paymentMethod: "cod", expectedTotal: q.total, idempotencyKey: "range-key-auto" });
+  for (const status of ["accepted", "packed", "out_for_delivery"]) await ok("POST", `/vendor/orders/${o.vendorOrders[0].id}/status`, shop, { status });
+  assert.equal((await mod.db.one("SELECT data->'buyer'->>'state' AS s FROM invoices WHERE vendor_order_id=$1 AND seller='shop'", [o.vendorOrders[0].id]))!.s, "10");
+  assert.equal(await code("POST", "/cart/quote", "", { pincode: "800001", items }), "not_serviceable");
+
+  await ok("PUT", "/admin/settings", admin, { ...settings, auto: { ...auto, ownRadiusKm: null } });
+  assert.equal(await seen("800001"), "Rice", "no limit for your own store");
+  const area = { name: "Kolhua", city: "Muzaffarpur", pincode: "843108", deliveryFee: 1000, freeAbove: null, minOrder: 0, etaMinutes: 20 };
+  const { id } = await ok("POST", "/admin/areas", admin, area);
+  assert.equal((await ok("POST", "/cart/quote", "", { pincode: "843108", items })).deliveryFee, 1000, "a saved area has its own prices");
+  await ok("PUT", `/admin/areas/${id}`, admin, { ...area, isActive: false });
+  assert.equal((await check("843108")).serviceable, false, "switched off by hand");
+  await ok("DELETE", `/admin/areas/${id}`, admin);
+  await ok("PUT", "/admin/settings", admin, { ...settings, auto: { ...auto, areas: false } });
+  assert.equal((await check("843108")).serviceable, false);
+  assert.equal(await seen("842004"), "Rice,Tea", "saved areas go on");
+  await ok("PUT", "/admin/settings", admin, settings);
+  assert.equal((await mod.db.one("SELECT auto_areas FROM settings"))!.autoAreas, false, "an older panel does not change it");
 });

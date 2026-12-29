@@ -1,6 +1,7 @@
 import { db, tx, type Db, type Row } from "../db.js";
 import { addedTax, isGstin, shopState, stateFromPincode } from "../lib/gst.js";
 import { badRequest, conflict, notFound } from "../lib/http.js";
+import { PINCODES, type Pincode } from "../lib/pincodes.js";
 
 /** Where the customer is, when their phone told us. */
 export type Point = { lat: number; lng: number };
@@ -24,40 +25,81 @@ function otherState(v: Row, area: Row): boolean {
   const from = shopState(v as { gstin: string }), to = area.stateCode || stateFromPincode(area.pincode);
   return !!from && !!to && from !== to && !(isGstin(v.gstin) && v.gstScheme === "regular");
 }
+/** Until someone sets the exact place of a shop or an area, the middle of its pincode has to do. */
+const placeOf = (r: Row): Point | null => pointOf(r as Point) ?? pointOf(PINCODES.get(r.pincode));
+
 /** The single definition of where a shop delivers. */
-function delivers(v: Row, area: Row, maxRadiusKm: number, customer: Point | null = null): boolean {
+function delivers(v: Row, area: Row, s: Row, customer: Point | null = null): boolean {
   if (otherState(v, area)) return false;
-  if (v.isPlatformStore) return true;
-  const shop = pointOf(v), centre = pointOf(area);
+  if (v.isPlatformStore && (!area.auto || s.ownRadiusKm == null)) return true;
+  const shop = placeOf(v), centre = placeOf(area);
   const exact = customer && !(centre && kmBetween(customer, centre) > WRONG_PLACE_KM) ? customer : null;
-  // Without exact places a shop still serves its own pincode, and nothing else.
   if (!shop || (!exact && v.pincode === area.pincode)) return v.pincode === area.pincode;
   const to = exact ?? centre;
-  return !!to && kmBetween(shop, to) <= reachKm(v, maxRadiusKm);
+  return !!to && kmBetween(shop, to) <= (v.isPlatformStore ? s.ownRadiusKm : reachKm(v, s.maxRadiusKm));
 }
-const maxRadius = async (t: Db): Promise<number> => (await t.one("SELECT max_radius_km FROM settings WHERE id=1"))!.maxRadiusKm;
+const settingsOf = async (t: Db): Promise<Row> => (await t.one("SELECT * FROM settings WHERE id=1"))!;
+const maxRadius = async (t: Db): Promise<number> => (await settingsOf(t)).maxRadiusKm;
 
-/** The approved shops that deliver to a customer in this active area. */
-export async function shopsFor(area: Row | undefined, customer: Point | null, t: Db = db): Promise<number[]> {
-  if (!area) return [];
-  const max = await maxRadius(t);
-  return (await t.many(`${SHOPS} WHERE v.status='approved'`)).filter((v) => delivers(v, area, max, customer)).map((v) => v.id);
+/** An area nobody added, priced from the settings. Its id is the pincode, which no saved area comes near. */
+const autoArea = (p: Pincode, s: Row): Row => ({
+  id: Number(p.pincode), name: p.name, city: p.city, pincode: p.pincode, lat: p.lat, lng: p.lng, stateCode: null, isActive: true, auto: true,
+  deliveryFee: s.autoDeliveryFee, freeAbove: s.autoFreeAbove, minOrder: s.autoMinOrder, etaMinutes: s.autoEtaMinutes,
+});
+/** Where the state of a pincode is unclear the bill cannot be made, so those have to be added by hand. */
+const canOpen = (pincode: string) => stateFromPincode(pincode) !== null;
+
+/** The area of a pincode and the approved shops that deliver to this customer. No area: we don't deliver there. */
+export async function serve(pincode: string, customer: Point | null, t: Db = db): Promise<{ area: Row | null; shops: number[] }> {
+  const none = { area: null, shops: [] }, s = await settingsOf(t), saved = await t.one("SELECT * FROM delivery_areas WHERE pincode=$1", [pincode]);
+  if (saved && !saved.isActive) return none;
+  const known = PINCODES.get(pincode), area = saved ?? (s.autoAreas && known && canOpen(pincode) ? autoArea(known, s) : null);
+  if (!area) return none;
+  const shops = (await t.many(`${SHOPS} WHERE v.status='approved'`)).filter((v) => delivers(v, area, s, customer)).map((v) => v.id);
+  return shops.length ? { area, shops } : none;
 }
-/** For the admin: how many approved shops reach each area. */
-export async function withShopCounts(areas: Row[]): Promise<Row[]> {
-  const max = await maxRadius(db), shops = await db.many(`${SHOPS} WHERE v.status='approved'`);
-  return areas.map((a) => ({ ...a, vendors: shops.filter((v) => delivers(v, a, max)).length }));
+
+/** Every area these shops reach, nearest first, with the shops of each. */
+function areasOf(shops: Row[], saved: Row[], s: Row): { area: Row; shops: Row[] }[] {
+  const from = shops.map((v) => ({ v, at: placeOf(v), km: v.isPlatformStore ? s.ownRadiusKm ?? Infinity : reachKm(v, s.maxRadiusKm) }));
+  const found: { area: Row; shops: Row[]; km: number }[] = [];
+  const add = (area: Row, near: typeof from) => {
+    const by = near.filter(({ v }) => delivers(v, area, s)), to = placeOf(area);
+    if (by.length) found.push({ area, shops: by.map(({ v }) => v), km: Math.min(...by.map(({ at }) => (at && to ? kmBetween(at, to) : 0))) });
+  };
+  for (const a of saved) if (a.isActive) add(a, from);
+  if (s.autoAreas) {
+    const taken = new Set(saved.map((a) => a.pincode));
+    for (const p of PINCODES.values()) {
+      // A cheap test first: one degree of latitude is about 111 km.
+      const near = from.filter(({ v, at, km }) => v.pincode === p.pincode || (at && Math.abs(at.lat - p.lat) * 111 <= km));
+      if (near.length && !taken.has(p.pincode) && canOpen(p.pincode)) add(autoArea(p, s), near);
+    }
+  }
+  return found.sort((a, b) => a.km - b.km);
 }
-/** Adds to each shop how far it goes and which active areas that covers. */
+const savedAreas = () => db.many("SELECT * FROM delivery_areas ORDER BY city, name");
+const LISTED = 30;
+/** For the customer's list of places: the nearest ones. Any other pincode can still be typed. */
+export async function areaList() {
+  const s = await settingsOf(db), shops = await db.many(`${SHOPS} WHERE v.status='approved'`);
+  return areasOf(shops, await savedAreas(), s).slice(0, LISTED).map(({ area: a }) => ({ id: a.id, name: a.name, city: a.city, pincode: a.pincode, etaMinutes: a.etaMinutes }));
+}
+/** For the admin: the saved areas, with how many approved shops reach each. */
+export async function withShopCounts(): Promise<Row[]> {
+  const s = await settingsOf(db), shops = await db.many(`${SHOPS} WHERE v.status='approved'`);
+  return (await savedAreas()).map((a) => ({ ...a, vendors: shops.filter((v) => delivers(v, a, s)).length }));
+}
+/** Adds to each shop how far it goes and which areas that covers. */
 export async function withReach(vendors: Row[]): Promise<Row[]> {
-  const max = await maxRadius(db), areas = await db.many("SELECT * FROM delivery_areas WHERE is_active ORDER BY name");
+  const s = await settingsOf(db), saved = await savedAreas(), max = s.maxRadiusKm;
   const extra = new Map((await db.many("SELECT * FROM range_requests WHERE status='active' AND vendor_id = ANY($1)", [vendors.map((v) => v.id)])).map((r) => [r.vendorId, r]));
   return vendors.map((row) => {
-    const active = extra.get(row.id), v: Row = { ...row, extraKm: active?.km };
+    const active = extra.get(row.id), v: Row = { ...row, extraKm: active?.km }, areas = areasOf([v], saved, s);
     return {
       ...v, freeKm: max, limitKm: limitKm(v, max), reachKm: reachKm(v, max), rangeId: active?.id ?? null, rangeFee: active?.monthlyFee ?? 0,
-      areas: areas.filter((a) => delivers(v, a, max)).map((a) => ({ name: a.name, pincode: a.pincode })),
-      otherStateAreas: v.isPlatformStore ? areas.filter((a) => otherState(v, a)).length : 0,
+      areas: areas.slice(0, LISTED).map(({ area: a }) => ({ name: a.name, pincode: a.pincode })), areaCount: areas.length,
+      otherStateAreas: v.isPlatformStore ? saved.filter((a) => a.isActive && otherState(v, a)).length : 0,
     };
   });
 }
