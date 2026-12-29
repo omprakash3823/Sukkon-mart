@@ -83,11 +83,12 @@ import kotlinx.serialization.Serializable
     val id: Int, val storeName: String, val ownerName: String, val address: String, val pincode: String, val lat: Double? = null, val lng: Double? = null,
     val gstin: String = "", val fssai: String = "", val payoutUpi: String = "", val status: String, val statusNote: String = "",
     val isOpen: Boolean, val isPlatformStore: Boolean = false, val effectiveCommissionBps: Int = 0, val areas: List<ShopArea> = emptyList(),
+    val gstEnrolment: String = "", val chargesGst: Boolean = false, val gstRates: List<Int> = emptyList(),
 )
 @Serializable data class ShopResult(val vendor: Shop? = null)
 @Serializable data class ShopInput(
     val storeName: String, val ownerName: String, val address: String, val pincode: String, val lat: Double? = null, val lng: Double? = null,
-    val gstin: String, val fssai: String, val payoutUpi: String,
+    val gstin: String, val fssai: String, val payoutUpi: String, val gstEnrolment: String,
 )
 @Serializable data class OpenInput(val isOpen: Boolean)
 @Serializable data class Dashboard(
@@ -97,11 +98,11 @@ import kotlinx.serialization.Serializable
 @Serializable data class LedgerEntry(val id: Int, val type: String, val amount: Int, val note: String = "", val createdAt: String, val orderCode: String? = null)
 @Serializable data class VendorProduct(
     val id: Int, val categoryId: Int, val name: String, val description: String = "", val unit: String, val mrp: Int, val price: Int, val stock: Int,
-    val imageUrl: String? = null, val isActive: Boolean = true, val isBlocked: Boolean = false,
+    val imageUrl: String? = null, val isActive: Boolean = true, val isBlocked: Boolean = false, val hsn: String = "", val gstBps: Int? = null,
 )
 @Serializable data class ProductInput(
     val categoryId: Int, val name: String, val description: String, val unit: String, val mrp: Int, val price: Int, val stock: Int,
-    val imageUrl: String?, val isActive: Boolean,
+    val imageUrl: String?, val isActive: Boolean, val hsn: String, val gstBps: Int?,
 )
 @Serializable data class StockDelta(val delta: Int)
 @Serializable data class Uploaded(val url: String)
@@ -110,5 +111,7 @@ import kotlinx.serialization.Serializable
     val collectCash: Int, val subtotal: Int, val total: Int, val commissionBps: Int, val commission: Int, val vendorEarning: Int,
     val cancelReason: String = "", val items: List<OrderItem>,
 )
+/** A link to a bill PDF that works for a few minutes without logging in. */
+@Serializable data class BillLink(val path: String)
 @Serializable data class StatusInput(val status: String)
 @Serializable data class ReasonInput(val reason: String)

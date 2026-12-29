@@ -49,6 +49,8 @@ class ShopVm(app: Application) : AndroidViewModel(app) {
     fun advance(o: VendorOrder, to: String) = orderAction { api.setStatus(o.id, StatusInput(to)) }
     fun cancel(o: VendorOrder, reason: String) = orderAction { api.cancel(o.id, ReasonInput(reason)); products.refresh(quiet = true) }
 
+    fun bill(o: VendorOrder, open: (String) -> Unit) = action { open(api.bill(o.id).path) }
+
     private fun replace(p: VendorProduct) { products.state.value.data?.let { list -> products.set(if (list.any { it.id == p.id }) list.map { if (it.id == p.id) p else it } else (list + p).sortedBy { it.name.lowercase() }) } }
     fun changeStock(p: VendorProduct, delta: Int) = action { replace(api.changeStock(p.id, StockDelta(delta))) }
     fun saveProduct(old: VendorProduct?, input: ProductInput, photo: Uri?, onDone: () -> Unit) = action {

@@ -1,9 +1,11 @@
 import { Router } from "express";
 import { z } from "zod";
 import { db, tx } from "../db.js";
+import { isGstin, shopState, STATES, stateFromPincode } from "../lib/gst.js";
 import { badRequest, f, idParam, notFound } from "../lib/http.js";
 import { adminLogin, logout, requireAdmin, setLoginEmail } from "../services/auth.js";
 import { testEmail } from "../services/emails.js";
+import { billLink } from "../services/invoices.js";
 import { mailProblem, mailStatus, saveMailSettings, sendMail, testConnection } from "../services/mailer.js";
 import { advance, cancelVendorOrder, getSettings, loadOrders, refundDelivered, reviewPayment } from "../services/orders.js";
 import { deleteProduct, productBody, updateProduct } from "../services/products.js";
@@ -86,6 +88,8 @@ admin.post("/vendors/:id/status", async (req, res) => {
   await tx(async (t) => {
     const v = await t.one("SELECT * FROM vendors WHERE id=$1 FOR UPDATE", [id]);
     if (!v) throw notFound("Vendor");
+    if (b.status === "approved" && !v.isPlatformStore && !isGstin(v.gstin) && !v.gstEnrolment)
+      throw badRequest("gst_missing", "Add the shop's GSTIN, or its GST enrolment number if it is not registered, under Edit first. The law requires one of them to sell on a marketplace.");
     await t.run("UPDATE vendors SET status=$2, status_note=$3 WHERE id=$1", [id, b.status, b.note]);
     // First approval: start serving the shop's own pincode if we deliver there.
     if (v.status === "pending" && b.status === "approved")
@@ -97,11 +101,21 @@ admin.put("/vendors/:id", async (req, res) => {
   const b = z.object({
     storeName: f.text("Shop name", 80), address: f.text("Address", 250), pincode: f.pincode, lat: f.lat, lng: f.lng,
     commissionBps: f.bps.nullable(), areaIds: z.array(z.number().int().positive()).max(500),
+    gstin: f.gstin.optional(), gstScheme: z.enum(["regular", "composition"]).optional(), gstEnrolment: f.gstEnrolment.optional(), stateCode: f.stateCode.optional(),
   }).parse(req.body);
   const id = idParam(req);
   await tx(async (t) => {
-    mustChange(await t.run("UPDATE vendors SET store_name=$2, address=$3, pincode=$4, lat=$5, lng=$6, commission_bps=$7 WHERE id=$1",
-      [id, b.storeName, b.address, b.pincode, b.lat ?? null, b.lng ?? null, b.commissionBps]), "Vendor");
+    const v = await t.one(
+      `UPDATE vendors SET store_name=$2, address=$3, pincode=$4, lat=$5, lng=$6, commission_bps=$7, gstin=coalesce($8,gstin), gst_scheme=coalesce($9,gst_scheme),
+         gst_enrolment=coalesce($10,gst_enrolment), state_code=nullif(coalesce($11,state_code),'') WHERE id=$1 RETURNING *`,
+      [id, b.storeName, b.address, b.pincode, b.lat ?? null, b.lng ?? null, b.commissionBps, b.gstin ?? null, b.gstScheme ?? null, b.gstEnrolment ?? null, b.stateCode ?? null]);
+    if (!v) throw notFound("Vendor");
+    const home = shopState(v);
+    if (home && !(isGstin(v.gstin) && v.gstScheme === "regular")) {
+      const added = await t.many("SELECT name, pincode, state_code FROM delivery_areas WHERE id = ANY($2) AND id NOT IN (SELECT area_id FROM vendor_areas WHERE vendor_id=$1)", [id, b.areaIds]);
+      const outside = added.find((a) => (a.stateCode || stateFromPincode(a.pincode) || home) !== home);
+      if (outside) throw badRequest("other_state", `${outside.name} is in another state. Only a shop with a regular GSTIN may sell outside ${STATES[home]}.`);
+    }
     await t.run("DELETE FROM vendor_areas WHERE vendor_id=$1", [id]);
     await t.run("INSERT INTO vendor_areas SELECT $1, unnest($2::int[]) ON CONFLICT DO NOTHING", [id, b.areaIds]);
   });
@@ -164,18 +178,19 @@ admin.delete("/categories/:id", async (req, res) => {
 const areaBody = z.object({
   name: f.text("Area name", 80), city: f.text("City", 60), pincode: f.pincode, deliveryFee: f.paise, freeAbove: f.paise.nullable(),
   minOrder: f.paise, etaMinutes: z.number().int().min(1).max(1440), isActive: z.boolean().default(true),
-});
-const areaValues = (b: z.infer<typeof areaBody>) => [b.name, b.city, b.pincode, b.deliveryFee, b.freeAbove, b.minOrder, b.etaMinutes, b.isActive];
+  stateCode: f.stateCode.default(""),
+}).refine((a) => a.stateCode || stateFromPincode(a.pincode), "Choose the state of this pincode");
+const areaValues = (b: z.infer<typeof areaBody>) => [b.name, b.city, b.pincode, b.deliveryFee, b.freeAbove, b.minOrder, b.etaMinutes, b.isActive, b.stateCode || null];
 admin.get("/areas", async (_req, res) => {
   res.json(await db.many("SELECT a.*, (SELECT count(*) FROM vendor_areas WHERE area_id=a.id) AS vendors FROM delivery_areas a ORDER BY city, name"));
 });
 admin.post("/areas", async (req, res) => {
   res.status(201).json(await db.one(
-    `INSERT INTO delivery_areas (name, city, pincode, delivery_fee, free_above, min_order, eta_minutes, is_active) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`, areaValues(areaBody.parse(req.body))));
+    `INSERT INTO delivery_areas (name, city, pincode, delivery_fee, free_above, min_order, eta_minutes, is_active, state_code) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`, areaValues(areaBody.parse(req.body))));
 });
 admin.put("/areas/:id", async (req, res) => {
   mustChange(await db.run(
-    `UPDATE delivery_areas SET name=$1, city=$2, pincode=$3, delivery_fee=$4, free_above=$5, min_order=$6, eta_minutes=$7, is_active=$8 WHERE id=$9`,
+    `UPDATE delivery_areas SET name=$1, city=$2, pincode=$3, delivery_fee=$4, free_above=$5, min_order=$6, eta_minutes=$7, is_active=$8, state_code=$9 WHERE id=$10`,
     [...areaValues(areaBody.parse(req.body)), idParam(req)]), "Area");
   res.json({ ok: true });
 });
@@ -196,6 +211,7 @@ admin.post("/vendor-orders/:id/status", async (req, res) => {
   await advance(idParam(req), status, "admin");
   res.json({ ok: true });
 });
+admin.post("/orders/:id/invoice", async (req, res) => { res.json(await billLink(idParam(req), "admin")); });
 const reasonBody = z.object({ reason: f.text("Reason", 200) });
 admin.post("/vendor-orders/:id/cancel", async (req, res) => {
   await cancelVendorOrder(idParam(req), "admin", reasonBody.parse(req.body).reason);
@@ -237,14 +253,21 @@ admin.post("/refunds/:id/resolve", async (req, res) => {
 
 /* ---------- settings ---------- */
 admin.get("/settings", async (_req, res) => { res.json(await getSettings()); });
+admin.get("/states", (_req, res) => { res.json(Object.entries(STATES)); });
 admin.put("/settings", async (req, res) => {
   const b = z.object({
     commissionBps: f.bps, upiId: f.upi, upiName: f.text("UPI name", 60), upiQrUrl: f.image, codEnabled: z.boolean(), upiEnabled: z.boolean(),
     codCollector: z.enum(["vendor", "platform"]), paymentWindowMinutes: z.number().int().min(5).max(1440), supportPhone: z.union([z.literal(""), f.phone]),
-  }).refine((s) => !s.upiEnabled || s.upiId, "Enter your UPI ID to accept UPI payments").parse(req.body);
+    businessName: z.string().trim().max(120).optional(), businessAddress: z.string().trim().max(250).optional(), businessGstin: f.gstin.optional(), deliveryGstBps: f.bps.nullish(),
+    deliverySac: z.string().trim().regex(/^\d{4,6}$/, "Enter the SAC code: 4 to 6 digits").optional(), gstRates: z.array(f.bps).min(1, "Enter at least one GST rate").max(12).optional(),
+  }).refine((s) => !s.upiEnabled || s.upiId, "Enter your UPI ID to accept UPI payments")
+    .refine((s) => !s.businessGstin || (s.businessName && s.businessAddress && s.deliveryGstBps != null), "With a GSTIN, also fill in the business name, address and GST rate on delivery").parse(req.body);
   await db.run(
-    `UPDATE settings SET commission_bps=$1, upi_id=$2, upi_name=$3, upi_qr_url=$4, cod_enabled=$5, upi_enabled=$6, cod_collector=$7, payment_window_minutes=$8, support_phone=$9`,
-    [b.commissionBps, b.upiId, b.upiName, b.upiQrUrl ?? null, b.codEnabled, b.upiEnabled, b.codCollector, b.paymentWindowMinutes, b.supportPhone]);
+    `UPDATE settings SET commission_bps=$1, upi_id=$2, upi_name=$3, upi_qr_url=$4, cod_enabled=$5, upi_enabled=$6, cod_collector=$7, payment_window_minutes=$8, support_phone=$9,
+       business_name=coalesce($10,business_name), business_address=coalesce($11,business_address), business_gstin=coalesce($12,business_gstin),
+       delivery_gst_bps=coalesce($13,delivery_gst_bps), delivery_sac=coalesce($14,delivery_sac), gst_rates=coalesce($15,gst_rates)`,
+    [b.commissionBps, b.upiId, b.upiName, b.upiQrUrl ?? null, b.codEnabled, b.upiEnabled, b.codCollector, b.paymentWindowMinutes, b.supportPhone,
+     b.businessName ?? null, b.businessAddress ?? null, b.businessGstin ?? null, b.deliveryGstBps ?? null, b.deliverySac ?? null, b.gstRates ? [...new Set(b.gstRates)].sort((x, y) => x - y) : null]);
   res.json(await getSettings());
 });
 

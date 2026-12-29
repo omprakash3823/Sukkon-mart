@@ -84,6 +84,8 @@ fun OrderScreen(nav: NavHostController, vm: OrderVm = viewModel()) {
                     if (o.payable != o.total && o.payable > 0) AmountRow("After cancelled items", rupees(o.payable), strong = true)
                     Text(if (o.paymentMethod == "cod") "Cash on delivery" else "UPI" + (o.payment?.let { " · UTR ${it.utr}" } ?: ""), color = Brand.Muted)
                 }
+                if (o.vendorOrders.any { it.status in listOf("out_for_delivery", "delivered", "refunded") })
+                    OutlinedButton({ vm.bill { path -> if (!openBill(context, path)) vm.error.value = "No app found to open the bill." } }, Modifier.fillMaxWidth(), enabled = !busy) { Text("Download bill (PDF)") }
                 Panel { Text("Delivery address", fontWeight = FontWeight.Bold); Text("${o.address.recipient}, ${o.address.phone}"); Text(o.address.oneLine, color = Brand.Muted) }
                 if (o.supportPhone.isNotBlank()) OutlinedButton({ context.startActivity(Intent(Intent.ACTION_DIAL, "tel:${o.supportPhone}".toUri())) }, Modifier.fillMaxWidth()) { Icon(Icons.Default.Call, null); Text(" Call support") }
                 val live = o.vendorOrders.filter { it.status != "cancelled" }

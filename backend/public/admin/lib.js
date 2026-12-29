@@ -39,6 +39,8 @@ export const api = {
 };
 
 export const inr = (paise) => (paise < 0 ? "-" : "") + "₹" + (Math.abs(paise) / 100).toLocaleString("en-IN", { minimumFractionDigits: paise % 100 ? 2 : 0, maximumFractionDigits: 2 });
+/** A link click instead of window.open, so it also works inside the admin app. */
+export const openFile = (href) => h("a", { href, target: "_blank", rel: "noopener" }).click();
 export const pct = (bps) => `${bps / 100}%`;
 export const when = (iso) => (iso ? new Date(iso).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "");
 export const label = (s) => { const t = String(s).replaceAll("_", " "); return t[0].toUpperCase() + t.slice(1); };

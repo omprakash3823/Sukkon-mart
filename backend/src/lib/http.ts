@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from "express";
 import multer from "multer";
 import { z } from "zod";
+import { isGstin, STATES } from "./gst.js";
 
 export class ApiError extends Error {
   constructor(public status: number, public code: string, message: string) {
@@ -31,6 +32,9 @@ export const f = {
   lat: z.number().min(-90).max(90).nullish(),
   lng: z.number().min(-180).max(180).nullish(),
   image: z.string().regex(/^\/(uploads|seed)\/[\w.\-]+$/, "Invalid image").nullish(),
+  gstin: z.string().trim().toUpperCase().max(15).refine((s) => s === "" || isGstin(s), "This GSTIN is not valid. Check each letter and digit."),
+  gstEnrolment: z.string().trim().toUpperCase().regex(/^([A-Z0-9]{10,20})?$/, "Enter a valid GST enrolment number"),
+  stateCode: z.string().refine((s) => s === "" || s in STATES, "Choose a state"), // "" = work it out from the pincode
   page: z.coerce.number().int().min(1).max(10_000).default(1),
 };
 

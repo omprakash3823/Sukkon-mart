@@ -82,6 +82,8 @@ before(async () => {
   shop2Id = applied.vendor.id;
   const product = { categoryId: cat.id, name: "Chips", unit: "90 g", mrp: 3333, price: 3333, stock: 10 };
   assert.equal((await call("POST", "/vendor/products", shop2, product)).status, 403, "unapproved shop cannot sell");
+  assert.equal((await call("POST", `/admin/vendors/${shop2Id}/status`, admin, { status: "approved" })).body.error.code, "gst_missing");
+  await ok("PUT", `/admin/vendors/${shop2Id}`, admin, { storeName: "Shop2", address: "y", pincode: "110001", commissionBps: null, areaIds: [], gstEnrolment: "07TESTENROL0001" });
   await ok("POST", `/admin/vendors/${shop2Id}/status`, admin, { status: "approved" });
   B = (await ok("POST", "/vendor/products", shop2, product)).id;
   await ok("PUT", "/admin/settings", admin, { commissionBps: 1250, upiId: "sukoon@upi", upiName: "Sukoon Mart", codEnabled: true, upiEnabled: true, codCollector: "vendor", paymentWindowMinutes: 30, supportPhone: "" });

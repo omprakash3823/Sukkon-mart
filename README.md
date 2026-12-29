@@ -95,13 +95,26 @@ Or set it on the server in `backend/.env` (the admin panel wins if both are set)
 
 Order states: `awaiting_payment > placed > accepted > packed > out_for_delivery > delivered`, or `cancelled` / `refunded`.
 
+## GST and bills
+
+Prices include GST, so bills never change what the customer pays. A bill is made when an order goes **out for delivery** and is never edited; cancelling or refunding after that adds a **credit note**.
+
+- **Two sellers, two bills**: the shop bills the goods, you bill the delivery fee. Both are in one PDF for the customer and admin. The vendor gets only their own.
+- **CGST + SGST or IGST** depends on the shop's state (from its GSTIN) and the state of the delivery pincode. Pincodes are matched to states automatically; where two states share a prefix, the admin chooses.
+- **Set up**: your store's GSTIN in **Vendors > Edit**, your business details and the GST rate on delivery in **Settings**, then an HSN code and rate on every product. A missing detail never stops a delivery: the bill waits, and **Orders > Bill PDF** says what is missing.
+- **New shops** need a GSTIN, or a GST enrolment number if not registered, before approval. Only the admin can change these afterwards. The GSTIN check covers state, pattern and check digit; look up its status on the GST portal yourself.
+- **Numbers** run without gaps per shop and financial year: `S12-2627-1` (shop), `C12-...` (its credit notes), `D-...` and `DC-...` (delivery).
+- Orders placed before this feature was installed get no bill.
+
+Not covered yet: GST on your commission, TCS and GSTR-8, customer GSTINs (B2B bills), cess, part refunds, e-invoices, and reports for your accountant. Have a CA check the first bills.
+
 ## Project structure
 
 ```
 backend/
   migrations/          SQL, applied in order at startup
   src/routes/          customer.ts, vendor.ts, admin.ts: validation and HTTP only
-  src/services/        orders.ts (orders, stock, commission, ledgers), catalog, products, auth, storage, mailer, emails
+  src/services/        orders.ts (orders, stock, commission, ledgers), invoices.ts (GST bills), invoicePdf.ts, catalog, products, auth, storage, mailer, emails
   src/lib/             money and HTTP helpers
   public/admin/        admin panel (plain ES modules, no build step)
   test/                integration tests against a real database

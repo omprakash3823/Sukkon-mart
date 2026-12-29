@@ -60,7 +60,8 @@ private fun AdminPanel(onExit: () -> Unit) {
                 settings.allowContentAccess = true // lets the page read the photo you pick
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                        if (request.url.toString().startsWith(BuildConfig.API_URL)) return false
+                        // Bills are PDFs, which a WebView cannot show, so they open in the browser.
+                        if (request.url.toString().startsWith(BuildConfig.API_URL) && request.url.pathSegments.firstOrNull() != "invoices") return false
                         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, request.url)) }
                         return true
                     }

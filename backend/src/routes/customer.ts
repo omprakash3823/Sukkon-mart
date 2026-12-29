@@ -5,6 +5,7 @@ import { db, type Row } from "../db.js";
 import { f, idParam, notFound } from "../lib/http.js";
 import { login, logout, requestReset, requestSignup, requireUser, resetPassword, signup } from "../services/auth.js";
 import { findArea, home, PRODUCT_COLUMNS, searchProducts } from "../services/catalog.js";
+import { billLink } from "../services/invoices.js";
 import { cancelByCustomer, getSettings, loadOrders, placeOrder, quote, submitPayment } from "../services/orders.js";
 import { imageUpload, savePrivateImage } from "../services/storage.js";
 import { accountLimiter, authLimiter } from "./limits.js";
@@ -143,6 +144,10 @@ customer.get("/orders/:id/upi-qr.png", requireUser, async (req, res) => {
   const o = await ownOrder(idParam(req), res.locals.user.id) as Row;
   if (!o.upi) throw notFound("QR code");
   res.type("png").send(await QRCode.toBuffer(o.upi.uri, { width: 600, margin: 2 }));
+});
+customer.post("/orders/:id/invoice", requireUser, async (req, res) => {
+  const o = await ownOrder(idParam(req), res.locals.user.id);
+  res.json(await billLink(o.id, "customer"));
 });
 customer.post("/orders/:id/payment", requireUser, imageUpload, async (req, res) => {
   const { utr } = z.object({

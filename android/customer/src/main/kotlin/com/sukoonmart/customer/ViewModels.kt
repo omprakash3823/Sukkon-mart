@@ -124,6 +124,7 @@ class OrderVm(app: Application, state: SavedStateHandle) : BaseVm(app) {
     private val id = state.get<Int>("id")!!
     val order = Loader(viewModelScope) { api.order(id) }
     fun cancel(reason: String) = action({ order.refresh() }) { order.set(api.cancelOrder(id, ReasonInput(reason))) }
+    fun bill(open: (String) -> Unit) = action { open(api.bill(id).path) }
     fun pay(utr: String, image: Uri?, onDone: () -> Unit) = action {
         val part = image?.let { imagePart(getApplication(), it) ?: run { error.value = "That image couldn't be opened. Please choose another."; return@action } }
         order.set(api.submitPayment(id, utr.toRequestBody(), part))

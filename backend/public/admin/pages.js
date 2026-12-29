@@ -1,4 +1,4 @@
-import { actions, api, button, confirmDialog, dialog, formDialog, formEl, h, inr, label, pct, pill, table, toast, when } from "./lib.js";
+import { actions, api, button, confirmDialog, dialog, formDialog, formEl, h, inr, label, openFile, pct, pill, table, toast, when } from "./lib.js";
 
 const head = (title, ...tools) => h("div", { className: "head" }, h("h1", {}, title), h("div", { className: "tools" }, tools));
 /** A searchable, filterable, paged list. */
@@ -22,6 +22,8 @@ function list({ title, path, statuses, search, render, tools = [] }) {
   };
 }
 const done = (msg, ...after) => async () => { toast(msg); for (const f of after) await f(); };
+
+const stateField = async (value, auto) => ({ name: "stateCode", label: "State", type: "select", value: value ?? "", options: [["", auto], ...(await api.get("/states")).map(([c, n]) => [c, `${n} (${c})`])] });
 
 /* ---------- dashboard ---------- */
 function salesChart(daily) {
@@ -53,9 +55,10 @@ const orders = list({
   title: "Orders", path: "/orders", search: "Order no. or full mobile", statuses: ["awaiting_payment", "placed", "accepted", "packed", "out_for_delivery", "delivered", "cancelled", "refunded"],
   render: (rows, draw) => rows.length ? h("div", {}, rows.map((o) => h("article", { className: "order" },
     h("header", {}, h("div", {}, h("b", {}, o.code), " ", pill(o.status), h("div", { className: "muted" }, `${when(o.createdAt)} · ${o.address.recipient}, ${o.address.phone}`), h("div", { className: "muted" }, `${o.address.line1}, ${o.address.landmark ? o.address.landmark + ", " : ""}${o.address.city} ${o.address.pincode}`), o.note && h("div", {}, `Note: ${o.note}`)),
-      h("div", {}, h("b", {}, inr(o.total)), " ", pill(o.paymentStatus, o.paymentMethod === "cod" ? "Cash on delivery" : `UPI ${o.paymentStatus}`), h("div", { className: "muted" }, `Items ${inr(o.subtotal)} + delivery ${inr(o.deliveryFee)}`))),
+      h("div", {}, h("b", {}, inr(o.total)), " ", pill(o.paymentStatus, o.paymentMethod === "cod" ? "Cash on delivery" : `UPI ${o.paymentStatus}`), h("div", { className: "muted" }, `Items ${inr(o.subtotal)} + delivery ${inr(o.deliveryFee)}`),
+        o.vendorOrders.some((v) => ["out_for_delivery", "delivered"].includes(v.status) || v.bills.length) && button("Bill PDF", async () => openFile((await api.post(`/orders/${o.id}/invoice`)).path)))),
     o.vendorOrders.map((v) => h("section", { className: "part" },
-      h("div", {}, h("b", {}, v.storeName), " ", pill(v.status), h("ul", {}, v.items.map((i) => h("li", {}, `${i.name} (${i.unit}) × ${i.qty} = ${inr(i.lineTotal)}`))), v.cancelReason && h("div", { className: "muted" }, `Reason: ${v.cancelReason}`)),
+      h("div", {}, h("b", {}, v.storeName), " ", pill(v.status), h("ul", {}, v.items.map((i) => h("li", {}, `${i.name} (${i.unit}) × ${i.qty} = ${inr(i.lineTotal)}`))), v.cancelReason && h("div", { className: "muted" }, `Reason: ${v.cancelReason}`), v.bills.length > 0 && h("div", { className: "muted" }, `Bills: ${v.bills.join(", ")}`)),
       h("div", {}, h("div", { className: "muted" }, `Commission ${pct(v.commissionBps)}: ${inr(v.commission)} · Vendor earns ${inr(v.vendorEarning)}`), actions(
         NEXT[v.status] && button(`Mark ${label(NEXT[v.status]).toLowerCase()}`, () => api.post(`/vendor-orders/${v.id}/status`, { status: NEXT[v.status] }).then(done("Order updated", draw))),
         (NEXT[v.status] || v.status === "awaiting_payment") && button("Cancel", () => reason(v.status === "awaiting_payment" ? "Cancel the whole order" : `Cancel ${v.storeName} part`, "Cancel order", (b) => api.post(`/vendor-orders/${v.id}/cancel`, b).then(done("Order cancelled", draw))), "small danger"),
@@ -84,9 +87,12 @@ const refunds = list({
 
 /* ---------- vendors ---------- */
 async function editVendor(v, draw) {
-  const areas = await api.get("/areas");
+  const areas = await api.get("/areas"), state = await stateField(v.stateCode, "From the GSTIN or pincode");
   formDialog(`Edit ${v.storeName}`, [
     { name: "storeName", label: "Shop name", value: v.storeName, required: true }, { name: "address", label: "Store address", value: v.address, required: true }, { name: "pincode", label: "Pincode", value: v.pincode, required: true },
+    { name: "gstin", label: "GSTIN", value: v.gstin, help: "We check that the number is well-formed. Look up the name and status at services.gst.gov.in > Search Taxpayer." },
+    { name: "gstScheme", label: "GST scheme", type: "select", value: v.gstScheme, options: [["regular", "Regular (charges GST)"], ["composition", "Composition (does not charge GST)"]], help: "Only matters with a GSTIN." },
+    { name: "gstEnrolment", label: "GST enrolment number", value: v.gstEnrolment, help: "Only for a shop without a GSTIN. The shop gets it on the GST portal with its PAN." }, state,
     { name: "lat", label: "Latitude", type: "decimal", value: v.lat }, { name: "lng", label: "Longitude", type: "decimal", value: v.lng },
     { name: "commissionBps", label: "Commission %", type: "percent", value: v.commissionBps, help: "Leave empty to use the global rate. Applies to new orders only." },
     { name: "areaIds", label: "Delivers to", type: "checks", value: v.areaIds, options: areas.map((a) => [a.id, `${a.name} (${a.pincode})`]) },
@@ -101,7 +107,7 @@ const vendors = list({
   render: (rows, draw) => {
     const set = (v, status, title, needNote) => () => needNote ? formDialog(title, [{ name: "note", label: "Reason (shown to the vendor)", required: true }], title, (b) => api.post(`/vendors/${v.id}/status`, { status, ...b }).then(done("Vendor updated", draw))) : api.post(`/vendors/${v.id}/status`, { status }).then(done("Vendor approved", draw));
     return table([
-      ["Shop", (v) => [h("b", {}, v.storeName), v.isPlatformStore && [" ", pill("open", "My store")], h("small", {}, `${v.ownerName} · ${v.phone}`), h("small", {}, `${v.address}, ${v.pincode}`), v.gstin && h("small", {}, `GSTIN ${v.gstin}`), v.fssai && h("small", {}, `FSSAI ${v.fssai}`), v.payoutUpi && h("small", {}, `UPI ${v.payoutUpi}`)]],
+      ["Shop", (v) => [h("b", {}, v.storeName), v.isPlatformStore && [" ", pill("open", "My store")], h("small", {}, `${v.ownerName} · ${v.phone}`), h("small", {}, `${v.address}, ${v.pincode}`), v.gstin && h("small", {}, `GSTIN ${v.gstin}${v.gstScheme === "composition" ? " (composition)" : ""}`), v.gstEnrolment && h("small", {}, `GST enrolment ${v.gstEnrolment}`), v.fssai && h("small", {}, `FSSAI ${v.fssai}`), v.payoutUpi && h("small", {}, `UPI ${v.payoutUpi}`)]],
       ["Status", (v) => [pill(v.status), v.statusNote && h("small", {}, v.statusNote), h("small", {}, `${v.products} products, ${v.areaIds.length} areas`)]],
       ["Commission", (v) => v.commissionBps == null ? "Global" : pct(v.commissionBps)], ["Sales", (v) => inr(v.sales), true], ["My commission", (v) => inr(v.commission), true], ["Earnings", (v) => inr(v.earnings), true],
       ["Balance", (v) => [inr(Math.abs(v.balance)), v.balance !== 0 && h("small", {}, v.balance > 0 ? "you owe" : "owes you")], true],
@@ -119,20 +125,21 @@ const products = list({
   title: "Products", path: "/products", search: "Product or shop",
   render: (rows, draw) => table([
     ["", (p) => p.imageUrl && h("img", { src: p.imageUrl, alt: "" })], ["Product", (p) => [h("b", {}, p.name), h("small", {}, `${p.unit} · ${p.categoryName}`)]], ["Shop", (p) => p.storeName],
-    ["Status", (p) => p.isBlocked ? pill("blocked") : p.isActive ? pill("active") : pill("hidden")], ["Price", (p) => [inr(p.price), p.price < p.mrp && h("small", {}, `MRP ${inr(p.mrp)}`)], true], ["Stock", (p) => p.stock, true],
+    ["Status", (p) => p.isBlocked ? pill("blocked") : p.isActive ? pill("active") : pill("hidden")], ["Price", (p) => [inr(p.price), p.price < p.mrp && h("small", {}, `MRP ${inr(p.mrp)}`)], true], ["GST", (p) => p.gstBps == null ? "Not set" : [pct(p.gstBps), h("small", {}, p.hsn && `HSN ${p.hsn}`)], true], ["Stock", (p) => p.stock, true],
     ["", (p) => actions(
-      button("Edit", async () => { const cats = await api.get("/categories"); formDialog(`Edit ${p.name}`, [
+      button("Edit", async () => { const cats = await api.get("/categories"), { gstRates } = await api.get("/settings"); formDialog(`Edit ${p.name}`, [
         { name: "name", label: "Name", value: p.name, required: true }, { name: "categoryId", label: "Category", type: "select", numeric: true, value: p.categoryId, options: cats.map((c) => [c.id, c.name]) }, { name: "unit", label: "Unit / size", value: p.unit, required: true },
         { name: "mrp", label: "MRP (₹)", type: "money", value: p.mrp, required: true }, { name: "price", label: "Selling price (₹)", type: "money", value: p.price, required: true }, { name: "stock", label: "Stock", type: "number", value: p.stock, required: true },
+        { name: "hsn", label: "HSN code", value: p.hsn, help: "4, 6 or 8 digits" }, { name: "gstBps", label: "GST rate (the price includes it)", type: "select", value: p.gstBps ?? "", options: [["", "Not set"], ...[...new Set([...gstRates, ...(p.gstBps == null ? [] : [p.gstBps])])].map((r) => [r, pct(r)])] },
         { name: "description", label: "Description", type: "textarea", value: p.description }, { name: "imageUrl", label: "Image", type: "image", value: p.imageUrl }, { name: "isActive", label: "Visible to customers", type: "check", value: p.isActive },
-      ], "Save", (b) => api.put(`/products/${p.id}`, b).then(done("Product saved", draw))); }),
+      ], "Save", (b) => api.put(`/products/${p.id}`, { ...b, gstBps: b.gstBps === "" ? null : Number(b.gstBps) }).then(done("Product saved", draw))); }),
       button(p.isBlocked ? "Unblock" : "Block", () => api.post(`/products/${p.id}/block`, { blocked: !p.isBlocked }).then(done(p.isBlocked ? "Product unblocked" : "Product blocked", draw))),
       button("Delete", () => confirmDialog("Delete product?", `${p.name} will be removed from ${p.storeName}. Past orders are kept.`, "Delete", () => api.del(`/products/${p.id}`).then(done("Product deleted", draw))), "small danger"))],
   ], rows, "No products found"),
 });
 const simple = ({ title, path, one, fields, columns }) => async (reload) => {
   const rows = await api.get(path);
-  const edit = (r) => formDialog(r ? `Edit ${r.name}` : `Add ${one}`, fields(r ?? {}), "Save", (b) => (r ? api.put(`${path}/${r.id}`, b) : api.post(path, b)).then(done("Saved", reload)));
+  const edit = async (r) => formDialog(r ? `Edit ${r.name}` : `Add ${one}`, await fields(r ?? {}), "Save", (b) => (r ? api.put(`${path}/${r.id}`, b) : api.post(path, b)).then(done("Saved", reload)));
   return [head(title, button(`Add ${one}`, () => edit(), "primary")), table([...columns, ["", (r) => actions(button("Edit", () => edit(r)),
     button("Delete", () => confirmDialog(`Delete ${r.name}?`, "This cannot be undone.", "Delete", () => api.del(`${path}/${r.id}`).then(done("Deleted", reload))), "small danger"))]], rows, `No ${title.toLowerCase()} yet`)];
 };
@@ -144,7 +151,7 @@ const categories = simple({
 });
 const areas = simple({
   title: "Delivery areas", path: "/areas", one: "area",
-  fields: (a) => [{ name: "name", label: "Area name", value: a.name, required: true }, { name: "city", label: "City", value: a.city, required: true }, { name: "pincode", label: "Pincode", value: a.pincode, required: true }, { name: "deliveryFee", label: "Delivery fee (₹)", type: "money", value: a.deliveryFee ?? 2500, required: true },
+  fields: async (a) => [{ name: "name", label: "Area name", value: a.name, required: true }, { name: "city", label: "City", value: a.city, required: true }, { name: "pincode", label: "Pincode", value: a.pincode, required: true }, await stateField(a.stateCode, "From the pincode"), { name: "deliveryFee", label: "Delivery fee (₹)", type: "money", value: a.deliveryFee ?? 2500, required: true },
     { name: "freeAbove", label: "Free delivery above (₹)", type: "money", value: a.freeAbove, help: "Leave empty to always charge" }, { name: "minOrder", label: "Minimum order (₹)", type: "money", value: a.minOrder ?? 0, required: true }, { name: "etaMinutes", label: "Delivery time (minutes)", type: "number", value: a.etaMinutes ?? 20, required: true }, { ...active, value: a.isActive ?? true }],
   columns: [["Area", (a) => [h("b", {}, a.name), h("small", {}, `${a.city} ${a.pincode}`)]], ["Status", (a) => pill(a.isActive ? "active" : "hidden")], ["Shops", (a) => a.vendors, true], ["Fee", (a) => inr(a.deliveryFee), true], ["Free above", (a) => a.freeAbove == null ? "Never" : inr(a.freeAbove), true], ["Min order", (a) => inr(a.minOrder), true], ["Time", (a) => `${a.etaMinutes} min`, true]],
 });
@@ -164,7 +171,12 @@ async function settings(reload) {
     { name: "upiEnabled", label: "Accept UPI", type: "check", value: s.upiEnabled }, { name: "codEnabled", label: "Accept cash on delivery", type: "check", value: s.codEnabled },
     { name: "codCollector", label: "Who keeps the cash on COD orders?", type: "select", value: s.codCollector, options: [["vendor", "The shop delivers and keeps the cash (owes you commission + delivery fee)"], ["platform", "You collect the cash (you owe the shop its earning)"]] },
     { name: "paymentWindowMinutes", label: "Minutes to pay before a UPI order is cancelled", type: "number", value: s.paymentWindowMinutes, required: true }, { name: "supportPhone", label: "Support mobile (shown to customers)", value: s.supportPhone },
-  ], "Save settings", (b) => api.put("/settings", b).then(done("Settings saved", reload))))];
+    { name: "businessName", label: "Your legal business name", value: s.businessName, help: "Printed on your bill for the delivery fee. Your own shop's goods use the GSTIN in Vendors > your store > Edit." },
+    { name: "businessAddress", label: "Your business address", type: "textarea", value: s.businessAddress },
+    { name: "businessGstin", label: "Your GSTIN", value: s.businessGstin, help: "Leave empty if you are not registered. The bill then shows no GST." },
+    { name: "deliveryGstBps", label: "GST % included in the delivery fee", type: "percent", value: s.deliveryGstBps, help: "Ask your CA for the current rate." }, { name: "deliverySac", label: "SAC code for delivery", value: s.deliverySac, required: true },
+    { name: "gstRates", label: "GST rates vendors can choose (%)", value: s.gstRates.map((r) => r / 100).join(", "), required: true, help: "Separate with commas. If the law changes a rate, change it here and then on the products." },
+  ], "Save settings", (b) => api.put("/settings", { ...b, gstRates: b.gstRates.split(",").filter((x) => x.trim()).map((x) => Math.round(Number(x) * 100)) }).then(done("Settings saved", reload))))];
 }
 
 /* ---------- outgoing email ---------- */

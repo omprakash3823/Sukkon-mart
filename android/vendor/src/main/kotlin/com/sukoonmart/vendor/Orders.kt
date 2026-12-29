@@ -29,6 +29,7 @@ fun OrdersTab(vm: ShopVm) {
     val tab by vm.tab.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     var cancelling by remember { mutableStateOf<VendorOrder?>(null) }
     var delivering by remember { mutableStateOf<VendorOrder?>(null) }
     cancelling?.let { o -> ConfirmDialog(if (o.status == "placed") "Reject ${o.code}?" else "Cancel ${o.code}?", "The items go back into your stock and the customer is told why.", "Confirm", { cancelling = null }, "Reason") { vm.cancel(o, it) } }
@@ -42,7 +43,7 @@ fun OrdersTab(vm: ShopVm) {
             s.items.isEmpty() && s.error != null -> Message("That didn't load", s.error!!, action = "Try again") { vm.orders.refresh() }
             s.items.isEmpty() -> Message(when (tab) { "new" -> "No new orders"; "active" -> "Nothing in progress"; else -> "No past orders" }, if (tab == "new") "Keep the app open. New orders appear here by themselves." else "")
             else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(s.items, key = { it.id }) { o -> OrderCard(o, busy, { cancelling = o }) { to -> if (to == "delivered") delivering = o else vm.advance(o, to) } }
+                items(s.items, key = { it.id }) { o -> OrderCard(o, busy, { cancelling = o }, { vm.bill(o) { path -> if (!openBill(context, path)) vm.error.value = "No app found to open the bill." } }) { to -> if (to == "delivered") delivering = o else vm.advance(o, to) } }
                 if (s.hasMore) item { TextButton({ vm.orders.more() }, Modifier.fillMaxWidth(), enabled = !s.loading) { Text("Show older orders") } }
             }
         }
@@ -50,7 +51,7 @@ fun OrdersTab(vm: ShopVm) {
 }
 
 @Composable
-private fun OrderCard(o: VendorOrder, busy: Boolean, onCancel: () -> Unit, onNext: (String) -> Unit) = Panel {
+private fun OrderCard(o: VendorOrder, busy: Boolean, onCancel: () -> Unit, onBill: () -> Unit, onNext: (String) -> Unit) = Panel {
     val context = LocalContext.current
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         Column { Text(o.code, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold); Text(formatTime(o.createdAt), color = Brand.Muted, style = MaterialTheme.typography.bodySmall) }
@@ -66,6 +67,7 @@ private fun OrderCard(o: VendorOrder, busy: Boolean, onCancel: () -> Unit, onNex
     else if (o.paymentMethod == "upi") StatusPill("delivered", "Paid by UPI")
     if (o.note.isNotBlank()) Text("Note: ${o.note}", Modifier.padding(top = 6.dp), color = Brand.DeepOrange)
     if (o.cancelReason.isNotBlank()) Text("Reason: ${o.cancelReason}", Modifier.padding(top = 6.dp), color = Brand.Red)
+    if (o.status in listOf("out_for_delivery", "delivered", "refunded")) TextButton(onBill, enabled = !busy) { Text("Bill (PDF)") }
     next[o.status]?.let { (to, label) ->
         Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) { Text(o.address.recipient, fontWeight = FontWeight.SemiBold); Text(o.address.oneLine, color = Brand.Muted, style = MaterialTheme.typography.bodySmall) }

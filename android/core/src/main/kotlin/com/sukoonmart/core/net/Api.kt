@@ -33,6 +33,7 @@ interface CustomerApi {
     @POST("cart/quote") suspend fun quote(@Body b: QuoteRequest): Quote
     @POST("orders") suspend fun placeOrder(@Body b: PlaceOrder): Order
     @GET("orders") suspend fun orders(@Query("page") page: Int): Page<Order>
+    @POST("orders/{id}/invoice") suspend fun bill(@Path("id") id: Int): BillLink
     @GET("orders/{id}") suspend fun order(@Path("id") id: Int): Order
     @POST("orders/{id}/cancel") suspend fun cancelOrder(@Path("id") id: Int, @Body b: ReasonInput): Order
     @Multipart @POST("orders/{id}/payment")
@@ -54,5 +55,6 @@ interface VendorApi {
     @Multipart @POST("vendor/uploads") suspend fun upload(@Part image: MultipartBody.Part): Uploaded
     @GET("vendor/orders") suspend fun orders(@Query("tab") tab: String, @Query("page") page: Int): Page<VendorOrder>
     @POST("vendor/orders/{id}/status") suspend fun setStatus(@Path("id") id: Int, @Body b: StatusInput): VendorOrder
+    @POST("vendor/orders/{id}/invoice") suspend fun bill(@Path("id") id: Int): BillLink
     @POST("vendor/orders/{id}/cancel") suspend fun cancel(@Path("id") id: Int, @Body b: ReasonInput): VendorOrder
 }

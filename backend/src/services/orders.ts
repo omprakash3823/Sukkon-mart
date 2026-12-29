@@ -2,6 +2,7 @@ import { db, tx, type Db, type Row } from "../db.js";
 import { badRequest, conflict, notFound } from "../lib/http.js";
 import { allocate, commissionOf } from "../lib/money.js";
 import { findArea, productsByIds } from "./catalog.js";
+import { creditBills, issueBills } from "./invoices.js";
 
 export type Actor = "customer" | "vendor" | "admin" | "system";
 export type CartLine = { productId: number; qty: number };
@@ -125,6 +126,7 @@ export async function advance(voId: number, to: string, actor: Actor, vendorId?:
     if (NEXT[vo.status] !== to) throw conflict("bad_status", `Order is ${vo.status.replaceAll("_", " ")}; it cannot move to ${to.replaceAll("_", " ")}`);
     await t.run("UPDATE vendor_orders SET status=$2, delivered_at = CASE WHEN $2='delivered' THEN now() END WHERE id=$1", [voId, to]);
     await addEvent(t, voId, to, actor);
+    if (to === "out_for_delivery") await issueBills(t, voId); // goods must leave with a bill; if details are missing it is made later
     if (to === "delivered") await bookSale(t, order, vo);
   });
 }
@@ -153,6 +155,7 @@ async function cancelOne(t: Db, order: Row, vo: Row, actor: Actor, reason: strin
     `UPDATE products p SET stock = p.stock + i.qty FROM order_items i
      WHERE i.vendor_order_id=$1 AND p.id = i.product_id`, [vo.id]);
   await addEvent(t, vo.id, "cancelled", actor, reason);
+  await creditBills(t, vo.id, reason);
   if (order.paymentStatus === "verified") await createRefund(t, vo, reason);
   if (order.paymentStatus === "submitted") await createRefund(t, vo, `${reason} (payment not verified yet: check before refunding)`);
 }
@@ -236,6 +239,7 @@ export async function refundDelivered(voId: number, reason: string) {
     if (vo.status !== "delivered") throw conflict("bad_status", "Only delivered orders can be refunded here");
     await t.run("UPDATE vendor_orders SET status='refunded', cancel_reason=$2 WHERE id=$1", [voId, reason]);
     await addEvent(t, voId, "refunded", "admin", reason);
+    await creditBills(t, voId, reason);
     await createRefund(t, vo, reason);
     await t.run("INSERT INTO vendor_ledger (vendor_id, vendor_order_id, type, amount) VALUES ($1,$2,'sale_reversal',$3)", [vo.vendorId, voId, -vo.subtotal]);
     if (vo.commission)
@@ -269,7 +273,8 @@ export async function loadOrders(where: string, params: unknown[], opts: { limit
           SELECT vo.*, v.store_name, ow.phone AS store_phone,
             (SELECT json_agg(i ORDER BY i.id) FROM order_items i WHERE i.vendor_order_id = vo.id) AS items,
             (SELECT json_agg(e ORDER BY e.id) FROM order_events e WHERE e.vendor_order_id = vo.id) AS events,
-            (SELECT row_to_json(r) FROM refunds r WHERE r.vendor_order_id = vo.id) AS refund
+            (SELECT row_to_json(r) FROM refunds r WHERE r.vendor_order_id = vo.id) AS refund,
+            (SELECT coalesce(json_agg(n.number ORDER BY n.id), '[]') FROM invoices n WHERE n.vendor_order_id = vo.id) AS bills
           FROM vendor_orders vo JOIN vendors v ON v.id = vo.vendor_id JOIN users ow ON ow.id = v.owner_user_id
           WHERE vo.order_id = o.id) x) AS vendor_orders,
        (SELECT row_to_json(p) FROM (SELECT id, utr, amount, status, note, created_at, screenshot IS NOT NULL AS has_screenshot

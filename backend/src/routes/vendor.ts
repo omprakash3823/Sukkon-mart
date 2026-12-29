@@ -1,8 +1,9 @@
 import { Router } from "express";
 import { z } from "zod";
-import { db } from "../db.js";
-import { conflict, f, idParam, notFound } from "../lib/http.js";
+import { db, type Row } from "../db.js";
+import { badRequest, conflict, f, idParam, notFound } from "../lib/http.js";
 import { requireApprovedVendor, requireUser, requireVendor } from "../services/auth.js";
+import { billLink, chargesGst } from "../services/invoices.js";
 import { advance, cancelVendorOrder, getSettings } from "../services/orders.js";
 import { createProduct, deleteProduct, productBody, updateProduct, VENDOR_PRODUCT } from "../services/products.js";
 import { imageUpload, savePublicImage } from "../services/storage.js";
@@ -13,36 +14,50 @@ vendor.use(requireUser);
 const shopBody = z.object({
   storeName: f.text("Shop name", 80), ownerName: f.text("Owner name", 80), address: f.text("Shop address", 250), pincode: f.pincode,
   lat: f.lat, lng: f.lng, gstin: f.optText(15), fssai: f.optText(14), payoutUpi: f.upi.default(""),
+  gstEnrolment: f.gstEnrolment.optional(), // left out by older apps
 });
 const shopValues = (b: z.infer<typeof shopBody>) =>
-  [b.storeName, b.ownerName, b.address, b.pincode, b.lat ?? null, b.lng ?? null, b.gstin, b.fssai, b.payoutUpi];
+  [b.storeName, b.ownerName, b.address, b.pincode, b.lat ?? null, b.lng ?? null, b.gstin.toUpperCase(), b.fssai, b.payoutUpi, b.gstEnrolment ?? null];
+/** Numbers saved before they were checked may stay as they are until someone edits them. */
+function checkNumbers(b: z.infer<typeof shopBody>, old?: Row) {
+  if (b.gstin.toUpperCase() !== old?.gstin) f.gstin.parse(b.gstin);
+  if (b.fssai && b.fssai !== old?.fssai && !/^\d{14}$/.test(b.fssai)) throw badRequest("fssai", "An FSSAI licence number has 14 digits");
+}
 
 async function shopOf(userId: number) {
   const v = await db.one(
     `SELECT v.*, (SELECT coalesce(json_agg(json_build_object('name', a.name, 'pincode', a.pincode) ORDER BY a.name), '[]')
        FROM vendor_areas va JOIN delivery_areas a ON a.id = va.area_id WHERE va.vendor_id = v.id) AS areas
      FROM vendors v WHERE owner_user_id=$1`, [userId]);
-  return v ? { ...v, effectiveCommissionBps: v.commissionBps ?? (await getSettings()).commissionBps } : null;
+  if (!v) return null;
+  const s = await getSettings();
+  return { ...v, effectiveCommissionBps: v.commissionBps ?? s.commissionBps, chargesGst: chargesGst(v), gstRates: s.gstRates };
 }
 vendor.get("/me", async (_req, res) => { res.json({ vendor: await shopOf(res.locals.user.id) }); });
 vendor.post("/register", async (req, res) => {
   const b = shopBody.parse(req.body);
+  checkNumbers(b);
   const uid = res.locals.user.id;
   // A rejected applicant may correct the details and apply again.
   const n = await db.run(
-    `INSERT INTO vendors (store_name, owner_name, address, pincode, lat, lng, gstin, fssai, payout_upi, owner_user_id)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+    `INSERT INTO vendors (store_name, owner_name, address, pincode, lat, lng, gstin, fssai, payout_upi, gst_enrolment, owner_user_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,coalesce($10,''),$11)
      ON CONFLICT (owner_user_id) DO UPDATE SET store_name=$1, owner_name=$2, address=$3, pincode=$4, lat=$5, lng=$6, gstin=$7, fssai=$8,
-       payout_upi=$9, status='pending', status_note='' WHERE vendors.status='rejected'`, [...shopValues(b), uid]);
+       payout_upi=$9, gst_enrolment=coalesce($10,vendors.gst_enrolment), status='pending', status_note='' WHERE vendors.status='rejected'`, [...shopValues(b), uid]);
   if (!n) throw conflict("already_registered", "You have already registered a shop");
   res.status(201).json({ vendor: await shopOf(uid) });
 });
 
 vendor.use(requireVendor);
 vendor.put("/me", async (req, res) => {
+  const b = shopBody.parse(req.body), old: Row = res.locals.vendor;
+  checkNumbers(b, old);
+  // The admin checked these before approving the shop, and they decide the tax on every bill.
+  if (["approved", "suspended"].includes(old.status) && (b.gstin.toUpperCase() !== old.gstin || (b.gstEnrolment ?? old.gstEnrolment) !== old.gstEnrolment))
+    throw conflict("gst_locked", "Only Sukoon Mart can change GST numbers after approval. Please contact support.");
   await db.run(
-    `UPDATE vendors SET store_name=$1, owner_name=$2, address=$3, pincode=$4, lat=$5, lng=$6, gstin=$7, fssai=$8, payout_upi=$9 WHERE id=$10`,
-    [...shopValues(shopBody.parse(req.body)), res.locals.vendor.id]);
+    `UPDATE vendors SET store_name=$1, owner_name=$2, address=$3, pincode=$4, lat=$5, lng=$6, gstin=$7, fssai=$8, payout_upi=$9, gst_enrolment=coalesce($10,gst_enrolment) WHERE id=$11`,
+    [...shopValues(b), res.locals.vendor.id]);
   res.json({ vendor: await shopOf(res.locals.user.id) });
 });
 vendor.post("/me/open", async (req, res) => {
@@ -120,6 +135,11 @@ vendor.get("/orders", async (req, res) => {
   res.json({ items: rows.slice(0, 30), hasMore: rows.length > 30 });
 });
 vendor.get("/orders/:id", async (req, res) => { res.json(await oneOrder(res.locals.vendor.id, idParam(req))); });
+/** The shop's own bill only. The delivery bill is the platform's. */
+vendor.post("/orders/:id/invoice", async (req, res) => {
+  const vo = await oneOrder(res.locals.vendor.id, idParam(req));
+  res.json(await billLink(vo.orderId, "vendor", vo.id));
+});
 vendor.post("/orders/:id/status", async (req, res) => {
   const { status } = z.object({ status: z.enum(["accepted", "packed", "out_for_delivery", "delivered"]) }).parse(req.body);
   await advance(idParam(req), status, "vendor", res.locals.vendor.id);

@@ -85,6 +85,10 @@ private fun ProductForm(vm: ShopVm, p: VendorProduct?, onClose: () -> Unit) {
     var stock by remember { mutableStateOf(p?.stock?.toString().orEmpty()) }
     var about by remember { mutableStateOf(p?.description.orEmpty()) }
     var category by remember { mutableStateOf(p?.categoryId) }
+    val shop = vm.shop.state.collectAsStateWithLifecycle().value.data?.vendor
+    val needsGst = shop?.chargesGst == true
+    var hsn by remember { mutableStateOf(p?.hsn.orEmpty()) }
+    var gst by remember { mutableStateOf(p?.gstBps) }
     var visible by remember { mutableStateOf(p?.isActive ?: true) }
     var photo by remember { mutableStateOf<Uri?>(null) }
     var menu by remember { mutableStateOf(false) }
@@ -112,14 +116,22 @@ private fun ProductForm(vm: ShopVm, p: VendorProduct?, onClose: () -> Unit) {
                 Field(price, { price = it }, "Selling price", Modifier.weight(1f), KeyboardType.Decimal, 9, prefix = "₹")
             }
             ErrorText(priceError)
+            if (needsGst) {
+                Field(hsn, { hsn = it }, "HSN code", keyboard = KeyboardType.Number, max = 8, digitsOnly = true, help = "4, 6 or 8 digits, from your purchase bill")
+                Text("GST included in the price", color = Brand.Muted)
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    (shop.gstRates + listOfNotNull(p?.gstBps)).distinct().sorted().forEach { r -> FilterChip(gst == r, { gst = r }, { Text("${plainRupees(r)}%") }) }
+                }
+            }
             Field(stock, { stock = it }, "Stock available", keyboard = KeyboardType.Number, max = 6, digitsOnly = true)
             Field(about, { about = it }, "Description (optional)", singleLine = false, max = 2000)
             Row(verticalAlignment = Alignment.CenterVertically) { Text("Show to customers", Modifier.weight(1f)); Switch(visible, { visible = it }) }
         }
         Column(Modifier.padding(16.dp)) {
             ErrorText(error ?: cats.error)
-            PrimaryButton("Save product", { vm.saveProduct(p, ProductInput(category!!, name.trim(), about.trim(), unit.trim(), mrpP!!, priceP!!, stock.toInt(), p?.imageUrl, visible), photo, onClose) }, Modifier.fillMaxWidth(),
-                name.isNotBlank() && unit.isNotBlank() && category != null && mrpP != null && priceP != null && priceError == null && stock.isNotEmpty(), busy)
+            PrimaryButton("Save product", { vm.saveProduct(p, ProductInput(category!!, name.trim(), about.trim(), unit.trim(), mrpP!!, priceP!!, stock.toInt(), p?.imageUrl, visible, hsn, gst), photo, onClose) }, Modifier.fillMaxWidth(),
+                name.isNotBlank() && unit.isNotBlank() && category != null && mrpP != null && priceP != null && priceError == null && stock.isNotEmpty() && (!needsGst || (hsn.length in listOf(4, 6, 8) && gst != null)), busy)
         }
     }
 }

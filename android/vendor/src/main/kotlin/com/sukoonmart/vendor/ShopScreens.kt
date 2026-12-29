@@ -86,7 +86,7 @@ fun ShopTab(vm: ShopVm) {
                 Text(s.storeName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text(s.ownerName); Text("${s.address}, ${s.pincode}", color = Brand.Muted)
                 AmountRow("Commission", "${s.effectiveCommissionBps / 100.0}%"); AmountRow("Payout UPI", s.payoutUpi.ifBlank { "Not added" })
-                if (s.gstin.isNotBlank()) AmountRow("GSTIN", s.gstin); if (s.fssai.isNotBlank()) AmountRow("FSSAI", s.fssai)
+                if (s.gstin.isNotBlank()) AmountRow("GSTIN", s.gstin); if (s.gstEnrolment.isNotBlank()) AmountRow("GST enrolment", s.gstEnrolment); if (s.fssai.isNotBlank()) AmountRow("FSSAI", s.fssai)
                 TextButton({ vm.error.value = null; editing = true }) { Text("Edit shop details") }
             }
             Panel {
@@ -102,7 +102,7 @@ fun ShopTab(vm: ShopVm) {
 fun ShopForm(vm: ShopVm, s: Shop?, onClose: (() -> Unit)?, register: Boolean = s == null, onLogout: (() -> Unit)? = null) {
     val busy by vm.busy.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
-    var f by remember { mutableStateOf(ShopInput(s?.storeName.orEmpty(), s?.ownerName.orEmpty(), s?.address.orEmpty(), s?.pincode.orEmpty(), s?.lat, s?.lng, s?.gstin.orEmpty(), s?.fssai.orEmpty(), s?.payoutUpi.orEmpty())) }
+    var f by remember { mutableStateOf(ShopInput(s?.storeName.orEmpty(), s?.ownerName.orEmpty(), s?.address.orEmpty(), s?.pincode.orEmpty(), s?.lat, s?.lng, s?.gstin.orEmpty(), s?.fssai.orEmpty(), s?.payoutUpi.orEmpty(), s?.gstEnrolment.orEmpty())) }
     if (onClose != null) BackHandler(onBack = onClose)
     Column(Modifier.fillMaxSize().imePadding()) {
         BackBar(if (register) "Register your shop" else "Edit shop", onClose) { if (onLogout != null) TextButton(onLogout) { Text("Log out") } }
@@ -114,7 +114,12 @@ fun ShopForm(vm: ShopVm, s: Shop?, onClose: (() -> Unit)?, register: Boolean = s
             Field(f.address, { f = f.copy(address = it) }, "Shop address", singleLine = false)
             Field(f.pincode, { f = f.copy(pincode = it) }, "Pincode", keyboard = KeyboardType.Number, max = 6, digitsOnly = true)
             Field(f.payoutUpi, { f = f.copy(payoutUpi = it.trim()) }, "Your UPI ID for payouts (optional)", keyboard = KeyboardType.Email, max = 80)
-            Field(f.gstin, { f = f.copy(gstin = it.uppercase()) }, "GSTIN (optional)", max = 15)
+            // Checked by the admin before approval, so they are fixed afterwards.
+            if (s?.status == "approved" || s?.status == "suspended") Text("GST number: ${f.gstin.ifBlank { f.gstEnrolment.ifBlank { "not added" } }}. Contact Sukoon Mart to change it.", color = Brand.Muted)
+            else {
+                Field(f.gstin, { f = f.copy(gstin = it.uppercase()) }, "GSTIN, if registered", max = 15, help = "15 letters and digits from your GST certificate")
+                if (f.gstin.isBlank()) Field(f.gstEnrolment, { f = f.copy(gstEnrolment = it.uppercase()) }, "GST enrolment number, if not registered", max = 20, help = "Free on the GST portal with your PAN. You need this or a GSTIN to sell.")
+            }
             Field(f.fssai, { f = f.copy(fssai = it) }, "FSSAI licence no. (optional)", keyboard = KeyboardType.Number, max = 14, digitsOnly = true)
         }
         Column(Modifier.navigationBarsPadding().padding(16.dp)) {
