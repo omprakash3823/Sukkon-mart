@@ -144,6 +144,8 @@ export async function adminLogin(username: string, password: string) {
   return { token: await createSession("admin_id", admin.id, 1) };
 }
 
+/** Identifies the login that makes this request. */
+export const sessionHash = (req: Request) => sha(bearer(req) ?? "");
 const bearer = (req: Request) => /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
 
 export async function logout(req: Request) {

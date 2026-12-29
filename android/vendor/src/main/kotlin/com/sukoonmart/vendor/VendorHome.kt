@@ -12,12 +12,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.sukoonmart.core.ui.*
 
-/** The selling side of the app. Keyed by login, so a second shop on the same phone never sees the first shop's data. */
+/** The selling side of the app. Keyed by login, so a second shop on the same phone never sees the first shop's data. [openOrders] goes up each time an order notification is tapped. */
 @Composable
-fun VendorHome(token: String) = Shop(viewModel(key = "shop-$token"))
+fun VendorHome(token: String, openOrders: Int = 0) = Shop(viewModel(key = "shop-$token"), openOrders)
 
 @Composable
-private fun Shop(vm: ShopVm) {
+private fun Shop(vm: ShopVm, openOrders: Int) {
     val load by vm.shop.state.collectAsStateWithLifecycle()
     LoadContent(load, { vm.shop.refresh() }) { result ->
         val shop = result.vendor
@@ -29,7 +29,7 @@ private fun Shop(vm: ShopVm) {
                 if (retry) ShopForm(vm, shop, onClose = { retry = false }, register = true)
                 else Column { Message("Your application was not approved", shop.statusNote, Modifier.weight(1f), "Edit and apply again") { retry = true }; LogoutButton(vm) }
             }
-            else -> Tabs(vm)
+            else -> Tabs(vm, openOrders)
         }
     }
 }
@@ -37,8 +37,10 @@ private fun Shop(vm: ShopVm) {
 @Composable private fun LogoutButton(vm: ShopVm) = TextButton({ vm.logout() }, Modifier.fillMaxWidth().navigationBarsPadding()) { Text("Log out", color = Brand.Red) }
 
 @Composable
-private fun Tabs(vm: ShopVm) {
+private fun Tabs(vm: ShopVm, openOrders: Int) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(openOrders) { if (openOrders > 0) { tab = 0; vm.openTab("new"); vm.pollOrders() } }
+    AskForNotifications()
     val dash by vm.dashboard.state.collectAsStateWithLifecycle()
     Poll(15) { vm.pollOrders() }
     val tabs = listOf("Orders" to Icons.AutoMirrored.Filled.List, "Products" to Icons.Default.ShoppingCart, "Earnings" to Icons.Default.Star, "My shop" to Icons.Default.Home)

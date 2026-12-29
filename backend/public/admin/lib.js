@@ -45,7 +45,7 @@ export const pct = (bps) => `${bps / 100}%`;
 export const when = (iso) => (iso ? new Date(iso).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "");
 const NAMES = { range_fee: "Long-distance charge", range_fee_gst: "GST on long-distance charge" };
 export const label = (s) => { if (NAMES[s]) return NAMES[s]; const t = String(s).replaceAll("_", " "); return t[0].toUpperCase() + t.slice(1); };
-const GOOD = ["approved", "delivered", "verified", "processed", "active", "open"], BAD = ["rejected", "cancelled", "suspended", "blocked", "refunded", "hidden"], WAIT = ["pending", "offered", "submitted", "awaiting", "awaiting_payment", "placed"];
+const GOOD = ["approved", "delivered", "verified", "processed", "active", "open"], BAD = ["rejected", "cancelled", "suspended", "blocked", "refunded", "hidden"], WAIT = ["pending", "offered", "submitted", "awaiting", "awaiting_payment", "placed", "late"];
 export const pill = (s, text) => h("span", { className: `pill ${GOOD.includes(s) ? "good" : BAD.includes(s) ? "bad" : WAIT.includes(s) ? "wait" : ""}` }, text ?? label(s));
 
 let timer;
@@ -81,6 +81,7 @@ function control(f) {
   if (f.type === "textarea") return h("textarea", { name: f.name, rows: 3, value: v ?? "" });
   if (f.type === "check") return h("input", { type: "checkbox", name: f.name, checked: !!v });
   if (f.type === "checks") return h("div", { className: "checks" }, f.options.length ? f.options.map(([val, text]) => h("label", {}, h("input", { type: "checkbox", name: f.name, value: val, checked: v.includes(val) }), " ", text)) : "None yet");
+  if (f.type === "file") return h("input", { type: "file", name: f.name, accept: f.accept, required: f.required });
   if (f.type === "image") return h("div", {}, v && h("img", { src: v, alt: "", className: "preview" }), h("input", { type: "file", name: f.name, accept: "image/png,image/jpeg,image/webp" }), v && h("label", {}, h("input", { type: "checkbox", name: `${f.name}__clear` }), " Remove image"));
   const scaled = f.type === "money" || f.type === "percent", numeric = scaled || f.type === "number" || f.type === "decimal";
   return h("input", { type: numeric ? "number" : f.type ?? "text", name: f.name, step: scaled ? "0.01" : f.type === "decimal" ? "any" : numeric ? "1" : null, min: numeric && f.type !== "decimal" ? "0" : null, max: f.max, required: f.required, autocomplete: f.type === "password" ? "new-password" : "off", placeholder: f.placeholder, value: v == null ? "" : scaled ? v / 100 : v });
@@ -89,6 +90,7 @@ async function read(form, f) {
   const el = form.elements[f.name];
   if (f.type === "check") return el.checked;
   if (f.type === "checks") return [...form.querySelectorAll(`[name="${f.name}"]:checked`)].map((c) => Number(c.value));
+  if (f.type === "file") return el.files[0] ? el.files[0].text() : "";
   if (f.type === "image") {
     if (!el.files[0]) return form.elements[`${f.name}__clear`]?.checked ? null : f.value ?? null;
     const fd = new FormData(); fd.set("image", el.files[0]); return (await api.post("/uploads", fd)).url;

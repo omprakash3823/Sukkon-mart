@@ -95,6 +95,14 @@ Or set it on the server in `backend/.env` (the admin panel wins if both are set)
 
 Order states: `awaiting_payment > placed > accepted > packed > out_for_delivery > delivered`, or `cancelled` / `refunded`.
 
+## Notifications and late orders
+
+- **Set up**: open **Notifications** in the admin panel and follow the steps there. You need a free Firebase project and two files from it. The app gets the project from the server, so it does not have to be built again. Then press **Send test**.
+- **The shop** gets a ringing notification for each new order, and a normal one when the customer or you cancel or change it. **The customer** hears about every step, payment checks, removed items and refunds. Logging out stops them on that phone.
+- They are saved together with the order change (`notifications` table), sent right after, and tried again for 15 minutes if Firebase does not answer.
+- **An order nobody accepts**: the shop is rung again every 5 minutes. The first time, the owner of your own store is notified too, and the order shows under **Orders > Late**. After 30 minutes it is cancelled, the stock returns and a UPI payment goes to **Refunds**. Change or switch off both times in **Settings**. The time starts when the shop can see the order, so for UPI after you approve the payment.
+- A reminder always comes before a cancellation. The checks run on the server once a minute, so on a free server that sleeps they are late. Use a server that stays awake before you rely on them.
+
 ## How far shops deliver
 
 - **Your store** delivers to every area you added, and up to the distance in **Settings** (50 km at first, empty for no limit) in pincodes that opened by themselves. Without a regular GSTIN the law keeps any shop inside its own state, so set your store's real address.
@@ -133,7 +141,7 @@ Not covered yet: sending returns or e-invoices to the portals without a manual u
 backend/
   migrations/          SQL, applied in order at startup
   src/routes/          customer.ts, vendor.ts, admin.ts: validation and HTTP only
-  src/services/        orders.ts (orders, stock, commission, ledgers), invoices.ts (GST bills, TCS), invoicePdf.ts, gstReports.ts, gstFiling.ts (portal files, e-invoices), catalog, products, auth, storage, mailer, emails
+  src/services/        orders.ts (orders, stock, commission, ledgers), invoices.ts (GST bills, TCS), invoicePdf.ts, gstReports.ts, gstFiling.ts (portal files, e-invoices), push.ts (notifications), catalog, products, auth, storage, mailer, emails
   src/lib/             money and HTTP helpers
   public/admin/        admin panel (plain ES modules, no build step)
   test/                integration tests against a real database
@@ -169,6 +177,6 @@ The free server sleeps after 15 quiet minutes and then takes about a minute to w
 ## Where future features plug in
 
 - **Delivery partners**: `vendor_orders.delivery_partner_id` is reserved. Add a partners table, a `/api/v1/partner` router that calls the same `advance()` function, and a new app on `core`.
-- **Push notifications**: the apps refresh every 12 to 20 seconds while open. Send FCM messages from `addEvent()` in `orders.ts`.
+- **More notifications**: call `notify()` from `services/push.ts` inside the transaction that makes the change.
 - **Payment gateway**: do what `reviewPayment()` does from the gateway's webhook.
 - **More servers**: move images to S3/R2 in `services/storage.ts` and rate limits to a shared store.

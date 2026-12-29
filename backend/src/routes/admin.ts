@@ -9,8 +9,9 @@ import { einvoiceFile, einvoicesWaiting, gstr1, gstr3b, gstr8, saveIrns } from "
 import { gstReport, reportCsv } from "../services/gstReports.js";
 import { billLink, commissionBillLink, commissionBills, makeLink } from "../services/invoices.js";
 import { mailProblem, mailStatus, saveMailSettings, sendMail, testConnection } from "../services/mailer.js";
-import { advance, cancelVendorOrder, getSettings, loadOrders, refundDelivered, removeBody, removeItems, reviewPayment } from "../services/orders.js";
+import { advance, cancelVendorOrder, getSettings, loadOrders, refundDelivered, removeBody, removeItems, resolveRefund, reviewPayment } from "../services/orders.js";
 import { approveRange, endActive, rangeList, rejectRange, stopRange, withReach, withShopCounts } from "../services/range.js";
+import { pushStatus, savePush, testPush } from "../services/push.js";
 import { deleteProduct, productBody, updateProduct } from "../services/products.js";
 import { imageUpload, savePublicImage, sendImage } from "../services/storage.js";
 import { adminLoginLimiter } from "./limits.js";
@@ -40,6 +41,7 @@ admin.get("/dashboard", async (_req, res) => {
     (SELECT coalesce(sum(amount) FILTER (WHERE type LIKE 'delivery%'),0) FROM platform_ledger) AS delivery_fees,
     (SELECT count(*) FROM orders WHERE (created_at AT TIME ZONE 'Asia/Kolkata')::date = (now() AT TIME ZONE 'Asia/Kolkata')::date) AS orders_today,
     (SELECT count(*) FROM vendor_orders WHERE status IN ('placed','accepted','packed','out_for_delivery')) AS open_orders,
+    (SELECT count(*) FROM vendor_orders WHERE status='placed' AND late_at IS NOT NULL) AS late_orders,
     (SELECT count(*) FROM payments WHERE status='submitted') AS payments_to_verify,
     (SELECT count(*) FROM refunds WHERE status='pending') AS refunds_pending,
     (SELECT count(*) FROM vendors WHERE status='pending') AS vendors_pending,
@@ -217,7 +219,7 @@ admin.delete("/areas/:id", async (req, res) => {
 admin.get("/orders", async (req, res) => {
   const { q, status, page } = listQuery.parse(req.query);
   res.json(paged(await loadOrders(
-    `($1='' OR 'SM' || (100000 + o.id) = upper($1) OR u.phone = $1) AND ($2='' OR EXISTS (SELECT 1 FROM vendor_orders z WHERE z.order_id=o.id AND z.status=$2))`,
+    `($1='' OR 'SM' || (100000 + o.id) = upper($1) OR u.phone = $1) AND ($2='' OR EXISTS (SELECT 1 FROM vendor_orders z WHERE z.order_id=o.id AND CASE WHEN $2='late' THEN z.status='placed' AND z.late_at IS NOT NULL ELSE z.status=$2 END))`,
     [q, status], { audience: "admin", limit: LIMIT + 1, offset: (page - 1) * LIMIT })));
 });
 admin.post("/vendor-orders/:id/status", async (req, res) => {
@@ -268,7 +270,7 @@ admin.get("/refunds", async (req, res) => {
 });
 admin.post("/refunds/:id/resolve", async (req, res) => {
   const b = z.object({ status: z.enum(["processed", "dismissed"]), reference: f.text("Reference / reason", 200) }).parse(req.body);
-  mustChange(await db.run("UPDATE refunds SET status=$2, reference=$3, processed_at=now() WHERE id=$1 AND status='pending'", [idParam(req), b.status, b.reference]), "Pending refund");
+  await resolveRefund(idParam(req), b.status, b.reference);
   res.json({ ok: true });
 });
 
@@ -311,6 +313,8 @@ admin.put("/settings", async (req, res) => {
     einvoice: z.boolean().optional(), maxRadiusKm: z.number().int().min(1).max(100, "The normal limit can be at most 100 km").nullish(),
     // Sent together, so that an empty "free above" or "my store" can mean "never" and "no limit".
     auto: z.object({ areas: z.boolean(), deliveryFee: f.paise, freeAbove: f.paise.nullable(), minOrder: f.paise, etaMinutes: z.number({ error: "Enter the delivery time" }).int().min(1).max(1440), ownRadiusKm: z.number().int().min(1).max(5000).nullable() }).optional(),
+    accept: z.object({ remindMinutes: z.number({ error: "Enter when to remind the shop" }).int().min(1).max(240), cancelMinutes: z.number().int().min(2).max(1440).nullable() })
+      .refine((a) => a.cancelMinutes == null || a.cancelMinutes > a.remindMinutes, "The shop must be reminded before the order is cancelled").optional(),
     tcsGstin: z.string().trim().toUpperCase().refine((s) => s === "" || isTcsGstin(s), "This TCS GSTIN is not valid. It has a C as the 14th character.").optional(),
   }).refine((s) => !s.upiEnabled || s.upiId, "Enter your UPI ID to accept UPI payments")
     .refine((s) => !s.businessGstin || (s.businessName && s.businessAddress && s.deliveryGstBps != null), "With a GSTIN, also fill in the business name, address and GST rate on delivery")
@@ -326,7 +330,20 @@ admin.put("/settings", async (req, res) => {
      b.commissionGstBps ?? null, b.commissionSac ?? null, b.tcsMode ?? null, b.tcsBps ?? null, b.tcsGstin ?? null, b.einvoice ?? null, b.maxRadiusKm ?? null]);
   if (b.auto) await db.run("UPDATE settings SET auto_areas=$1, auto_delivery_fee=$2, auto_free_above=$3, auto_min_order=$4, auto_eta_minutes=$5, own_radius_km=$6",
     [b.auto.areas, b.auto.deliveryFee, b.auto.freeAbove, b.auto.minOrder, b.auto.etaMinutes, b.auto.ownRadiusKm]);
+  if (b.accept) await db.run("UPDATE settings SET accept_remind_minutes=$1, accept_cancel_minutes=$2", [b.accept.remindMinutes, b.accept.cancelMinutes]);
   res.json(await getSettings());
+});
+
+/* ---------- push notifications ---------- */
+admin.get("/push", async (_req, res) => { res.json(await pushStatus()); });
+admin.put("/push", async (req, res) => {
+  const file = (name: string) => z.string({ error: `Choose the ${name} file` }).min(2, `Choose the ${name} file`).max(100_000);
+  await savePush(z.object({ serviceAccount: file("private key"), googleServices: file("google-services.json") }).parse(req.body));
+  res.json(await pushStatus());
+});
+admin.post("/push/test", async (req, res) => {
+  await testPush(z.object({ phone: f.phone }).parse(req.body).phone);
+  res.json({ ok: true });
 });
 
 /* ---------- outgoing email ---------- */

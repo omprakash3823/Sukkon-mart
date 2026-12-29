@@ -1,4 +1,4 @@
-import { db, tx, type Db, type Row } from "../db.js";
+import { db, tx as plainTx, type Db, type Row } from "../db.js";
 import { z } from "zod";
 import { badRequest, conflict, f, notFound } from "../lib/http.js";
 import { addedTax, slice } from "../lib/gst.js";
@@ -6,11 +6,43 @@ import { allocate, commissionOf } from "../lib/money.js";
 import { productsByIds } from "./catalog.js";
 import { serve, type Point } from "./range.js";
 import { bookTcs, creditBills, issueBills, returnTcs, TOO_OLD } from "./invoices.js";
+import { flushPush, notify } from "./push.js";
 
 export type Actor = "customer" | "vendor" | "admin" | "system";
 export type CartLine = { productId: number; qty: number };
 
 export const getSettings = async (t: Db = db): Promise<Row> => (await t.one("SELECT * FROM settings WHERE id=1"))!;
+
+/** Every change here may queue notifications, so they go out as soon as it is saved. */
+async function tx<T>(fn: (t: Db) => Promise<T>): Promise<T> {
+  const result = await plainTx(fn);
+  void flushPush();
+  return result;
+}
+
+/* ---------- who hears about what ---------- */
+const rs = (paise: number) => `₹${(paise / 100).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+const codeOf = (orderId: number) => `SM${100000 + orderId}`;
+async function tellCustomer(t: Db, vo: Row, title: string, body: string) {
+  const o = (await t.one("SELECT o.user_id, v.store_name FROM orders o, vendors v WHERE o.id=$1 AND v.id=$2", [vo.orderId, vo.vendorId]))!;
+  await notify(t, { userId: o.userId, side: "customer", orderId: vo.orderId, tag: `order-${vo.id}`, title, body: `${codeOf(vo.orderId)} from ${o.storeName}${body && `: ${body}`}` });
+}
+async function tellShop(t: Db, vo: Row, title: string, body: string, ring = false) {
+  const v = (await t.one("SELECT owner_user_id FROM vendors WHERE id=$1", [vo.vendorId]))!;
+  await notify(t, { userId: v.ownerUserId, side: "shop", orderId: vo.orderId, tag: `shop-order-${vo.id}`, title, body: `${codeOf(vo.orderId)} · ${body}`, ring });
+}
+/** The order has reached the shop: ring there, and start the time it has to accept. */
+async function startWaiting(t: Db, voId: number) {
+  const vo = (await t.one(
+    `UPDATE vendor_orders vo SET remind_at = now() + make_interval(mins => s.accept_remind_minutes), accept_by = now() + make_interval(mins => s.accept_cancel_minutes)
+     FROM settings s WHERE vo.id=$1 RETURNING vo.*`, [voId]))!;
+  const { n, method } = (await t.one("SELECT (SELECT sum(qty) FROM order_items WHERE vendor_order_id=$1) AS n, (SELECT payment_method FROM orders WHERE id=$2) AS method", [voId, vo.orderId]))!;
+  await tellShop(t, vo, "New order", `${n} item${n === 1 ? "" : "s"} · ${rs(vo.subtotal)} · ${method === "cod" ? "Cash on delivery" : "Paid by UPI"}`, true);
+}
+const PROGRESS: Record<string, [string, string]> = {
+  accepted: ["Order accepted", "The shop is getting it ready"], packed: ["Order packed", "It will leave soon"],
+  out_for_delivery: ["On the way", "Your order is out for delivery"], delivered: ["Delivered", "Thank you for shopping with us"],
+};
 
 /** Prices a cart from the database. The app only ever sends product ids and quantities. */
 export async function quote(pincode: string, point: Point | null, lines: CartLine[], t: Db = db) {
@@ -107,6 +139,7 @@ export async function placeOrder(userId: number, o: {
         await t.run("UPDATE products SET stock = stock - $2 WHERE id=$1", [p.id, l.qty]);
       }
       await addEvent(t, vo.id, status, "customer");
+      if (!upi) await startWaiting(t, vo.id); // a UPI order reaches the shop when its payment is approved
     }
     return order.id;
   });
@@ -139,6 +172,7 @@ export async function advance(voId: number, to: string, actor: Actor, vendorId?:
     if (NEXT[vo.status] !== to) throw conflict("bad_status", `Order is ${vo.status.replaceAll("_", " ")}; it cannot move to ${to.replaceAll("_", " ")}`);
     await t.run("UPDATE vendor_orders SET status=$2, delivered_at = CASE WHEN $2='delivered' THEN now() END WHERE id=$1", [voId, to]);
     await addEvent(t, voId, to, actor);
+    await tellCustomer(t, vo, ...PROGRESS[to]!);
     if (to === "out_for_delivery") await issueBills(t, voId); // goods must leave with a bill; if details are missing it is made later
     if (to === "delivered") await bookSale(t, order, vo);
   });
@@ -172,6 +206,8 @@ async function cancelOne(t: Db, order: Row, vo: Row, actor: Actor, reason: strin
   await addEvent(t, vo.id, "cancelled", actor, reason);
   await creditBills(t, vo.id, reason);
   if (order.paymentStatus === "verified") await createRefund(t, vo, reason);
+  if (actor !== "customer") await tellCustomer(t, vo, "Order cancelled", `${reason}${order.paymentStatus === "verified" ? `. Your refund of ${rs(vo.total)} is being processed` : ""}`);
+  if (actor !== "vendor" && vo.status !== "awaiting_payment") await tellShop(t, vo, "Order cancelled", reason); // it never saw an unpaid one
   if (order.paymentStatus === "submitted") await createRefund(t, vo, `${reason} (payment not verified yet: check before refunding)`);
 }
 
@@ -208,6 +244,8 @@ export async function removeItems(voId: number, actor: "vendor" | "admin", b: z.
     await t.run("UPDATE vendor_orders SET subtotal=$2, total=$2+delivery_share, commission=$3, commission_gst=$4, vendor_earning=$5 WHERE id=$1", [voId, subtotal, s.commission, s.commissionGst, s.vendorEarning]);
     const detail = out.map((o) => `${o.qty} × ${o.item.name}`).join(", ");
     await addEvent(t, voId, "items_removed", actor, `${detail}: ${b.reason}`);
+    await tellCustomer(t, vo, "Some items are not available", `${detail} removed. ${order.paymentStatus === "verified" ? `Your refund of ${rs(amount)} is being processed` : `You now pay ${rs(subtotal + vo.deliveryShare)}`}`);
+    if (actor === "admin") await tellShop(t, vo, "Order changed", `${detail} removed`);
     if (order.paymentStatus === "verified" && amount) await t.run("INSERT INTO refunds (vendor_order_id, amount, reason, detail) VALUES ($1,$2,$3,$4)", [voId, amount, b.reason, detail]);
   });
 }
@@ -271,8 +309,12 @@ export async function reviewPayment(paymentId: number, adminId: number, approve:
         if (vo.status !== "awaiting_payment") continue;
         await t.run("UPDATE vendor_orders SET status='placed' WHERE id=$1", [vo.id]);
         await addEvent(t, vo.id, "placed", "admin", "Payment verified");
+        await startWaiting(t, vo.id);
+        await tellCustomer(t, vo, "Payment confirmed", "Your order is with the shop");
       }
     } else {
+      const first = (await vendorOrdersOf(t, ref.orderId)).find((v) => v.status === "awaiting_payment");
+      if (first) await tellCustomer(t, first, "Payment not accepted", `${note}. Please check and send the details again`);
       // Give the customer a fresh window to resubmit; no money arrived, so nothing to refund.
       await t.run(
         `UPDATE orders SET payment_status='rejected',
@@ -318,6 +360,7 @@ export async function refundDelivered(voId: number, reason: string, part?: { ite
       await t.run("UPDATE vendor_orders SET status='refunded', cancel_reason=$2 WHERE id=$1", [voId, reason]);
       await addEvent(t, voId, "refunded", "admin", reason);
     }
+    await tellCustomer(t, vo, "Refund started", `${rs(sale + fee)} is being processed`);
     await creditBills(t, voId, reason, { refundId, items: back, delivery: fee > 0 });
     await returnTcs(t, voId, refundId);
     const entry = async (type: string, amount: number) => {
@@ -345,6 +388,48 @@ export async function expireUnpaid(): Promise<number> {
     });
   }
   return n;
+}
+
+/** The admin has sent the money back, or closed the request. */
+export async function resolveRefund(id: number, status: "processed" | "dismissed", reference: string) {
+  await tx(async (t) => {
+    const r = await t.one("UPDATE refunds SET status=$2, reference=$3, processed_at=now() WHERE id=$1 AND status='pending' RETURNING vendor_order_id, amount", [id, status, reference]);
+    if (!r) throw notFound("Pending refund");
+    if (status === "processed") await tellCustomer(t, (await t.one("SELECT * FROM vendor_orders WHERE id=$1", [r.vendorOrderId]))!, "Refund sent", `${rs(r.amount)}, reference ${reference}`);
+  });
+}
+
+const GRACE_MINUTES = 2, STOP_REMINDING_HOURS = 2;
+/**
+ * Orders the shop has not accepted: rings the shop again and again, tells you once, and in the end cancels.
+ * Nothing is cancelled without a reminder first, even if the server was asleep in between.
+ */
+export async function chaseShops(): Promise<{ reminded: number; cancelled: number }> {
+  let reminded = 0, cancelled = 0;
+  const due = await db.many(`SELECT id FROM vendor_orders WHERE status='placed' AND (remind_at <= now() OR (accept_by <= now() AND late_at <= now() - interval '${GRACE_MINUTES} minutes')) ORDER BY id LIMIT 100`);
+  for (const { id } of due) {
+    // One order that fails must not hold up the others.
+    await tx(async (t) => {
+      const { order } = await lockByVendorOrder(t, id);
+      const vo = await t.one(
+        `SELECT *, accept_by <= now() AND late_at <= now() - interval '${GRACE_MINUTES} minutes' AS over, remind_at <= now() AS due FROM vendor_orders WHERE id=$1 AND status='placed'`, [id]);
+      if (vo?.over) { await cancelOne(t, order, vo, "system", "The shop did not accept the order in time"); cancelled++; return; }
+      if (!vo?.due) return; // accepted meanwhile
+      await t.run(
+        `UPDATE vendor_orders vo SET late_at=coalesce(late_at, now()),
+           remind_at = CASE WHEN late_at IS NULL OR late_at > now() - interval '${STOP_REMINDING_HOURS} hours' THEN now() + make_interval(mins => s.accept_remind_minutes) END FROM settings s WHERE vo.id=$1`, [id]);
+      await tellShop(t, vo, "Order still waiting", vo.acceptBy && vo.acceptBy > new Date() ? `Accept it before ${clock(vo.acceptBy)} or it is cancelled` : "Please accept or reject it now", true);
+      reminded++;
+      if (!vo.lateAt) await tellOwner(t, vo);
+    }).catch((e) => console.error(`chaseShops: order ${id}`, e));
+  }
+  return { reminded, cancelled };
+}
+const clock = (d: Date) => d.toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit" });
+/** You are the owner of the platform's own store. When that store itself is late, the reminder already went to you. */
+async function tellOwner(t: Db, vo: Row) {
+  const o = await t.one("SELECT own.owner_user_id, v.store_name, u.phone FROM vendors own, vendors v JOIN users u ON u.id=v.owner_user_id WHERE own.is_platform_store AND v.id=$1 AND NOT v.is_platform_store", [vo.vendorId]);
+  if (o) await notify(t, { userId: o.ownerUserId, side: "shop", orderId: vo.orderId, tag: `late-${vo.id}`, title: "A shop is not answering", body: `${o.storeName} has not accepted ${codeOf(vo.orderId)}. Call ${o.phone}` });
 }
 
 /** Full order view. `where` is trusted SQL written in this codebase, never user input. */

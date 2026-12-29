@@ -1,5 +1,6 @@
 package com.sukoonmart.customer
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -25,17 +26,21 @@ import com.sukoonmart.core.ui.LoginScreen
 import com.sukoonmart.core.ui.SukoonTheme
 import com.sukoonmart.customer.screens.*
 import com.sukoonmart.vendor.VendorHome
+import kotlinx.coroutines.flow.MutableStateFlow
 
 class MainActivity : ComponentActivity() {
+    private val tapped = MutableStateFlow<Tapped?>(null)
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); intent.tapped()?.let { tapped.value = it } }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) tapped.value = intent.tapped()
         enableEdgeToEdge()
-        setContent { SukoonTheme { Surface { Root() } } }
+        setContent { SukoonTheme { Surface { Root(tapped) } } }
     }
 }
 
 @Composable
-private fun Root() {
+private fun Root(tapped: MutableStateFlow<Tapped?>) {
     val context = LocalContext.current
     val store = remember { Store.get(context) }
     val session = context.sukoon.session
@@ -44,12 +49,20 @@ private fun Root() {
     val place by store.place.collectAsStateWithLifecycle()
     // Logged out (by choice, or because the session ended): the next person must not see this cart or address.
     LaunchedEffect(token) { if (token == null) store.clear() }
+    val target by tapped.collectAsStateWithLifecycle()
+    var shopTaps by remember { mutableIntStateOf(0) }
+    LaunchedEffect(target, token) {
+        val to = target ?: return@LaunchedEffect
+        if (token == null) { tapped.value = null; return@LaunchedEffect }
+        session.setSelling(to.side == "shop")
+        if (to.side == "shop") { shopTaps++; tapped.value = null } // an order to open is cleared by Shop, once it is on screen
+    }
     val t = token
     when {
         t == null -> LoginScreen(selling, session::setSelling)
-        selling -> VendorHome(t)
+        selling -> VendorHome(t, shopTaps)
         place == null -> LocationScreen(onDone = {}, onBack = null)
-        else -> Shop()
+        else -> Shop(target?.takeIf { it.side != "shop" }) { tapped.value = null }
     }
 }
 
@@ -61,7 +74,7 @@ private val tabs = listOf(
 private val idArg = listOf(navArgument("id") { type = NavType.IntType })
 
 @Composable
-private fun Shop() {
+private fun Shop(open: Tapped?, onOpened: () -> Unit) {
     val nav = rememberNavController()
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route
@@ -90,6 +103,11 @@ private fun Shop() {
             composable("pay/{id}", idArg) { PayScreen(nav) }
             composable("profile") { ProfileScreen(nav) }
         }
+    }
+    LaunchedEffect(open) { // after NavHost, which must exist before anything can be opened
+        if (open == null) return@LaunchedEffect
+        open.orderId?.let { nav.navigate("order/$it") { popUpTo("home"); launchSingleTop = false } }
+        onOpened()
     }
 }
 

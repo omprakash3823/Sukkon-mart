@@ -127,7 +127,7 @@ import kotlinx.serialization.Serializable
     val id: Int, val code: String, val status: String, val createdAt: String, val address: Address, val note: String = "", val paymentMethod: String,
     val collectCash: Int, val subtotal: Int, val total: Int, val commissionBps: Int, val commission: Int, val vendorEarning: Int,
     val commissionGst: Int = 0, val refundedSubtotal: Int = 0, val buyerGstin: String = "", val buyerName: String = "",
-    val cancelReason: String = "", val items: List<OrderItem>, val removals: List<Removal>? = null,
+    val cancelReason: String = "", val items: List<OrderItem>, val removals: List<Removal>? = null, val acceptBy: String? = null,
 )
 /** A link to a bill PDF that works for a few minutes without logging in. */
 @Serializable data class BillLink(val path: String)
@@ -136,3 +136,8 @@ import kotlinx.serialization.Serializable
 /** [subtotal] is what the shop saw, so a repeated tap cannot remove twice. */
 @Serializable data class RemoveInput(val items: List<ItemQty>, val subtotal: Int, val outOfStock: Boolean, val reason: String)
 @Serializable data class ReasonInput(val reason: String)
+
+/** How this phone registers with Firebase. Null until the admin has set it up. */
+@Serializable data class PushConfig(val projectId: String, val appId: String, val apiKey: String, val senderId: String)
+@Serializable data class PushSetup(val config: PushConfig? = null)
+@Serializable data class PhoneInput(val token: String)

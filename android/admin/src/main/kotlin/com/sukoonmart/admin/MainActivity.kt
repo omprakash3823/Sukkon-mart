@@ -43,6 +43,7 @@ private fun AdminPanel(onExit: () -> Unit) {
         files?.onReceiveValue(uri?.let { arrayOf(it) }) // must always answer, or the page's file button stops working
         files = null
     }
+    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> files?.onReceiveValue(uri?.let { arrayOf(it) }); files = null }
     BackHandler {
         val w = web
         if (w == null || failed) onExit()
@@ -72,7 +73,8 @@ private fun AdminPanel(onExit: () -> Unit) {
                     override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
                         files?.onReceiveValue(null)
                         files = callback
-                        pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        if (params.acceptTypes.any { it.startsWith("image/") }) pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        else pickFile.launch("*/*") // the Firebase files; phones disagree about the type of .json
                         return true
                     }
                 }
