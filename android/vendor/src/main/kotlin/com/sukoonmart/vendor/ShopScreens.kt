@@ -16,6 +16,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.sukoonmart.core.net.RangeInfo
 import com.sukoonmart.core.net.Shop
 import com.sukoonmart.core.net.ShopInput
 import com.sukoonmart.core.ui.*
@@ -24,7 +25,8 @@ import kotlin.math.abs
 private fun entryName(type: String) = when (type) {
     "sale" -> "Sale"; "commission" -> "Commission"; "cod_cash_held" -> "Cash you collected"; "sale_reversal" -> "Sale refunded"
     "commission_reversal" -> "Commission returned"; "commission_gst" -> "GST on commission"; "commission_gst_reversal" -> "GST on commission returned"
-    "tcs" -> "TCS (claim it on the GST portal)"; "tcs_reversal" -> "TCS returned"; "payout" -> "Paid to you"; "settlement" -> "You paid Sukoon Mart"; else -> type
+    "tcs" -> "TCS (claim it on the GST portal)"; "tcs_reversal" -> "TCS returned"; "payout" -> "Paid to you"; "settlement" -> "You paid Sukoon Mart"
+    "range_fee" -> "Long-distance charge"; "range_fee_gst" -> "GST on long-distance charge"; else -> type
 }
 
 @Composable
@@ -51,7 +53,7 @@ fun EarningsTab(vm: ShopVm) {
                         AmountRow("Sales today", rupees(d.todaySales)); AmountRow("Products", "${d.products}"); AmountRow("Low or out of stock", "${d.lowStock}", color = if (d.lowStock > 0) Brand.Red else Color.Unspecified)
                         HorizontalDivider(Modifier.padding(vertical = 6.dp))
                         AmountRow(when { d.balance > 0 -> "Sukoon Mart owes you"; d.balance < 0 -> "You owe Sukoon Mart"; else -> "Balance" }, rupees(abs(d.balance)), strong = true, color = if (d.balance < 0) Brand.DeepOrange else Brand.DeepGreen)
-                        if (d.balance < 0) Text("This is commission, its GST and delivery fees from cash orders you collected.", color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
+                        if (d.balance < 0) Text("This is commission, its GST, delivery fees from cash orders you collected and any long-distance charge.", color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
                     }
                 }
                 if (!bills.data.isNullOrEmpty()) item {
@@ -108,14 +110,74 @@ fun ShopTab(vm: ShopVm) {
                 if (s.gstin.isNotBlank()) AmountRow("GSTIN", s.gstin); if (s.gstEnrolment.isNotBlank()) AmountRow("GST enrolment", s.gstEnrolment); if (s.fssai.isNotBlank()) AmountRow("FSSAI", s.fssai)
                 TextButton({ vm.error.value = null; editing = true }) { Text("Edit shop details") }
             }
-            Panel {
-                Text("Delivers to", fontWeight = FontWeight.Bold)
-                if (s.areas.isEmpty()) Text("No areas yet, so customers can't see your products. Ask Sukoon Mart to add your areas.", color = Brand.DeepOrange) else s.areas.forEach { Text("${it.name} (${it.pincode})") }
-            }
+            DistancePanel(vm, s, busy) { vm.error.value = null; editing = true }
             TextButton({ vm.logout() }) { Text("Log out", color = Brand.Red) }
         }
     }
 }
+
+/** How far the shop delivers, and asking for more than every shop gets. */
+@Composable
+private fun DistancePanel(vm: ShopVm, s: Shop, busy: Boolean, onEdit: () -> Unit) {
+    var applying by remember { mutableStateOf(false) }
+    var stopping by remember { mutableStateOf<RangeInfo?>(null) }
+    val active = s.range.active
+    val request = s.range.request
+    Panel {
+        Text("Delivery distance", fontWeight = FontWeight.Bold)
+        if (s.isPlatformStore) Text("Your store delivers to every area.")
+        else if (s.lat == null) {
+            Text("Add your shop's location. Until then only customers in ${s.pincode} can order from you.", color = Brand.DeepOrange)
+            TextButton(onEdit) { Text("Add location") }
+        } else {
+            var km by remember(s.reachKm) { mutableIntStateOf(s.reachKm) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Up to $km km from your shop", Modifier.weight(1f))
+                TextButton({ km-- }, enabled = km > 1 && !busy) { Text("−") }
+                TextButton({ km++ }, enabled = km < s.limitKm && !busy) { Text("+") }
+            }
+            if (km != s.reachKm) Button({ vm.setDistance(km) }, enabled = !busy) { Text("Save $km km") }
+            if (active != null) {
+                Text(if (active.monthlyFee == 0) "You may deliver up to ${active.km} km, free of charge." else "You may deliver up to ${active.km} km for ${monthly(active)}." + (active.nextChargeOn?.let { " Next charge: ${dayName(it)}." } ?: ""), color = Brand.Muted)
+                TextButton({ stopping = active }, enabled = !busy) { Text("Stop long distance", color = Brand.Red) }
+            }
+            when (request?.status) {
+                "pending" -> { Text("You asked for ${request.km} km. Sukoon Mart will check it.", color = Brand.DeepOrange); TextButton({ vm.stopRange(request) }, enabled = !busy) { Text("Cancel request") } }
+                "offered" -> {
+                    Text("Approved: up to ${request.km} km for ${monthly(request)}", fontWeight = FontWeight.Bold, color = Brand.DeepGreen)
+                    Text("The first month is taken from your balance today, then every month until you stop. A month that has started is not returned.", style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Button({ vm.acceptRange(request) }, enabled = !busy) { Text("Agree and start") }; TextButton({ vm.stopRange(request) }, enabled = !busy) { Text("No, thanks") } }
+                }
+                else -> {
+                    if (request != null) Text("Your request for ${request.km} km was not approved: ${request.note}", color = Brand.Red)
+                    if (s.status == "approved") { Text("Every shop can deliver up to ${s.freeKm} km. To go further, apply here. Sukoon Mart decides the monthly charge.", color = Brand.Muted, style = MaterialTheme.typography.bodySmall); OutlinedButton({ applying = true }, enabled = !busy) { Text("Apply for a longer distance") } }
+                }
+            }
+        }
+        HorizontalDivider(Modifier.padding(vertical = 6.dp))
+        if (s.areas.isEmpty()) Text("No delivery area is within your distance yet, so customers can't see your products.", color = Brand.DeepOrange)
+        else { Text("Areas you reach", style = MaterialTheme.typography.bodySmall, color = Brand.Muted); s.areas.forEach { Text("${it.name} (${it.pincode})") } }
+    }
+    if (applying) {
+        var km by remember { mutableStateOf("") }
+        var reason by remember { mutableStateOf("") }
+        val n = km.toIntOrNull() ?: 0
+        AlertDialog({ applying = false }, { TextButton({ applying = false; vm.applyRange(n, reason.trim()) }, enabled = n > s.freeKm) { Text("Apply") } },
+            dismissButton = { TextButton({ applying = false }) { Text("Go back") } }, title = { Text("Deliver further") }, text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+                    Text("Sukoon Mart will tell you the monthly charge. Nothing is taken until you agree.")
+                    Field(km, { km = it }, "Distance in km", keyboard = KeyboardType.Number, max = 3, digitsOnly = true, help = "More than ${s.freeKm} km, measured in a straight line")
+                    Field(reason, { reason = it }, "Why? (optional)", max = 300, singleLine = false)
+                }
+            })
+    }
+    stopping?.let { r ->
+        AlertDialog({ stopping = null }, { TextButton({ stopping = null; vm.stopRange(r) }) { Text("Stop", color = Brand.Red) } }, dismissButton = { TextButton({ stopping = null }) { Text("Go back") } },
+            title = { Text("Stop long distance?") }, text = { Text("You will deliver up to ${s.freeKm} km again from now." + if (r.monthlyFee > 0) " There are no more charges, but the current month is not returned." else "") })
+    }
+}
+private fun monthly(r: RangeInfo) = "${rupees(r.monthlyFee)} a month" + if (r.monthlyGst > 0) " + ${rupees(r.monthlyGst)} GST" else ""
+private fun dayName(iso: String) = java.time.LocalDate.parse(iso).format(java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy", java.util.Locale.ENGLISH))
 
 @Composable
 fun ShopForm(vm: ShopVm, s: Shop?, onClose: (() -> Unit)?, register: Boolean = s == null, onLogout: (() -> Unit)? = null) {
@@ -130,6 +192,7 @@ fun ShopForm(vm: ShopVm, s: Shop?, onClose: (() -> Unit)?, register: Boolean = s
             Field(f.storeName, { f = f.copy(storeName = it) }, "Shop name", max = 80)
             Field(f.ownerName, { f = f.copy(ownerName = it) }, "Owner's name", max = 80)
             UseLocationButton(Modifier.fillMaxWidth(), { vm.error.value = it }) { p -> f = f.copy(address = f.address.ifBlank { listOf(p.line, p.city).filter(String::isNotBlank).joinToString(", ") }, pincode = p.pincode.ifBlank { f.pincode }, lat = p.lat, lng = p.lng) }
+            Text(if (f.lat == null) "Press this while you are at the shop. Your delivery distance is measured from here." else "Location saved. Press again at the shop if it has moved.", color = if (f.lat == null) Brand.DeepOrange else Brand.Muted, style = MaterialTheme.typography.bodySmall)
             Field(f.address, { f = f.copy(address = it) }, "Shop address", singleLine = false)
             Field(f.pincode, { f = f.copy(pincode = it) }, "Pincode", keyboard = KeyboardType.Number, max = 6, digitsOnly = true)
             Field(f.payoutUpi, { f = f.copy(payoutUpi = it.trim()) }, "Your UPI ID for payouts (optional)", keyboard = KeyboardType.Email, max = 80)

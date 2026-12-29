@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { db, tx } from "../db.js";
-import { isGstin, isTcsGstin, shopState, STATES, stateFromPincode } from "../lib/gst.js";
+import { isGstin, isTcsGstin, STATES, stateFromPincode } from "../lib/gst.js";
 import { badRequest, f, idParam, notFound } from "../lib/http.js";
 import { adminLogin, logout, requireAdmin, setLoginEmail } from "../services/auth.js";
 import { testEmail } from "../services/emails.js";
@@ -10,6 +10,7 @@ import { gstReport, reportCsv } from "../services/gstReports.js";
 import { billLink, commissionBillLink, commissionBills, makeLink } from "../services/invoices.js";
 import { mailProblem, mailStatus, saveMailSettings, sendMail, testConnection } from "../services/mailer.js";
 import { advance, cancelVendorOrder, getSettings, loadOrders, refundDelivered, removeBody, removeItems, reviewPayment } from "../services/orders.js";
+import { approveRange, endActive, rangeList, rejectRange, stopRange, withReach, withShopCounts } from "../services/range.js";
 import { deleteProduct, productBody, updateProduct } from "../services/products.js";
 import { imageUpload, savePublicImage, sendImage } from "../services/storage.js";
 import { adminLoginLimiter } from "./limits.js";
@@ -42,6 +43,8 @@ admin.get("/dashboard", async (_req, res) => {
     (SELECT count(*) FROM payments WHERE status='submitted') AS payments_to_verify,
     (SELECT count(*) FROM refunds WHERE status='pending') AS refunds_pending,
     (SELECT count(*) FROM vendors WHERE status='pending') AS vendors_pending,
+    (SELECT count(*) FROM range_requests WHERE status='pending') AS ranges_pending,
+    (SELECT coalesce(-sum(amount),0) FROM vendor_ledger WHERE type='range_fee') AS range_fees,
     (SELECT count(*) FROM users) AS customers`);
   const daily = await db.many(`SELECT to_char(d, 'YYYY-MM-DD') AS day, coalesce(sum(vo.net_sales),0) AS sales, coalesce(sum(vo.net_commission),0) AS commission
     FROM generate_series((now() AT TIME ZONE 'Asia/Kolkata')::date - 13, (now() AT TIME ZONE 'Asia/Kolkata')::date, interval '1 day') d
@@ -72,9 +75,8 @@ admin.post("/customers/:id/email", async (req, res) => {
 /* ---------- vendors ---------- */
 admin.get("/vendors", async (req, res) => {
   const { q, status, page } = listQuery.parse(req.query);
-  res.json(paged(await db.many(
+  res.json(paged(await withReach(await db.many(
     `SELECT v.*, u.phone,
-       (SELECT coalesce(json_agg(area_id), '[]') FROM vendor_areas WHERE vendor_id=v.id) AS area_ids,
        (SELECT count(*) FROM products WHERE vendor_id=v.id AND NOT is_deleted) AS products,
        (SELECT coalesce(sum(net_sales),0) FROM vendor_orders WHERE vendor_id=v.id AND status='delivered') AS sales,
        (SELECT coalesce(sum(net_commission),0) FROM vendor_orders WHERE vendor_id=v.id AND status='delivered') AS commission,
@@ -82,7 +84,7 @@ admin.get("/vendors", async (req, res) => {
        (SELECT coalesce(sum(amount),0) FROM vendor_ledger WHERE vendor_id=v.id) AS balance
      FROM vendors v JOIN users u ON u.id=v.owner_user_id
      WHERE ($2='' OR v.status=$2) AND (v.store_name ILIKE $1 OR u.phone LIKE $1)
-     ORDER BY (v.status='pending') DESC, v.is_platform_store DESC, v.id LIMIT ${LIMIT + 1} OFFSET $3`, [like(q), status, (page - 1) * LIMIT])));
+     ORDER BY (v.status='pending') DESC, v.is_platform_store DESC, v.id LIMIT ${LIMIT + 1} OFFSET $3`, [like(q), status, (page - 1) * LIMIT]))));
 });
 admin.post("/vendors/:id/status", async (req, res) => {
   const b = z.object({ status: z.enum(["approved", "rejected", "suspended"]), note: f.optText(300) }).parse(req.body);
@@ -93,16 +95,14 @@ admin.post("/vendors/:id/status", async (req, res) => {
     if (b.status === "approved" && !v.isPlatformStore && !isGstin(v.gstin) && !v.gstEnrolment)
       throw badRequest("gst_missing", "Add the shop's GSTIN, or its GST enrolment number if it is not registered, under Edit first. The law requires one of them to sell on a marketplace.");
     await t.run("UPDATE vendors SET status=$2, status_note=$3 WHERE id=$1", [id, b.status, b.note]);
-    // First approval: start serving the shop's own pincode if we deliver there.
-    if (v.status === "pending" && b.status === "approved")
-      await t.run("INSERT INTO vendor_areas SELECT $1, id FROM delivery_areas WHERE pincode=$2 ON CONFLICT DO NOTHING", [id, v.pincode]);
+    if (b.status === "suspended") await endActive(t, id, "Shop suspended"); // no monthly charge while it cannot sell
   });
   res.json({ ok: true });
 });
 admin.put("/vendors/:id", async (req, res) => {
   const b = z.object({
     storeName: f.text("Shop name", 80), address: f.text("Address", 250), pincode: f.pincode, lat: f.lat, lng: f.lng,
-    commissionBps: f.bps.nullable(), areaIds: z.array(z.number().int().positive()).max(500),
+    commissionBps: f.bps.nullable(),
     gstin: f.gstin.optional(), gstScheme: z.enum(["regular", "composition"]).optional(), gstEnrolment: f.gstEnrolment.optional(), stateCode: f.stateCode.optional(), einvoice: z.boolean().optional(),
   }).parse(req.body);
   const id = idParam(req);
@@ -113,14 +113,6 @@ admin.put("/vendors/:id", async (req, res) => {
          einvoice_from=CASE $12::boolean WHEN true THEN coalesce(einvoice_from, now()) WHEN false THEN NULL ELSE einvoice_from END WHERE id=$1 RETURNING *`,
       [id, b.storeName, b.address, b.pincode, b.lat ?? null, b.lng ?? null, b.commissionBps, b.gstin ?? null, b.gstScheme ?? null, b.gstEnrolment ?? null, b.stateCode ?? null, b.einvoice ?? null]);
     if (!v) throw notFound("Vendor");
-    const home = shopState(v);
-    if (home && !(isGstin(v.gstin) && v.gstScheme === "regular")) {
-      const added = await t.many("SELECT name, pincode, state_code FROM delivery_areas WHERE id = ANY($2) AND id NOT IN (SELECT area_id FROM vendor_areas WHERE vendor_id=$1)", [id, b.areaIds]);
-      const outside = added.find((a) => (a.stateCode || stateFromPincode(a.pincode) || home) !== home);
-      if (outside) throw badRequest("other_state", `${outside.name} is in another state. Only a shop with a regular GSTIN may sell outside ${STATES[home]}.`);
-    }
-    await t.run("DELETE FROM vendor_areas WHERE vendor_id=$1", [id]);
-    await t.run("INSERT INTO vendor_areas SELECT $1, unnest($2::int[]) ON CONFLICT DO NOTHING", [id, b.areaIds]);
   });
   res.json({ ok: true });
 });
@@ -141,6 +133,25 @@ admin.post("/vendors/:id/settle", async (req, res) => {
     await t.run("INSERT INTO vendor_ledger (vendor_id, type, amount, note) VALUES ($1,$2,$3,$4)",
       [id, balance > 0 ? "payout" : "settlement", balance > 0 ? -b.amount : b.amount, b.note]);
   });
+  res.json({ ok: true });
+});
+
+/* ---------- shops that want to deliver further ---------- */
+admin.get("/ranges", async (req, res) => {
+  const { status, page } = listQuery.parse(req.query);
+  res.json(paged(await rangeList(status, LIMIT + 1, (page - 1) * LIMIT)));
+});
+admin.post("/ranges/:id/approve", async (req, res) => {
+  const b = z.object({ km: z.number({ error: "Enter the distance" }).int().min(1).max(500), monthlyFee: z.number({ error: "Enter the monthly charge, or 0" }).int().min(0).max(100_000_000) }).parse(req.body);
+  await approveRange(idParam(req), b.km, b.monthlyFee);
+  res.json({ ok: true });
+});
+admin.post("/ranges/:id/reject", async (req, res) => {
+  await rejectRange(idParam(req), z.object({ note: f.text("Reason", 300) }).parse(req.body).note);
+  res.json({ ok: true });
+});
+admin.post("/ranges/:id/stop", async (req, res) => {
+  await stopRange(idParam(req), z.object({ note: f.text("Reason", 300) }).parse(req.body).note);
   res.json({ ok: true });
 });
 
@@ -181,19 +192,19 @@ admin.delete("/categories/:id", async (req, res) => {
 const areaBody = z.object({
   name: f.text("Area name", 80), city: f.text("City", 60), pincode: f.pincode, deliveryFee: f.paise, freeAbove: f.paise.nullable(),
   minOrder: f.paise, etaMinutes: z.number().int().min(1).max(1440), isActive: z.boolean().default(true),
-  stateCode: f.stateCode.default(""),
+  stateCode: f.stateCode.default(""), lat: f.lat, lng: f.lng,
 }).refine((a) => a.stateCode || stateFromPincode(a.pincode), "Choose the state of this pincode");
-const areaValues = (b: z.infer<typeof areaBody>) => [b.name, b.city, b.pincode, b.deliveryFee, b.freeAbove, b.minOrder, b.etaMinutes, b.isActive, b.stateCode || null];
+const areaValues = (b: z.infer<typeof areaBody>) => [b.name, b.city, b.pincode, b.deliveryFee, b.freeAbove, b.minOrder, b.etaMinutes, b.isActive, b.stateCode || null, b.lat ?? null, b.lng ?? null];
 admin.get("/areas", async (_req, res) => {
-  res.json(await db.many("SELECT a.*, (SELECT count(*) FROM vendor_areas WHERE area_id=a.id) AS vendors FROM delivery_areas a ORDER BY city, name"));
+  res.json(await withShopCounts(await db.many("SELECT * FROM delivery_areas ORDER BY city, name")));
 });
 admin.post("/areas", async (req, res) => {
   res.status(201).json(await db.one(
-    `INSERT INTO delivery_areas (name, city, pincode, delivery_fee, free_above, min_order, eta_minutes, is_active, state_code) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`, areaValues(areaBody.parse(req.body))));
+    `INSERT INTO delivery_areas (name, city, pincode, delivery_fee, free_above, min_order, eta_minutes, is_active, state_code, lat, lng) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`, areaValues(areaBody.parse(req.body))));
 });
 admin.put("/areas/:id", async (req, res) => {
   mustChange(await db.run(
-    `UPDATE delivery_areas SET name=$1, city=$2, pincode=$3, delivery_fee=$4, free_above=$5, min_order=$6, eta_minutes=$7, is_active=$8, state_code=$9 WHERE id=$10`,
+    `UPDATE delivery_areas SET name=$1, city=$2, pincode=$3, delivery_fee=$4, free_above=$5, min_order=$6, eta_minutes=$7, is_active=$8, state_code=$9, lat=$10, lng=$11 WHERE id=$12`,
     [...areaValues(areaBody.parse(req.body)), idParam(req)]), "Area");
   res.json({ ok: true });
 });
@@ -297,7 +308,7 @@ admin.put("/settings", async (req, res) => {
     deliverySac: z.string().trim().regex(/^\d{4,6}$/, "Enter the SAC code: 4 to 6 digits").optional(), gstRates: z.array(f.bps).min(1, "Enter at least one GST rate").max(12).optional(),
     commissionGstBps: f.bps.nullish(), commissionSac: z.string().trim().regex(/^\d{4,6}$/, "Enter the SAC code: 4 to 6 digits").optional(),
     tcsMode: z.enum(["off", "collected", "all"]).optional(), tcsBps: z.number().int().min(0).max(200, "TCS can be at most 2%").nullish(),
-    einvoice: z.boolean().optional(),
+    einvoice: z.boolean().optional(), maxRadiusKm: z.number().int().min(1).max(100, "The normal limit can be at most 100 km").nullish(),
     tcsGstin: z.string().trim().toUpperCase().refine((s) => s === "" || isTcsGstin(s), "This TCS GSTIN is not valid. It has a C as the 14th character.").optional(),
   }).refine((s) => !s.upiEnabled || s.upiId, "Enter your UPI ID to accept UPI payments")
     .refine((s) => !s.businessGstin || (s.businessName && s.businessAddress && s.deliveryGstBps != null), "With a GSTIN, also fill in the business name, address and GST rate on delivery")
@@ -307,10 +318,10 @@ admin.put("/settings", async (req, res) => {
        business_name=coalesce($10,business_name), business_address=coalesce($11,business_address), business_gstin=coalesce($12,business_gstin),
        delivery_gst_bps=coalesce($13,delivery_gst_bps), delivery_sac=coalesce($14,delivery_sac), gst_rates=coalesce($15,gst_rates),
        commission_gst_bps=coalesce($16,commission_gst_bps), commission_sac=coalesce($17,commission_sac), tcs_mode=coalesce($18,tcs_mode), tcs_bps=coalesce($19,tcs_bps), tcs_gstin=coalesce($20,tcs_gstin),
-       einvoice_from=CASE $21::boolean WHEN true THEN coalesce(einvoice_from, now()) WHEN false THEN NULL ELSE einvoice_from END`,
+       einvoice_from=CASE $21::boolean WHEN true THEN coalesce(einvoice_from, now()) WHEN false THEN NULL ELSE einvoice_from END, max_radius_km=coalesce($22,max_radius_km)`,
     [b.commissionBps, b.upiId, b.upiName, b.upiQrUrl ?? null, b.codEnabled, b.upiEnabled, b.codCollector, b.paymentWindowMinutes, b.supportPhone,
      b.businessName ?? null, b.businessAddress ?? null, b.businessGstin ?? null, b.deliveryGstBps ?? null, b.deliverySac ?? null, b.gstRates ? [...new Set(b.gstRates)].sort((x, y) => x - y) : null,
-     b.commissionGstBps ?? null, b.commissionSac ?? null, b.tcsMode ?? null, b.tcsBps ?? null, b.tcsGstin ?? null, b.einvoice ?? null]);
+     b.commissionGstBps ?? null, b.commissionSac ?? null, b.tcsMode ?? null, b.tcsBps ?? null, b.tcsGstin ?? null, b.einvoice ?? null, b.maxRadiusKm ?? null]);
   res.json(await getSettings());
 });
 

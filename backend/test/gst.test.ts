@@ -54,7 +54,7 @@ async function pdfText(link: string, layout = true) {
   try { return execFileSync("pdftotext", [...(layout ? ["-layout"] : []), file, "-"]).toString(); } catch { return null; } // pdftotext may not be installed
 }
 const settings = { commissionBps: 1000, upiId: "", upiName: "S", codEnabled: true, upiEnabled: false, codCollector: "vendor", paymentWindowMinutes: 30, supportPhone: "" };
-const own = () => ({ storeName: "Sukoon Store", address: "1 Main Road, Delhi", pincode: "110001", commissionBps: 0, areaIds: [delhi, noida] });
+const own = () => ({ storeName: "Sukoon Store", address: "1 Main Road, Delhi", pincode: "110001", commissionBps: 0 });
 
 before(async () => {
   const c = new pg.Client({ connectionString: `${base}/postgres` });
@@ -113,9 +113,6 @@ test("shops: GST numbers are checked, required for approval, then locked", async
   assert.equal((await call("PUT", "/vendor/me", shop, { ...form, gstin: OTHER })).body.error.code, "gst_locked");
   await ok("PUT", "/vendor/me", shop, { ...form, address: "3 Market, Delhi" }); // an older app does not send the enrolment number
   assert.equal((await ok("GET", "/vendor/me", shop)).vendor.gstEnrolment, "07ENROLMENT0001");
-  const edit = { ...form, commissionBps: null, areaIds: [delhi, noida] };
-  assert.equal((await call("PUT", `/admin/vendors/${shopId}`, admin, edit)).body.error.code, "other_state");
-  await ok("PUT", `/admin/vendors/${shopId}`, admin, { ...edit, areaIds: [delhi] });
   chips = (await ok("POST", "/vendor/products", shop, { categoryId: cat, name: "आलू Chips", unit: "90 g", mrp: 2000, price: 2000, stock: 50 })).id;
   assert.equal((await call("POST", "/admin/areas", admin, { name: "S", city: "S", pincode: "247001", deliveryFee: 0, freeAbove: null, minOrder: 0, etaMinutes: 9 })).status, 400, "pincode shared by two states");
 });
@@ -348,7 +345,7 @@ test("e-invoices: file for the portal, then number and QR code on the bill", asy
   assert.deepEqual(await ok("GET", "/admin/einvoices", admin), [], "off until turned on");
   const s = (await mod.db.one("SELECT * FROM settings"))!, shopRow = (await mod.db.one("SELECT * FROM vendors WHERE id=$1", [gstShopId]))!;
   await ok("PUT", "/admin/settings", admin, { ...settings, codCollector: "platform", einvoice: true });
-  await ok("PUT", `/admin/vendors/${gstShopId}`, admin, { storeName: shopRow.storeName, address: shopRow.address, pincode: shopRow.pincode, commissionBps: null, areaIds: [delhi], einvoice: true });
+  await ok("PUT", `/admin/vendors/${gstShopId}`, admin, { storeName: shopRow.storeName, address: shopRow.address, pincode: shopRow.pincode, commissionBps: null, einvoice: true });
   assert.equal(s.tcsGstin, TCS);
   const o = await b2b(tea, 3), vo = o.vendorOrders[0].id;
   await order([[tea, 1]]).then((x) => dispatch(x.vendorOrders[0].id)); // a consumer: no e-invoice

@@ -4,6 +4,7 @@ import { badRequest, conflict, f, notFound } from "../lib/http.js";
 import { addedTax, slice } from "../lib/gst.js";
 import { allocate, commissionOf } from "../lib/money.js";
 import { findArea, productsByIds } from "./catalog.js";
+import { shopsFor, type Point } from "./range.js";
 import { bookTcs, creditBills, issueBills, returnTcs, TOO_OLD } from "./invoices.js";
 
 export type Actor = "customer" | "vendor" | "admin" | "system";
@@ -12,18 +13,17 @@ export type CartLine = { productId: number; qty: number };
 export const getSettings = async (t: Db = db): Promise<Row> => (await t.one("SELECT * FROM settings WHERE id=1"))!;
 
 /** Prices a cart from the database. The app only ever sends product ids and quantities. */
-export async function quote(pincode: string, lines: CartLine[], t: Db = db) {
+export async function quote(pincode: string, point: Point | null, lines: CartLine[], t: Db = db) {
   const area = await findArea(pincode, t);
   if (!area) throw badRequest("not_serviceable", "We do not deliver to this pincode yet");
-  const found = new Map((await productsByIds(lines.map((l) => l.productId), pincode, t)).map((p) => [p.id, p]));
+  const found = new Map((await productsByIds(lines.map((l) => l.productId), await shopsFor(area, point, t), t)).map((p) => [p.id, p]));
   const items = lines.map(({ productId, qty }) => {
     const p = found.get(productId);
     const problem = !p ? "No longer available here"
       : !p.vendorOpen ? "Store is closed"
       : p.stock === 0 ? "Out of stock"
       : p.stock < qty ? `Only ${p.stock} left` : null;
-    const { commissionBps: _hidden, ...product } = p ?? {};
-    return { productId, qty, product: p ? product : null, lineTotal: p ? p.price * qty : 0, problem };
+    return { productId, qty, product: p ?? null, lineTotal: p ? p.price * qty : 0, problem };
   });
   const ok = items.filter((i) => !i.problem);
   const subtotal = ok.reduce((a, i) => a + i.lineTotal, 0);
@@ -64,7 +64,7 @@ export async function placeOrder(userId: number, o: {
     // Lock products in id order (no deadlocks), so price and stock cannot move under us.
     const ids = o.items.map((i) => i.productId).sort((a, b) => a - b);
     await t.many("SELECT id FROM products WHERE id = ANY($1) ORDER BY id FOR UPDATE", [ids]);
-    const q = await quote(address.pincode, o.items, t);
+    const q = await quote(address.pincode, address.lat != null && address.lng != null ? { lat: address.lat, lng: address.lng } : null, o.items, t);
     const bad = q.items.find((i) => i.problem);
     if (bad) throw conflict("cart_changed", `${bad.product ? (bad.product as Row).name : "An item"}: ${bad.problem}`);
     if (q.subtotal < q.minOrder) throw badRequest("min_order", `Minimum order is ₹${q.minOrder / 100}`);
@@ -78,7 +78,7 @@ export async function placeOrder(userId: number, o: {
        upi ? "awaiting" : "cod", upi ? settings.paymentWindowMinutes : null, q.etaMinutes, o.note, o.buyerGstin, o.buyerName, o.buyerAddress]))!;
     if (o.buyerGstin) await t.run("UPDATE users SET business_gstin=$2, business_name=$3, business_address=$4 WHERE id=$1", [userId, o.buyerGstin, o.buyerName, o.buyerAddress]);
 
-    const rates = new Map((await productsByIds(ids, address.pincode, t)).map((p) => [p.vendorId, p.commissionBps ?? settings.commissionBps]));
+    const rates = new Map((await t.many("SELECT id, commission_bps FROM vendors WHERE id = ANY($1)", [q.items.map((i) => (i.product as Row).vendorId)])).map((v) => [v.id, v.commissionBps ?? settings.commissionBps]));
     // Your own store is not billed for commission, and neither is a shop under your own GSTIN.
     const billed = new Set((await t.many("SELECT id FROM vendors WHERE NOT is_platform_store AND gstin <> $1", [settings.businessGstin])).map((v) => v.id));
     const groups = new Map<number, typeof q.items>();

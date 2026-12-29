@@ -19,9 +19,10 @@ interface AccountApi {
 interface CustomerApi {
     @GET("areas") suspend fun areas(): List<Area>
     @GET("areas/check") suspend fun checkArea(@Query("pincode") pincode: String): AreaCheck
-    @GET("home") suspend fun home(@Query("pincode") pincode: String): Home
+    @GET("home") suspend fun home(@Query("pincode") pincode: String, @Query("lat") lat: Double? = null, @Query("lng") lng: Double? = null): Home
     @GET("products") suspend fun products(
         @Query("pincode") pincode: String, @Query("categoryId") categoryId: Int? = null, @Query("q") q: String? = null, @Query("page") page: Int = 1,
+        @Query("lat") lat: Double? = null, @Query("lng") lng: Double? = null,
     ): Page<Product>
     @GET("products/{id}") suspend fun product(@Path("id") id: Int): Product
 
@@ -45,6 +46,10 @@ interface VendorApi {
     @POST("vendor/register") suspend fun register(@Body b: ShopInput): ShopResult
     @PUT("vendor/me") suspend fun updateShop(@Body b: ShopInput): ShopResult
     @POST("vendor/me/open") suspend fun setOpen(@Body b: OpenInput): ShopResult
+    @POST("vendor/me/distance") suspend fun setDistance(@Body b: DistanceInput): ShopResult
+    @POST("vendor/me/range") suspend fun applyRange(@Body b: RangeInput): ShopResult
+    @POST("vendor/me/range/{id}/accept") suspend fun acceptRange(@Path("id") id: Int, @Body b: RangeAccept): ShopResult
+    @POST("vendor/me/range/{id}/stop") suspend fun stopRange(@Path("id") id: Int): ShopResult
     @GET("vendor/dashboard") suspend fun dashboard(): Dashboard
     @GET("vendor/ledger") suspend fun ledger(@Query("page") page: Int): Page<LedgerEntry>
     @GET("vendor/commission-bills") suspend fun commissionBills(): List<CommissionBill>

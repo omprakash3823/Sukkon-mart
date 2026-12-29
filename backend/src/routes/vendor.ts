@@ -1,10 +1,11 @@
-import { Router } from "express";
+import { Router, type Response } from "express";
 import { z } from "zod";
 import { db, type Row } from "../db.js";
 import { badRequest, conflict, f, idParam, notFound } from "../lib/http.js";
 import { requireApprovedVendor, requireUser, requireVendor } from "../services/auth.js";
 import { billLink, chargesGst, commissionBillLink, commissionBills } from "../services/invoices.js";
 import { advance, cancelVendorOrder, getSettings, removeBody, removeItems } from "../services/orders.js";
+import { acceptRange, applyForRange, rangeOf, setDeliveryKm, stopRange, withReach } from "../services/range.js";
 import { createProduct, deleteProduct, productBody, updateProduct, VENDOR_PRODUCT } from "../services/products.js";
 import { imageUpload, savePublicImage } from "../services/storage.js";
 
@@ -25,13 +26,11 @@ function checkNumbers(b: z.infer<typeof shopBody>, old?: Row) {
 }
 
 async function shopOf(userId: number) {
-  const v = await db.one(
-    `SELECT v.*, (SELECT coalesce(json_agg(json_build_object('name', a.name, 'pincode', a.pincode) ORDER BY a.name), '[]')
-       FROM vendor_areas va JOIN delivery_areas a ON a.id = va.area_id WHERE va.vendor_id = v.id) AS areas
-     FROM vendors v WHERE owner_user_id=$1`, [userId]);
-  if (!v) return null;
+  const row = await db.one("SELECT * FROM vendors WHERE owner_user_id=$1", [userId]);
+  if (!row) return null;
+  const v = (await withReach([row]))[0]!;
   const s = await getSettings();
-  return { ...v, effectiveCommissionBps: v.commissionBps ?? s.commissionBps, chargesGst: chargesGst(v), gstRates: s.gstRates };
+  return { ...v, effectiveCommissionBps: v.commissionBps ?? s.commissionBps, chargesGst: chargesGst(v), gstRates: s.gstRates, range: await rangeOf(v.id) };
 }
 vendor.get("/me", async (_req, res) => { res.json({ vendor: await shopOf(res.locals.user.id) }); });
 vendor.post("/register", async (req, res) => {
@@ -63,6 +62,28 @@ vendor.put("/me", async (req, res) => {
 vendor.post("/me/open", async (req, res) => {
   await db.run("UPDATE vendors SET is_open=$2 WHERE id=$1", [res.locals.vendor.id, z.object({ isOpen: z.boolean() }).parse(req.body).isOpen]);
   res.json({ vendor: await shopOf(res.locals.user.id) });
+});
+
+/* ---------- how far the shop delivers ---------- */
+const km = z.number({ error: "Enter the distance in km" }).int("Enter whole kilometres").min(1).max(500, "That is too far");
+const answer = async (res: Response) => { res.json({ vendor: await shopOf(res.locals.user.id) }); };
+vendor.post("/me/distance", async (req, res) => {
+  await setDeliveryKm(res.locals.vendor.id, z.object({ km }).parse(req.body).km);
+  await answer(res);
+});
+vendor.post("/me/range", requireApprovedVendor, async (req, res) => {
+  const b = z.object({ km, reason: f.optText(300) }).parse(req.body);
+  await applyForRange(res.locals.vendor.id, b.km, b.reason);
+  await answer(res);
+});
+vendor.post("/me/range/:id/accept", requireApprovedVendor, async (req, res) => {
+  const b = z.object({ km, monthlyFee: f.paise }).parse(req.body);
+  await acceptRange(idParam(req), res.locals.vendor.id, b.km, b.monthlyFee);
+  await answer(res);
+});
+vendor.post("/me/range/:id/stop", async (req, res) => {
+  await stopRange(idParam(req), "Stopped by the shop", res.locals.vendor.id);
+  await answer(res);
 });
 
 vendor.get("/dashboard", async (_req, res) => {

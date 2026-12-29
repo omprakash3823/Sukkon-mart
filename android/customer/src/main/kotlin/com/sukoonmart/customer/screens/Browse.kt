@@ -200,16 +200,16 @@ fun LocationScreen(onDone: () -> Unit, onBack: (() -> Unit)?, vm: LocationVm = v
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item {
                 UseLocationButton(Modifier.fillMaxWidth().height(52.dp), { vm.error.value = it }) { p ->
-                    if (p.pincode.length == 6) { pin = p.pincode; vm.choose(p.pincode, p.line.ifBlank { p.city }.ifBlank { null }, onDone) } else vm.error.value = "Found you, but not your pincode. Please type it."
+                    if (p.pincode.length == 6) { pin = p.pincode; vm.choose(p.pincode, p.line.ifBlank { p.city }.ifBlank { null }, p.lat, p.lng, onDone) } else vm.error.value = "Found you, but not your pincode. Please type it."
                 }
                 Field(pin, { pin = it }, "Or enter your pincode", Modifier.padding(top = 12.dp), KeyboardType.Number, 6, digitsOnly = true)
                 ErrorText(error)
-                PrimaryButton("Continue", { vm.choose(pin, null, onDone) }, Modifier.fillMaxWidth().padding(top = 8.dp), pin.length == 6, busy)
+                PrimaryButton("Continue", { vm.choose(pin, null, onDone = onDone) }, Modifier.fillMaxWidth().padding(top = 8.dp), pin.length == 6, busy)
                 Text("Areas we serve", Modifier.padding(top = 20.dp), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 if (areas.data == null) if (areas.error != null) { ErrorText(areas.error); TextButton({ vm.areas.refresh() }) { Text("Try again") } } else LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 12.dp))
             }
             items(areas.data.orEmpty(), key = { it.id }) { a ->
-                Panel(Modifier.clip(MaterialTheme.shapes.large).clickable(enabled = !busy) { vm.choose(a.pincode, null, onDone) }) {
+                Panel(Modifier.clip(MaterialTheme.shapes.large).clickable(enabled = !busy) { vm.choose(a.pincode, null, onDone = onDone) }) {
                     Text(a.name, fontWeight = FontWeight.Bold); Text("${a.city} ${a.pincode} · about ${a.etaMinutes} min", color = Brand.Muted)
                 }
             }

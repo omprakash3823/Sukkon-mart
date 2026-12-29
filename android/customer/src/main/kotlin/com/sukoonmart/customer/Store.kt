@@ -12,8 +12,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.Serializable
 
-/** Where to deliver. [addressId] stays null until a saved address is chosen. */
-@Serializable data class DeliverTo(val pincode: String, val label: String, val addressId: Int? = null)
+/** Where to deliver. [addressId] stays null until a saved address is chosen. With [lat] and [lng] the server measures the distance to each shop exactly. */
+@Serializable data class DeliverTo(val pincode: String, val label: String, val addressId: Int? = null, val lat: Double? = null, val lng: Double? = null)
 @Serializable data class CartLine(val product: Product, val qty: Int)
 
 /** Cart and chosen location, saved on the phone. Prices here are for display only: the server re-prices every order. */

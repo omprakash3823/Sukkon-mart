@@ -173,7 +173,7 @@ export async function returnTcs(t: Db, voId: number, refundId: number) {
 }
 
 /**
- * Bills each shop for a finished month of commission, with GST so the shop can claim it back.
+ * Bills each shop for a finished month of commission and long-distance charges, with GST so the shop can claim it back.
  * Refunded commission of that month becomes one credit note. Safe to run as often as you like.
  */
 export async function billCommission(): Promise<number> {
@@ -188,6 +188,13 @@ export async function billCommission(): Promise<number> {
        AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.vendor_id=l.vendor_id AND i.period=to_char(l.created_at AT TIME ZONE 'Asia/Kolkata','YYYY-MM')
          AND i.kind = CASE WHEN l.type LIKE '%reversal' THEN 'credit_note' ELSE 'invoice' END)
      GROUP BY 1,2,3,4 ORDER BY 2,1,3,4`);
+  rows.push(...await db.many(
+    `SELECT vendor_id, to_char(created_at AT TIME ZONE 'Asia/Kolkata','YYYY-MM') AS period, false AS back, gst_bps AS bps,
+       -sum(amount) FILTER (WHERE type='range_fee_gst') AS gst, -sum(amount) FILTER (WHERE type='range_fee') AS commission, string_agg(DISTINCT note, '; ') AS range_months
+     FROM vendor_ledger l
+     WHERE type IN ('range_fee','range_fee_gst') AND gst_bps IS NOT NULL AND created_at < date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata'
+       AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.vendor_id=l.vendor_id AND i.period=to_char(l.created_at AT TIME ZONE 'Asia/Kolkata','YYYY-MM') AND i.kind='invoice')
+     GROUP BY 1,2,4 ORDER BY 2,1,4`));
   const groups = new Map<string, Row[]>();
   for (const r of rows) { const k = `${r.vendorId}|${r.period}|${r.back}`; groups.set(k, [...(groups.get(k) ?? []), r]); }
   for (const lines of groups.values()) await tx(async (t) => {
@@ -197,12 +204,12 @@ export async function billCommission(): Promise<number> {
     const from = s.businessGstin.slice(0, 2), to = shopState(v) ?? from, tax = taxKind(from, to);
     const bill: Bill = {
       title: back ? "Credit Note" : "Tax Invoice", orderCode: "", orderedAt: "", period: monthName(period), codeLabel: "SAC", tax,
-      note: "GST is added to the commission.",
+      note: lines.some((r) => r.rangeMonths) ? "GST is added to the charges." : "GST is added to the commission.",
       seller: { name: s.businessName || "Sukoon Mart", owner: "", address: s.businessAddress, gstin: s.businessGstin, fssai: "", state: from },
       buyer: { name: v.storeName, phone: v.phone, address: `${v.address}, ${v.pincode}`, state: to, gstin: v.gstin },
       lines: lines.map((r) => {
         const gst = r.gst ?? 0, half = tax === "igst" ? 0 : gst / 2;
-        return { name: `${back ? "Commission returned" : "Commission"}, ${r.orders} order${r.orders === 1 ? "" : "s"}`, code: s.commissionSac, qty: 1, unit: "", price: r.commission, gstBps: r.bps,
+        return { name: r.rangeMonths ? `Long-distance delivery (${r.rangeMonths})` : `${back ? "Commission returned" : "Commission"}, ${r.orders} order${r.orders === 1 ? "" : "s"}`, code: s.commissionSac, qty: 1, unit: "", price: r.commission, gstBps: r.bps,
           taxable: r.commission, cgst: half, sgst: half, igst: tax === "igst" ? gst : 0, total: r.commission + gst };
       }),
       total: lines.reduce((a, r) => a + r.commission + (r.gst ?? 0), 0),

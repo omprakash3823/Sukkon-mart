@@ -72,10 +72,10 @@ before(async () => {
   const { devCode } = await ok("POST", "/auth/password/code", "", { email });
   owner = (await ok("POST", "/auth/password", "", { email, password, code: devCode })).token;
   shop2 = await login("9000000002"); cust = await login("9111111111"); other = await login("9222222222");
-  const area = await ok("POST", "/admin/areas", admin, { name: "CP", city: "Delhi", pincode: "110001", deliveryFee: 2501, freeAbove: 100000, minOrder: 1000, etaMinutes: 15 });
+  await ok("POST", "/admin/areas", admin, { name: "CP", city: "Delhi", pincode: "110001", deliveryFee: 2501, freeAbove: 100000, minOrder: 1000, etaMinutes: 15 });
   const cat = await ok("POST", "/admin/categories", admin, { name: "Veg" });
   ownId = (await ok("GET", "/vendor/me", owner)).vendor.id;
-  await ok("PUT", `/admin/vendors/${ownId}`, admin, { storeName: "Own", address: "x", pincode: "110001", commissionBps: 0, areaIds: [area.id] });
+  await ok("PUT", `/admin/vendors/${ownId}`, admin, { storeName: "Own", address: "x", pincode: "110001", commissionBps: 0 });
   A = (await ok("POST", "/vendor/products", owner, { categoryId: cat.id, name: "Tomato", unit: "1 kg", mrp: 5000, price: 4000, stock: 10 })).id;
 
   const applied = await ok("POST", "/vendor/register", shop2, { storeName: "Shop2", ownerName: "S", address: "y", pincode: "110001" });
@@ -83,7 +83,7 @@ before(async () => {
   const product = { categoryId: cat.id, name: "Chips", unit: "90 g", mrp: 3333, price: 3333, stock: 10 };
   assert.equal((await call("POST", "/vendor/products", shop2, product)).status, 403, "unapproved shop cannot sell");
   assert.equal((await call("POST", `/admin/vendors/${shop2Id}/status`, admin, { status: "approved" })).body.error.code, "gst_missing");
-  await ok("PUT", `/admin/vendors/${shop2Id}`, admin, { storeName: "Shop2", address: "y", pincode: "110001", commissionBps: null, areaIds: [], gstEnrolment: "07TESTENROL0001" });
+  await ok("PUT", `/admin/vendors/${shop2Id}`, admin, { storeName: "Shop2", address: "y", pincode: "110001", commissionBps: null, gstEnrolment: "07TESTENROL0001" });
   await ok("POST", `/admin/vendors/${shop2Id}/status`, admin, { status: "approved" });
   B = (await ok("POST", "/vendor/products", shop2, product)).id;
   await ok("PUT", "/admin/settings", admin, { commissionBps: 1250, upiId: "sukoon@upi", upiName: "Sukoon Mart", codEnabled: true, upiEnabled: true, codCollector: "vendor", paymentWindowMinutes: 30, supportPhone: "" });

@@ -45,8 +45,6 @@ if (await db.one("SELECT 1 FROM products")) {
     const kirana = await t.one(`INSERT INTO vendors (owner_user_id, store_name, owner_name, address, pincode, status)
       VALUES ($1,'Demo Kirana','Demo Vendor','12 Main Market','110001','approved') RETURNING id`, [user!.id]);
     const own = await t.one("SELECT id FROM vendors WHERE is_platform_store");
-    await t.run("INSERT INTO vendor_areas SELECT $1, id FROM delivery_areas ON CONFLICT DO NOTHING", [own!.id]);
-    await t.run("INSERT INTO vendor_areas SELECT $1, id FROM delivery_areas WHERE pincode='110001'", [kirana!.id]);
     for (const [shop, c, name, unit, mrp, price, stock, img] of products)
       await t.run(`INSERT INTO products (vendor_id, category_id, name, unit, mrp, price, stock, image_url, description) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
         [shop === "own" ? own!.id : kirana!.id, catIds[c], name, unit, mrp * 100, price * 100, stock, `/seed/${img}.png`, `${name}, ${unit}. Demo product.`]);

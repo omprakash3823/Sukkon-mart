@@ -49,7 +49,7 @@ import kotlinx.serialization.Serializable
 }
 
 @Serializable data class CartItem(val productId: Int, val qty: Int)
-@Serializable data class QuoteRequest(val pincode: String, val items: List<CartItem>)
+@Serializable data class QuoteRequest(val pincode: String, val items: List<CartItem>, val lat: Double? = null, val lng: Double? = null)
 @Serializable data class QuoteLine(val productId: Int, val qty: Int, val product: Product? = null, val lineTotal: Int, val problem: String? = null)
 @Serializable data class Quote(
     val items: List<QuoteLine>, val subtotal: Int, val savings: Int, val deliveryFee: Int, val total: Int, val minOrder: Int,
@@ -90,7 +90,16 @@ import kotlinx.serialization.Serializable
     val gstin: String = "", val fssai: String = "", val payoutUpi: String = "", val status: String, val statusNote: String = "",
     val isOpen: Boolean, val isPlatformStore: Boolean = false, val effectiveCommissionBps: Int = 0, val areas: List<ShopArea> = emptyList(),
     val gstEnrolment: String = "", val chargesGst: Boolean = false, val gstRates: List<Int> = emptyList(),
+    /** [reachKm] is how far it delivers now, [limitKm] the most it may choose, [freeKm] what every shop gets without asking. */
+    val reachKm: Int = 0, val limitKm: Int = 0, val freeKm: Int = 0, val range: Range = Range(),
 )
+/** Permission to deliver further than [Shop.freeKm]: the running one, and the last request if it is still open or was refused. */
+@Serializable data class Range(val active: RangeInfo? = null, val request: RangeInfo? = null)
+@Serializable data class RangeInfo(val id: Int, val km: Int, val status: String, val monthlyFee: Int = 0, val monthlyGst: Int = 0, val note: String = "", val nextChargeOn: String? = null)
+@Serializable data class DistanceInput(val km: Int)
+@Serializable data class RangeInput(val km: Int, val reason: String)
+/** What the shop saw and agreed to. */
+@Serializable data class RangeAccept(val km: Int, val monthlyFee: Int)
 @Serializable data class ShopResult(val vendor: Shop? = null)
 @Serializable data class ShopInput(
     val storeName: String, val ownerName: String, val address: String, val pincode: String, val lat: Double? = null, val lng: Double? = null,

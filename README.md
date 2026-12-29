@@ -30,8 +30,8 @@ Without `seed:demo` you start clean: `npm run dev` creates the tables, your admi
 ### 2. First-time setup in the admin panel
 
 1. **Settings**: your UPI ID, global commission %, support mobile, and who keeps the cash on COD orders.
-2. **Delivery areas**: a pincode, delivery fee, minimum order and delivery time for each area.
-3. **Vendors > your store > Edit**: your store address and the areas it delivers to.
+2. **Delivery areas**: a pincode, delivery fee, minimum order, delivery time and **location** (paste it from Google Maps) for each area.
+3. **Vendors > your store > Edit**: your store address. It delivers to every active area; other shops are matched by distance.
 4. **Categories**, then add products in the app: choose **Vendor login**, then **Forgot password** with `OWNER_EMAIL` to set your password.
 
 ### 3. Android apps
@@ -94,6 +94,14 @@ Or set it on the server in `backend/.env` (the admin panel wins if both are set)
 - Cancelling a paid order puts it in **Refunds**. You send the money yourself, then record the reference.
 
 Order states: `awaiting_payment > placed > accepted > packed > out_for_delivery > delivered`, or `cancelled` / `refunded`.
+
+## How far shops deliver
+
+- **Your store** delivers to every active delivery area. Without a regular GSTIN the law keeps any shop inside its own state, so set your store's real address.
+- **Other shops** choose a distance up to the limit in **Settings** (10 km at first), measured in a straight line from the shop's location. A shop without a location only serves its own pincode.
+- The customer's exact location is used when the app has it, otherwise the middle of their delivery area. The order itself is checked again on the server.
+- **Further than the limit**: the shop applies in the app (My shop > Delivery distance). Under **Long distance** you approve it with a monthly charge, or 0 for free. A charge starts only after the shop agrees to it.
+- The charge, plus GST if you are registered, is taken from the shop's balance that day and then every month. It goes on the monthly commission bill. It ends when the shop or you stop it, or when you suspend the shop; months that have started are not returned.
 
 ## GST and bills
 

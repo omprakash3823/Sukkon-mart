@@ -48,6 +48,9 @@ customer.patch("/me", requireUser, async (req, res) => {
 
 /* ---------- catalogue (public) ---------- */
 const pinQuery = z.object({ pincode: f.pincode });
+/** The pincode, and the exact place when the app knows it. */
+const placeQuery = pinQuery.extend({ lat: z.coerce.number().min(-90).max(90).optional(), lng: z.coerce.number().min(-180).max(180).optional() });
+const pointIn = (q: { lat?: number | null; lng?: number | null }) => (q.lat != null && q.lng != null ? { lat: q.lat, lng: q.lng } : null);
 customer.get("/areas", async (_req, res) => {
   res.json(await db.many("SELECT id, name, city, pincode, eta_minutes FROM delivery_areas WHERE is_active ORDER BY city, name"));
 });
@@ -58,13 +61,13 @@ customer.get("/areas/check", async (req, res) => {
 customer.get("/categories", async (_req, res) => {
   res.json(await db.many("SELECT id, name, image_url FROM categories WHERE is_active ORDER BY sort_order, name"));
 });
-customer.get("/home", async (req, res) => { res.json(await home(pinQuery.parse(req.query).pincode)); });
+customer.get("/home", async (req, res) => { const q = placeQuery.parse(req.query); res.json(await home(q.pincode, pointIn(q))); });
 customer.get("/products", async (req, res) => {
-  const q = pinQuery.extend({
+  const q = placeQuery.extend({
     categoryId: z.coerce.number().int().positive().optional(), vendorId: z.coerce.number().int().positive().optional(),
     q: z.string().trim().max(60).optional(), page: f.page,
   }).parse(req.query);
-  res.json(await searchProducts(q));
+  res.json(await searchProducts({ ...q, point: pointIn(q) }));
 });
 customer.get("/products/:id", async (req, res) => {
   const p = await db.one(
@@ -108,8 +111,8 @@ const cartItems = z.array(z.object({ productId: z.number().int().positive().max(
   .min(1, "Your cart is empty").max(60)
   .refine((a) => new Set(a.map((i) => i.productId)).size === a.length, "Duplicate items in cart");
 customer.post("/cart/quote", async (req, res) => {
-  const b = z.object({ pincode: f.pincode, items: cartItems }).parse(req.body);
-  res.json(await quote(b.pincode, b.items));
+  const b = z.object({ pincode: f.pincode, lat: f.lat, lng: f.lng, items: cartItems }).parse(req.body);
+  res.json(await quote(b.pincode, pointIn(b), b.items));
 });
 
 async function withUpi(order: Row) {

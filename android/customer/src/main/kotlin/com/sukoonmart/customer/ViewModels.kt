@@ -33,35 +33,36 @@ abstract class BaseVm(app: Application) : AndroidViewModel(app) {
             try { block() } catch (e: CancellationException) { throw e } catch (e: Exception) { error.value = e.userMessage(); onError(e) } finally { _busy.value = false }
         }
     }
+    protected val place get() = store.place.value
     protected fun pincode() = store.place.value?.pincode ?: "000000"
 }
 
 class LocationVm(app: Application) : BaseVm(app) {
     val areas = Loader(viewModelScope) { api.areas() }.also { it.refresh() }
-    fun choose(pincode: String, label: String?, onDone: () -> Unit) = action {
+    fun choose(pincode: String, label: String?, lat: Double? = null, lng: Double? = null, onDone: () -> Unit) = action {
         val r = api.checkArea(pincode)
         val area = r.area
         if (area == null) error.value = "We don't deliver to $pincode yet. Try one of the areas below."
-        else { store.setPlace(DeliverTo(pincode, label ?: "${area.name}, ${area.city}")); onDone() }
+        else { store.setPlace(DeliverTo(pincode, label ?: "${area.name}, ${area.city}", lat = lat, lng = lng)); onDone() }
     }
 }
 
 class HomeVm(app: Application) : BaseVm(app) {
-    val home = Loader(viewModelScope) { api.home(pincode()) }
-    init { viewModelScope.launch { store.place.map { it?.pincode }.distinctUntilChanged().filterNotNull().collect { home.reset(); home.refresh() } } }
+    val home = Loader(viewModelScope) { api.home(pincode(), place?.lat, place?.lng) }
+    init { viewModelScope.launch { store.place.filterNotNull().distinctUntilChangedBy { Triple(it.pincode, it.lat, it.lng) }.collect { home.reset(); home.refresh() } } }
 }
 
 class CategoryVm(app: Application, state: SavedStateHandle) : BaseVm(app) {
     val selected = MutableStateFlow(state.get<Int>("id") ?: 0)
     val categories = Loader(viewModelScope) { app.sukoon.account.categories() }.also { it.refresh() }
-    val products = Pager(viewModelScope) { api.products(pincode(), categoryId = selected.value, page = it) }.also { it.refresh() }
+    val products = Pager(viewModelScope) { api.products(pincode(), categoryId = selected.value, page = it, lat = place?.lat, lng = place?.lng) }.also { it.refresh() }
     fun select(id: Int) { if (id != selected.value) { selected.value = id; products.refresh(clear = true) } }
 }
 
 @OptIn(FlowPreview::class)
 class SearchVm(app: Application) : BaseVm(app) {
     val query = MutableStateFlow("")
-    val results = Pager(viewModelScope) { if (query.value.isBlank()) Page(emptyList()) else api.products(pincode(), q = query.value.trim(), page = it) }
+    val results = Pager(viewModelScope) { if (query.value.isBlank()) Page(emptyList()) else api.products(pincode(), q = query.value.trim(), page = it, lat = place?.lat, lng = place?.lng) }
     init { viewModelScope.launch { query.debounce(300).distinctUntilChanged().collect { results.refresh(clear = true) } } }
 }
 
@@ -73,7 +74,7 @@ class ProductVm(app: Application, state: SavedStateHandle) : BaseVm(app) {
 class CartVm(app: Application) : BaseVm(app) {
     val quote = Loader(viewModelScope) {
         val items = store.cart.value.toItems()
-        api.quote(QuoteRequest(pincode(), items)).also { q ->
+        api.quote(QuoteRequest(pincode(), items, place?.lat, place?.lng)).also { q ->
             // Refresh the saved copy so prices shown on other screens match the server.
             q.items.forEach { line -> line.product?.let { p -> store.cart.value[p.id]?.let { if (it.product != p) store.setQty(p, it.qty) } } }
         }
@@ -98,8 +99,8 @@ class CartVm(app: Application) : BaseVm(app) {
 
     @OptIn(FlowPreview::class)
     private val watcher = viewModelScope.launch {
-        combine(store.cart.map { it.toItems() }, store.place.map { it?.pincode }) { a, b -> a to b }.distinctUntilChanged().debounce(150)
-            .collect { (items, pin) -> if (items.isNotEmpty() && pin != null) quote.refresh() }
+        combine(store.cart.map { it.toItems() }, store.place) { a, b -> a to b }.distinctUntilChanged().debounce(150)
+            .collect { (items, to) -> if (items.isNotEmpty() && to != null) quote.refresh() }
     }
 
     fun placeOrder(onPlaced: (Order) -> Unit) {
@@ -117,11 +118,11 @@ class CartVm(app: Application) : BaseVm(app) {
 
 class AddressVm(app: Application) : BaseVm(app) {
     val addresses = Loader(viewModelScope) { api.addresses() }.also { it.refresh() }
-    fun select(a: Address) = store.setPlace(DeliverTo(a.pincode, "${a.label} · ${a.line1}", a.id))
+    fun select(a: Address) = store.setPlace(DeliverTo(a.pincode, "${a.label} · ${a.line1}", a.id, a.lat, a.lng))
     fun save(id: Int?, input: AddressInput, onDone: () -> Unit) = action {
         val saved = if (id == null) api.addAddress(input) else api.updateAddress(id, input)
         if (saved.serviceable && (id == null || store.place.value?.addressId == id)) select(saved)
-        else if (store.place.value?.addressId == id && id != null) store.setPlace(DeliverTo(saved.pincode, saved.label))
+        else if (store.place.value?.addressId == id && id != null) store.setPlace(DeliverTo(saved.pincode, saved.label, lat = saved.lat, lng = saved.lng))
         addresses.refresh(); onDone()
     }
     fun delete(a: Address) = action {
