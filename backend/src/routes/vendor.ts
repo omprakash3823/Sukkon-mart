@@ -143,14 +143,17 @@ vendor.post("/uploads", requireApprovedVendor, imageUpload, async (req, res) => 
 /* ---------- orders: unpaid UPI orders stay hidden until the admin verifies payment ---------- */
 const ORDER_SQL = `SELECT vo.*, 'SM' || (100000 + o.id) AS code, o.address, o.note, o.buyer_gstin, o.buyer_name, o.payment_method, o.payment_status,
     CASE WHEN o.payment_method='cod' THEN vo.total ELSE 0 END AS collect_cash,
+    (vo.delivery_code IS NOT NULL AND (SELECT delivery_code_enabled FROM settings)) AS needs_code,
     (SELECT json_agg(i ORDER BY i.id) FROM order_items i WHERE i.vendor_order_id = vo.id) AS items,
     (SELECT json_agg(m ORDER BY m.id) FROM order_removals m WHERE m.vendor_order_id = vo.id) AS removals
   FROM vendor_orders vo JOIN orders o ON o.id = vo.order_id WHERE vo.vendor_id=$1
     AND (vo.status <> 'awaiting_payment') AND (o.payment_method = 'cod' OR o.payment_status = 'verified')`;
+/** The shop must get the code from the customer, never from us. */
+const withoutCode = ({ deliveryCode: _code, ...o }: Row): Row => o;
 const oneOrder = async (vendorId: number, id: number) => {
   const o = await db.one(`${ORDER_SQL} AND vo.id=$2`, [vendorId, id]);
   if (!o) throw notFound("Order");
-  return o;
+  return withoutCode(o);
 };
 const TABS: Record<string, string> = {
   new: "'placed'", active: "'accepted','packed','out_for_delivery'", done: "'delivered','cancelled','refunded'",
@@ -158,7 +161,7 @@ const TABS: Record<string, string> = {
 vendor.get("/orders", async (req, res) => {
   const q = z.object({ tab: z.enum(["new", "active", "done"]).default("new"), page: f.page }).parse(req.query);
   const rows = await db.many(`${ORDER_SQL} AND vo.status IN (${TABS[q.tab]}) ORDER BY vo.id DESC LIMIT 31 OFFSET $2`, [res.locals.vendor.id, (q.page - 1) * 30]);
-  res.json({ items: rows.slice(0, 30), hasMore: rows.length > 30 });
+  res.json({ items: rows.slice(0, 30).map(withoutCode), hasMore: rows.length > 30 });
 });
 vendor.get("/orders/:id", async (req, res) => { res.json(await oneOrder(res.locals.vendor.id, idParam(req))); });
 /** The shop's own bill only. The delivery bill is the platform's. */
@@ -167,8 +170,8 @@ vendor.post("/orders/:id/invoice", async (req, res) => {
   res.json(await billLink(vo.orderId, "vendor", vo.id));
 });
 vendor.post("/orders/:id/status", async (req, res) => {
-  const { status } = z.object({ status: z.enum(["accepted", "packed", "out_for_delivery", "delivered"]) }).parse(req.body);
-  await advance(idParam(req), status, "vendor", res.locals.vendor.id);
+  const { status, code } = z.object({ status: z.enum(["accepted", "packed", "out_for_delivery", "delivered"]), code: z.string().trim().max(10).nullish() }).parse(req.body);
+  await advance(idParam(req), status, "vendor", res.locals.vendor.id, code);
   res.json(await oneOrder(res.locals.vendor.id, idParam(req)));
 });
 vendor.post("/orders/:id/remove-items", async (req, res) => {

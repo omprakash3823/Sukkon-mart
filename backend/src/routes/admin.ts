@@ -313,6 +313,7 @@ admin.put("/settings", async (req, res) => {
     einvoice: z.boolean().optional(), maxRadiusKm: z.number().int().min(1).max(100, "The normal limit can be at most 100 km").nullish(),
     // Sent together, so that an empty "free above" or "my store" can mean "never" and "no limit".
     auto: z.object({ areas: z.boolean(), deliveryFee: f.paise, freeAbove: f.paise.nullable(), minOrder: f.paise, etaMinutes: z.number({ error: "Enter the delivery time" }).int().min(1).max(1440), ownRadiusKm: z.number().int().min(1).max(5000).nullable() }).optional(),
+    deliveryCode: z.boolean().optional(),
     accept: z.object({ remindMinutes: z.number({ error: "Enter when to remind the shop" }).int().min(1).max(240), cancelMinutes: z.number().int().min(2).max(1440).nullable() })
       .refine((a) => a.cancelMinutes == null || a.cancelMinutes > a.remindMinutes, "The shop must be reminded before the order is cancelled").optional(),
     tcsGstin: z.string().trim().toUpperCase().refine((s) => s === "" || isTcsGstin(s), "This TCS GSTIN is not valid. It has a C as the 14th character.").optional(),
@@ -330,6 +331,7 @@ admin.put("/settings", async (req, res) => {
      b.commissionGstBps ?? null, b.commissionSac ?? null, b.tcsMode ?? null, b.tcsBps ?? null, b.tcsGstin ?? null, b.einvoice ?? null, b.maxRadiusKm ?? null]);
   if (b.auto) await db.run("UPDATE settings SET auto_areas=$1, auto_delivery_fee=$2, auto_free_above=$3, auto_min_order=$4, auto_eta_minutes=$5, own_radius_km=$6",
     [b.auto.areas, b.auto.deliveryFee, b.auto.freeAbove, b.auto.minOrder, b.auto.etaMinutes, b.auto.ownRadiusKm]);
+  if (b.deliveryCode != null) await db.run("UPDATE settings SET delivery_code_enabled=$1", [b.deliveryCode]);
   if (b.accept) await db.run("UPDATE settings SET accept_remind_minutes=$1, accept_cancel_minutes=$2", [b.accept.remindMinutes, b.accept.cancelMinutes]);
   res.json(await getSettings());
 });

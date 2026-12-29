@@ -69,7 +69,7 @@ import kotlinx.serialization.Serializable
 @Serializable data class Removal(val name: String, val qty: Int, val amount: Int, val reason: String = "")
 @Serializable data class ShopOrder(
     val id: Int, val status: String, val storeName: String, val storePhone: String = "", val subtotal: Int, val deliveryShare: Int, val total: Int,
-    val cancelReason: String = "", val items: List<OrderItem>, val events: List<OrderEvent> = emptyList(), val refunds: List<Refund>? = null, val removals: List<Removal>? = null,
+    val cancelReason: String = "", val items: List<OrderItem>, val events: List<OrderEvent> = emptyList(), val refunds: List<Refund>? = null, val removals: List<Removal>? = null, val deliveryCode: String? = null,
 )
 @Serializable data class Payment(val utr: String, val status: String, val note: String = "")
 @Serializable data class UpiDetails(val id: String, val name: String, val uri: String, val qrUrl: String? = null)
@@ -127,11 +127,12 @@ import kotlinx.serialization.Serializable
     val id: Int, val code: String, val status: String, val createdAt: String, val address: Address, val note: String = "", val paymentMethod: String,
     val collectCash: Int, val subtotal: Int, val total: Int, val commissionBps: Int, val commission: Int, val vendorEarning: Int,
     val commissionGst: Int = 0, val refundedSubtotal: Int = 0, val buyerGstin: String = "", val buyerName: String = "",
-    val cancelReason: String = "", val items: List<OrderItem>, val removals: List<Removal>? = null, val acceptBy: String? = null,
+    val cancelReason: String = "", val items: List<OrderItem>, val removals: List<Removal>? = null, val acceptBy: String? = null, val needsCode: Boolean = false,
 )
 /** A link to a bill PDF that works for a few minutes without logging in. */
 @Serializable data class BillLink(val path: String)
-@Serializable data class StatusInput(val status: String)
+/** [code] is what the customer reads out at the door. */
+@Serializable data class StatusInput(val status: String, val code: String? = null)
 @Serializable data class ItemQty(val id: Int, val qty: Int)
 /** [subtotal] is what the shop saw, so a repeated tap cannot remove twice. */
 @Serializable data class RemoveInput(val items: List<ItemQty>, val subtotal: Int, val outOfStock: Boolean, val reason: String)

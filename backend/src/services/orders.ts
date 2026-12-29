@@ -1,3 +1,4 @@
+import { randomInt } from "node:crypto";
 import { db, tx as plainTx, type Db, type Row } from "../db.js";
 import { z } from "zod";
 import { badRequest, conflict, f, notFound } from "../lib/http.js";
@@ -164,18 +165,35 @@ async function lockByVendorOrder(t: Db, voId: number): Promise<{ order: Row; vo:
 
 const NEXT: Record<string, string> = { placed: "accepted", accepted: "packed", packed: "out_for_delivery", out_for_delivery: "delivered" };
 
-export async function advance(voId: number, to: string, actor: Actor, vendorId?: number) {
-  await tx(async (t) => {
+const CODE_TRIES = 5;
+/** Shops need the customer's code to finish a delivery. You can finish one without it, and that is written in the order's history. */
+export async function advance(voId: number, to: string, actor: Actor, vendorId?: number, code?: string | null) {
+  const problem = await tx(async (t) => {
     const { order, vo } = await lockByVendorOrder(t, voId);
     if (vendorId !== undefined && vo.vendorId !== vendorId) throw notFound("Order");
     if (vo.status === to) return; // repeated tap
     if (NEXT[vo.status] !== to) throw conflict("bad_status", `Order is ${vo.status.replaceAll("_", " ")}; it cannot move to ${to.replaceAll("_", " ")}`);
+    const { deliveryCodeEnabled } = await getSettings(t), needsCode = to === "delivered" && deliveryCodeEnabled && vo.deliveryCode;
+    if (needsCode && actor === "vendor") {
+      const locked = conflict("code_locked", "Too many wrong codes. Please contact support to finish this order.");
+      if (vo.deliveryCodeTries >= CODE_TRIES) return locked;
+      if (!code) return badRequest("code_needed", "Ask the customer for the 4-digit delivery code. If you cannot enter it, update the app.");
+      if (code !== vo.deliveryCode) { // returned, not thrown: a throw would undo the count
+        await t.run("UPDATE vendor_orders SET delivery_code_tries=delivery_code_tries+1 WHERE id=$1", [voId]);
+        const left = CODE_TRIES - vo.deliveryCodeTries - 1;
+        return left ? badRequest("code_wrong", `Wrong delivery code. ${left} ${left === 1 ? "try" : "tries"} left.`) : locked;
+      }
+    }
+    const newCode = to === "out_for_delivery" && deliveryCodeEnabled ? String(randomInt(1000, 10_000)) : null;
+    if (newCode) await t.run("UPDATE vendor_orders SET delivery_code=$2, delivery_code_tries=0 WHERE id=$1", [voId, newCode]);
     await t.run("UPDATE vendor_orders SET status=$2, delivered_at = CASE WHEN $2='delivered' THEN now() END WHERE id=$1", [voId, to]);
-    await addEvent(t, voId, to, actor);
-    await tellCustomer(t, vo, ...PROGRESS[to]!);
+    await addEvent(t, voId, to, actor, needsCode ? (actor === "vendor" ? "Delivery code checked" : "Without the delivery code") : "");
+    const [title, body] = PROGRESS[to]!;
+    await tellCustomer(t, vo, title, newCode ? `Give the code ${newCode} only when you have received it` : body);
     if (to === "out_for_delivery") await issueBills(t, voId); // goods must leave with a bill; if details are missing it is made later
     if (to === "delivered") await bookSale(t, order, vo);
   });
+  if (problem) throw problem;
 }
 
 /** Money is booked only on delivery, never at checkout. */
@@ -435,7 +453,7 @@ async function tellOwner(t: Db, vo: Row) {
 /** Full order view. `where` is trusted SQL written in this codebase, never user input. */
 export async function loadOrders(where: string, params: unknown[], opts: { limit?: number; offset?: number; audience: "customer" | "admin" }) {
   const rows = await db.many(
-    `SELECT o.*, 'SM' || (100000 + o.id) AS code, u.phone AS customer_phone, u.name AS customer_name,
+    `SELECT o.*, 'SM' || (100000 + o.id) AS code, u.phone AS customer_phone, u.name AS customer_name, (SELECT delivery_code_enabled FROM settings) AS code_enabled,
        (SELECT json_agg(x ORDER BY x.id) FROM (
           SELECT vo.*, v.store_name, ow.phone AS store_phone,
             (SELECT json_agg(i ORDER BY i.id) FROM order_items i WHERE i.vendor_order_id = vo.id) AS items,
@@ -451,10 +469,11 @@ export async function loadOrders(where: string, params: unknown[], opts: { limit
           FROM payments WHERE order_id = o.id ORDER BY id DESC LIMIT 1) p) AS payment
      FROM orders o JOIN users u ON u.id = o.user_id WHERE ${where} ORDER BY o.id DESC LIMIT ${opts.limit ?? 30} OFFSET ${opts.offset ?? 0}`, params);
   return rows.map((o) => {
-    const { idempotencyKey: _k, ...order } = o;
+    const { idempotencyKey: _k, codeEnabled: _c, ...order } = o;
     const vos: Row[] = o.vendorOrders.map((vo: Row) => {
       if (opts.audience === "admin") return vo;
-      return Object.fromEntries(Object.entries(vo).filter(([k]) => !/commission|earning|^net/i.test(k))); // between you and the shop
+      const seen = Object.fromEntries(Object.entries(vo).filter(([k]) => !/commission|earning|^net|CodeTries/i.test(k))); // between you and the shop
+      return { ...seen, deliveryCode: vo.status === "out_for_delivery" && o.codeEnabled ? vo.deliveryCode : null };
     });
     return { ...order, vendorOrders: vos, status: overallStatus(vos), payable: vos.filter((v) => v.status !== "cancelled").reduce((a, v) => a + v.total, 0) };
   });

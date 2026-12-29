@@ -104,6 +104,13 @@ private fun ShopPart(s: ShopOrder) = Panel {
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) { Text(s.storeName, Modifier.weight(1f), fontWeight = FontWeight.Bold); StatusPill(s.status) }
     if (s.cancelReason.isNotBlank()) Text("Reason: ${s.cancelReason}", color = Brand.Red)
     s.refunds.orEmpty().forEach { if (it.detail.isNotBlank()) Text("Refunded: ${it.detail}", color = Brand.Muted); Text(when (it.status) { "processed" -> "Refund of ${rupees(it.amount)} sent · ref ${it.reference}"; "pending" -> "Refund of ${rupees(it.amount)} is being processed"; else -> "Refund closed: ${it.reference}" }, color = Brand.DeepOrange, fontWeight = FontWeight.SemiBold) }
+    s.deliveryCode?.let { code ->
+        Column(Modifier.padding(top = 10.dp).fillMaxWidth().clip(MaterialTheme.shapes.medium).background(Brand.LeafTint).padding(12.dp)) {
+            Text("Delivery code", color = Brand.Muted)
+            Text(code.toList().joinToString(" "), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            Text("Tell it to the delivery person only after you have received your order.", style = MaterialTheme.typography.bodySmall)
+        }
+    }
     val at = steps.indexOf(s.status)
     if (at >= 0) Column(Modifier.padding(vertical = 10.dp)) {
         steps.forEachIndexed { i, step ->
