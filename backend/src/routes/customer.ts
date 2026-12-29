@@ -2,6 +2,7 @@ import { Router } from "express";
 import QRCode from "qrcode";
 import { z } from "zod";
 import { db, type Row } from "../db.js";
+import { deleteWithCode, deleteWithPassword, requestDeleteCode } from "../services/account.js";
 import { areaList, serve } from "../services/range.js";
 import { STATES, stateFromPincode } from "../lib/gst.js";
 import { f, idParam, notFound } from "../lib/http.js";
@@ -48,6 +49,19 @@ customer.patch("/me", requireUser, async (req, res) => {
   res.json(await db.one("UPDATE users SET name=$2 WHERE id=$1 RETURNING id, phone, name, email, business_gstin, business_name, business_address", [res.locals.user.id, b.name]));
 });
 
+customer.post("/me/delete", requireUser, authLimiter, async (req, res) => {
+  await deleteWithPassword(res.locals.user.id, z.object({ password: z.string({ error: "Enter your password" }).min(1, "Enter your password").max(128) }).parse(req.body).password);
+  res.json({ ok: true });
+});
+customer.post("/account/delete/code", authLimiter, async (req, res) => {
+  const b = z.object({ email: f.email }).parse(req.body);
+  res.json({ ok: true, ...(await requestDeleteCode(b.email)) });
+});
+customer.post("/account/delete", authLimiter, async (req, res) => {
+  const b = z.object({ email: f.email, code }).parse(req.body);
+  await deleteWithCode(b.email, b.code);
+  res.json({ ok: true });
+});
 customer.get("/push/config", async (_req, res) => { res.json(await pushConfig()); });
 customer.post("/me/push", requireUser, async (req, res) => {
   await registerPhone(sessionHash(req), z.object({ token: z.string().min(20).max(4096) }).parse(req.body).token);

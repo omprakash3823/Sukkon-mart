@@ -2,6 +2,7 @@ import { createApp } from "./app.js";
 import { config } from "./config.js";
 import { pool } from "./db.js";
 import { runMigrations } from "./migrations.js";
+import { finishDeletions } from "./services/account.js";
 import { billCommission } from "./services/invoices.js";
 import { chaseShops, expireUnpaid } from "./services/orders.js";
 import { cleanPush, flushPush } from "./services/push.js";
@@ -22,6 +23,7 @@ const timer = setInterval(async () => {
 const bill = async () => {
   await chargeRanges().catch((e) => console.error("chargeRanges", e));
   await billCommission().catch((e) => console.error("billCommission", e));
+  await finishDeletions().catch((e) => console.error("finishDeletions", e));
   await cleanPush().catch((e) => console.error("cleanPush", e));
 };
 void bill();

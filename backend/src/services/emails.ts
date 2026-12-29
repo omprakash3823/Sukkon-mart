@@ -21,15 +21,25 @@ function layout(preview: string, body: string): string {
 </td></tr></table></body></html>`;
 }
 
-export function codeEmail(to: string, purpose: "signup" | "reset", code: string, minutes: number): Mail {
-  const line = purpose === "signup" ? "Use this code to finish creating your Sukoon Mart account." : "Use this code to set a new password for your Sukoon Mart account.";
-  const ignore = purpose === "signup" ? "If you didn't ask for this, you can ignore this email." : "If you didn't ask for this, you can ignore this email. Your password stays the same.";
+const CODE_TEXT = {
+  signup: ["is your Sukoon Mart code", "Use this code to finish creating your Sukoon Mart account.", ""],
+  reset: ["is your password reset code", "Use this code to set a new password for your Sukoon Mart account.", " Your password stays the same."],
+  delete: ["is your code to delete your account", "Use this code to delete your Sukoon Mart account for ever.", " Your account stays as it is."],
+} as const;
+export function codeEmail(to: string, purpose: keyof typeof CODE_TEXT, code: string, minutes: number): Mail {
+  const [subject, line, stays] = CODE_TEXT[purpose];
+  const ignore = `If you didn't ask for this, you can ignore this email.${stays}`;
   const valid = `It works for ${minutes} minutes. Never share it with anyone, including people who say they are from Sukoon Mart.`;
   return {
-    to, subject: purpose === "signup" ? `${code} is your Sukoon Mart code` : `${code} is your password reset code`,
+    to, subject: `${code} ${subject}`,
     text: `${line}\n\n${code}\n\n${valid}\n\n${ignore}`,
     html: layout(line, p(line) + `<div style="${FONT}margin:0 0 16px;padding:18px;background:#e9f6e1;border-radius:12px;text-align:center;font-size:34px;font-weight:bold;letter-spacing:8px;color:#175c09">${code}</div>` + p(valid) + p(ignore, "font-size:14px;color:#5d6a57;")),
   };
+}
+
+export function deletedEmail(to: string): Mail {
+  const line = "Your Sukoon Mart account has been deleted, as you asked. We only keep the bills and payment records that tax law requires.", other = "If this was not you, please contact support straight away.";
+  return { to, subject: "Your Sukoon Mart account was deleted", text: `${line}\n\n${other}`, html: layout(line, p(line) + p(other)) };
 }
 
 export function testEmail(to: string): Mail {

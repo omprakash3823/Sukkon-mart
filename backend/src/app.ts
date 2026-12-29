@@ -29,6 +29,8 @@ export function createApp() {
     res.set("Cross-Origin-Resource-Policy", "cross-origin").sendFile(path.resolve("public/admin/logo.png"), { maxAge: "7d" });
   });
   app.use("/seed", express.static(path.resolve("seed-images"), { index: false }));
+  app.use("/site", express.static(path.resolve("public/site"), { index: false }));
+  app.get("/delete-account", (_req, res) => res.sendFile(path.resolve("public/site/delete-account.html"))); // Google Play links here
   app.use("/admin", express.static(path.resolve("public/admin")));
   app.get("/", (_req, res) => res.redirect("/admin/"));
 

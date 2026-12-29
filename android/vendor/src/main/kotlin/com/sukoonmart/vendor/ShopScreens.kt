@@ -112,6 +112,7 @@ fun ShopTab(vm: ShopVm) {
             }
             DistancePanel(vm, s, busy) { vm.error.value = null; editing = true }
             TextButton({ vm.logout() }) { Text("Log out", color = Brand.Red) }
+            if (!s.isPlatformStore) DeleteAccountButton(shop = true)
         }
     }
 }
@@ -203,6 +204,7 @@ fun ShopForm(vm: ShopVm, s: Shop?, onClose: (() -> Unit)?, register: Boolean = s
                 if (f.gstin.isBlank()) Field(f.gstEnrolment, { f = f.copy(gstEnrolment = it) }, "GST enrolment number, if not registered", capitals = true, max = 20, help = "Free on the GST portal with your PAN. You need this or a GSTIN to sell.")
             }
             Field(f.fssai, { f = f.copy(fssai = it) }, "FSSAI licence no. (optional)", keyboard = KeyboardType.Number, max = 14, digitsOnly = true)
+            if (onLogout != null) DeleteAccountButton() // someone who decides not to open a shop
         }
         Column(Modifier.navigationBarsPadding().padding(16.dp)) {
             ErrorText(error)
