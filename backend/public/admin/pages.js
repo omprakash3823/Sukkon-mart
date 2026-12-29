@@ -45,7 +45,7 @@ async function dashboard() {
   return [head("Dashboard"),
     h("div", { className: "stats" }, stat("My commission", inr(d.commission), "hero"), stat("Total sales (delivered)", inr(d.totalSales)), stat("My store sales", inr(d.ownStoreSales)), stat("Vendor earnings", inr(d.vendorEarnings)), stat("Delivery fees", inr(d.deliveryFees)), stat("Long-distance charges", inr(d.rangeFees))),
     h("div", { className: "card" }, h("h2", {}, "Delivered sales, last 14 days"), salesChart(d.daily)),
-    h("div", { className: "stats" }, stat("Orders today", d.ordersToday), stat("Open orders", d.openOrders), stat("Payments to verify", d.paymentsToVerify), stat("Refunds pending", d.refundsPending), stat("Vendors to approve", d.vendorsPending), stat("Long-distance requests", d.rangesPending), stat("Customers", d.customers))];
+    h("div", { className: "stats" }, stat("Orders today", d.ordersToday), stat("Open orders", d.openOrders), stat("Not accepted in time", d.lateOrders), stat("Payments to verify", d.paymentsToVerify), stat("Refunds pending", d.refundsPending), stat("Vendors to approve", d.vendorsPending), stat("Long-distance requests", d.rangesPending), stat("Customers", d.customers))];
 }
 
 /** Refund everything that is left, or only some items. The bill, commission, GST and TCS are corrected by the server. */
@@ -79,13 +79,13 @@ function removeDialog(v, draw) {
 const NEXT = { placed: "accepted", accepted: "packed", packed: "out_for_delivery", out_for_delivery: "delivered" };
 const reason = (title, yes, fn) => formDialog(title, [{ name: "reason", label: "Reason", required: true }], yes, fn);
 const orders = list({
-  title: "Orders", path: "/orders", search: "Order no. or full mobile", statuses: ["awaiting_payment", "placed", "accepted", "packed", "out_for_delivery", "delivered", "cancelled", "refunded"],
+  title: "Orders", path: "/orders", search: "Order no. or full mobile", statuses: ["late", "awaiting_payment", "placed", "accepted", "packed", "out_for_delivery", "delivered", "cancelled", "refunded"],
   render: (rows, draw) => rows.length ? h("div", {}, rows.map((o) => h("article", { className: "order" },
     h("header", {}, h("div", {}, h("b", {}, o.code), " ", pill(o.status), h("div", { className: "muted" }, `${when(o.createdAt)} · ${o.address.recipient}, ${o.address.phone}`), h("div", { className: "muted" }, `${o.address.line1}, ${o.address.landmark ? o.address.landmark + ", " : ""}${o.address.city} ${o.address.pincode}`), o.buyerGstin && h("div", { className: "muted" }, `GST bill for ${o.buyerName}, ${o.buyerGstin}`), o.note && h("div", {}, `Note: ${o.note}`)),
       h("div", {}, h("b", {}, inr(o.total)), " ", pill(o.paymentStatus, o.paymentMethod === "cod" ? "Cash on delivery" : `UPI ${o.paymentStatus}`), h("div", { className: "muted" }, `Items ${inr(o.subtotal)} + delivery ${inr(o.deliveryFee)}`),
         o.vendorOrders.some((v) => ["out_for_delivery", "delivered"].includes(v.status) || v.bills.length) && button("Bill PDF", async () => openFile((await api.post(`/orders/${o.id}/invoice`)).path)))),
     o.vendorOrders.map((v) => h("section", { className: "part" },
-      h("div", {}, h("b", {}, v.storeName), " ", pill(v.status), h("ul", {}, v.items.map((i) => h("li", {}, `${i.name} (${i.unit}) × ${i.qty} = ${inr(i.lineTotal)}${i.refundedQty ? ` · ${i.refundedQty} refunded` : ""}`))), v.removals?.length > 0 && h("div", { className: "muted" }, `Removed: ${v.removals.map((m) => `${m.qty} × ${m.name}`).join(", ")}`), v.cancelReason && h("div", { className: "muted" }, `Reason: ${v.cancelReason}`), v.bills.length > 0 && h("div", { className: "muted" }, `Bills: ${v.bills.join(", ")}`)),
+      h("div", {}, h("b", {}, v.storeName), " ", pill(v.status), v.status === "placed" && v.lateAt && [" ", pill("late", "Not accepted yet"), h("div", { className: "muted" }, `Call the shop: ${v.storePhone}${v.acceptBy ? ` · cancels by itself at ${when(v.acceptBy)}` : ""}`)], h("ul", {}, v.items.map((i) => h("li", {}, `${i.name} (${i.unit}) × ${i.qty} = ${inr(i.lineTotal)}${i.refundedQty ? ` · ${i.refundedQty} refunded` : ""}`))), v.removals?.length > 0 && h("div", { className: "muted" }, `Removed: ${v.removals.map((m) => `${m.qty} × ${m.name}`).join(", ")}`), v.cancelReason && h("div", { className: "muted" }, `Reason: ${v.cancelReason}`), v.bills.length > 0 && h("div", { className: "muted" }, `Bills: ${v.bills.join(", ")}`)),
       h("div", {}, h("div", { className: "muted" }, `Commission ${pct(v.commissionBps)}: ${inr(v.commission)}${v.commissionGst ? ` + GST ${inr(v.commissionGst)}` : ""} · Vendor earns ${inr(v.vendorEarning)}`), actions(
         NEXT[v.status] && button(`Mark ${label(NEXT[v.status]).toLowerCase()}`, () => api.post(`/vendor-orders/${v.id}/status`, { status: NEXT[v.status] }).then(done("Order updated", draw))),
         (NEXT[v.status] || v.status === "awaiting_payment") && button("Cancel", () => reason(v.status === "awaiting_payment" ? "Cancel the whole order" : `Cancel ${v.storeName} part`, "Cancel order", (b) => api.post(`/vendor-orders/${v.id}/cancel`, b).then(done("Order cancelled", draw))), "small danger"),
@@ -238,6 +238,8 @@ async function settings(reload) {
     { name: "upiEnabled", label: "Accept UPI", type: "check", value: s.upiEnabled }, { name: "codEnabled", label: "Accept cash on delivery", type: "check", value: s.codEnabled },
     { name: "codCollector", label: "Who keeps the cash on COD orders?", type: "select", value: s.codCollector, options: [["vendor", "The shop delivers and keeps the cash (owes you commission + delivery fee)"], ["platform", "You collect the cash (you owe the shop its earning)"]] },
     { name: "paymentWindowMinutes", label: "Minutes to pay before a UPI order is cancelled", type: "number", value: s.paymentWindowMinutes, required: true }, { name: "supportPhone", label: "Support mobile (shown to customers)", value: s.supportPhone },
+    { name: "acceptRemindMinutes", label: "Remind a shop that has not accepted an order every (minutes)", type: "number", value: s.acceptRemindMinutes, max: 240, required: true, help: "You are told too, the first time. The order then shows under Orders > Late." },
+    { name: "acceptCancelMinutes", label: "Cancel the order if the shop has not accepted it after (minutes)", type: "number", value: s.acceptCancelMinutes, max: 1440, help: "Must be more than the reminder. Leave empty to never cancel by itself. A UPI payment then waits under Refunds. New orders only." },
     { name: "businessName", label: "Your legal business name", value: s.businessName, help: "Printed on your bill for the delivery fee. Your own shop's goods use the GSTIN in Vendors > your store > Edit." },
     { name: "businessAddress", label: "Your business address", type: "textarea", value: s.businessAddress },
     { name: "businessGstin", label: "Your GSTIN", value: s.businessGstin, help: "Leave empty if you are not registered. The bill then shows no GST." },
@@ -247,7 +249,7 @@ async function settings(reload) {
     { name: "tcsBps", label: "TCS %", type: "percent", value: s.tcsBps, required: true }, { name: "tcsGstin", label: "Your TCS GSTIN", value: s.tcsGstin, help: "The number from the TCS registration, with a C in the 14th place." },
     { name: "einvoice", label: "I must e-invoice: my turnover is above the government limit", type: "check", value: !!s.einvoiceFrom, help: "The limit was ₹5 crore a year when this was written; ask your CA. Applies to bills with a business GSTIN, from the moment you turn it on." },
     { name: "gstRates", label: "GST rates vendors can choose (%)", value: s.gstRates.map((r) => r / 100).join(", "), required: true, help: "Separate with commas. If the law changes a rate, change it here and then on the products." },
-  ], "Save settings", ({ autoAreas, ownRadiusKm, autoDeliveryFee, autoFreeAbove, autoMinOrder, autoEtaMinutes, ...b }) => api.put("/settings", { ...b, auto: { areas: autoAreas, ownRadiusKm, deliveryFee: autoDeliveryFee, freeAbove: autoFreeAbove, minOrder: autoMinOrder, etaMinutes: autoEtaMinutes }, gstRates: b.gstRates.split(",").filter((x) => x.trim()).map((x) => Math.round(Number(x) * 100)) }).then(done("Settings saved", reload))))];
+  ], "Save settings", ({ autoAreas, ownRadiusKm, autoDeliveryFee, autoFreeAbove, autoMinOrder, autoEtaMinutes, acceptRemindMinutes, acceptCancelMinutes, ...b }) => api.put("/settings", { ...b, accept: { remindMinutes: acceptRemindMinutes, cancelMinutes: acceptCancelMinutes }, auto: { areas: autoAreas, ownRadiusKm, deliveryFee: autoDeliveryFee, freeAbove: autoFreeAbove, minOrder: autoMinOrder, etaMinutes: autoEtaMinutes }, gstRates: b.gstRates.split(",").filter((x) => x.trim()).map((x) => Math.round(Number(x) * 100)) }).then(done("Settings saved", reload))))];
 }
 
 /* ---------- GST reports ---------- */
@@ -365,4 +367,19 @@ async function email(reload) {
       formEl([{ name: "to", label: "Send to", type: "email", required: true, placeholder: "you@gmail.com" }], "Send test", (b) => api.post("/mail/test", b).then(done("Test email sent. Check the inbox and the spam folder."))))].filter(Boolean);
 }
 
-export const pages = { dashboard: ["Dashboard", dashboard], orders: ["Orders", orders], payments: ["Payments", payments, "paymentsToVerify"], refunds: ["Refunds", refunds, "refundsPending"], vendors: ["Vendors", vendors, "vendorsPending"], ranges: ["Long distance", ranges, "rangesPending"], products: ["Products", products], categories: ["Categories", categories], areas: ["Delivery areas", areas], gst: ["GST reports", gst], customers: ["Customers", customers], email: ["Email", email], settings: ["Settings", settings] };
+/* ---------- push notifications ---------- */
+async function push(reload) {
+  const p = await api.get("/push");
+  return [head("Notifications"),
+    h("div", { className: "card" }, h("h2", {}, "Firebase ", pill(p.configured ? "active" : "pending", p.configured ? "✓ Connected" : "Not set up")),
+      h("p", { className: "muted" }, "Rings the shop for a new order and tells customers about every step. ", p.configured ? `Project ${p.projectId}. ${p.people} people have a phone registered.` : "Until this is set up, people only see changes while the app is open."),
+      h("ol", { className: "steps" }, ["Open console.firebase.google.com and create a project. It is free.", "Add an Android app with the package name com.sukoonmart.customer and download google-services.json.", "In Project settings > Service accounts press Generate new private key. Keep that file secret: do not send it to anyone.", "Choose both files here."].map((t) => h("li", {}, t))),
+      formEl([
+        { name: "googleServices", label: "google-services.json", type: "file", accept: ".json,application/json", required: true },
+        { name: "serviceAccount", label: "Private key file", type: "file", accept: ".json,application/json", required: true, help: "Stored in the database and never shown again." },
+      ], p.configured ? "Replace" : "Connect", async (b) => { await api.put("/push", b); toast("Connected. Phones register the next time the app is opened."); await reload(); })),
+    p.configured && h("div", { className: "card" }, h("h2", {}, "Send a test"),
+      formEl([{ name: "phone", label: "Mobile number of an account that is logged in on a phone", required: true }], "Send test", (b) => api.post("/push/test", b).then(done("Sent. Look at the phone."))))].filter(Boolean);
+}
+
+export const pages = { dashboard: ["Dashboard", dashboard], orders: ["Orders", orders, "lateOrders"], payments: ["Payments", payments, "paymentsToVerify"], refunds: ["Refunds", refunds, "refundsPending"], vendors: ["Vendors", vendors, "vendorsPending"], ranges: ["Long distance", ranges, "rangesPending"], products: ["Products", products], categories: ["Categories", categories], areas: ["Delivery areas", areas], gst: ["GST reports", gst], customers: ["Customers", customers], email: ["Email", email], push: ["Notifications", push], settings: ["Settings", settings] };

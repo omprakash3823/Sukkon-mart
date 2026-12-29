@@ -11,8 +11,8 @@ android {
         applicationId = "com.sukoonmart.customer"
         minSdk = 26
         targetSdk = 36
-        versionCode = 7
-        versionName = "0.6.1"
+        versionCode = 8
+        versionName = "0.7.0"
     }
     buildTypes {
         release {
@@ -28,4 +28,5 @@ kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarg
 dependencies {
     implementation(project(":core"))
     implementation(project(":vendor"))
+    implementation(libs.firebase.messaging)
 }

@@ -5,10 +5,11 @@ import { db, type Row } from "../db.js";
 import { areaList, serve } from "../services/range.js";
 import { STATES, stateFromPincode } from "../lib/gst.js";
 import { f, idParam, notFound } from "../lib/http.js";
-import { login, logout, requestReset, requestSignup, requireUser, resetPassword, signup } from "../services/auth.js";
+import { login, logout, requestReset, requestSignup, requireUser, resetPassword, sessionHash, signup } from "../services/auth.js";
 import { home, PRODUCT_COLUMNS, searchProducts } from "../services/catalog.js";
 import { billLink } from "../services/invoices.js";
 import { cancelByCustomer, getSettings, loadOrders, placeOrder, quote, submitPayment } from "../services/orders.js";
+import { pushConfig, registerPhone } from "../services/push.js";
 import { imageUpload, savePrivateImage } from "../services/storage.js";
 import { accountLimiter, authLimiter } from "./limits.js";
 
@@ -45,6 +46,12 @@ customer.patch("/me", requireUser, async (req, res) => {
   // The email is the login, so it can't be changed here without checking it. The admin can change it.
   const b = z.object({ name: f.text("Name", 80) }).parse(req.body);
   res.json(await db.one("UPDATE users SET name=$2 WHERE id=$1 RETURNING id, phone, name, email, business_gstin, business_name, business_address", [res.locals.user.id, b.name]));
+});
+
+customer.get("/push/config", async (_req, res) => { res.json(await pushConfig()); });
+customer.post("/me/push", requireUser, async (req, res) => {
+  await registerPhone(sessionHash(req), z.object({ token: z.string().min(20).max(4096) }).parse(req.body).token);
+  res.json({ ok: true });
 });
 
 /* ---------- catalogue (public) ---------- */

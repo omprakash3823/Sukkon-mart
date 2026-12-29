@@ -1,4 +1,5 @@
 <resources>
     <string name="app_name">Sukoon Mart</string>
     <color name="launcher_background">#FFFFFF</color>
+    <color name="notification">#1F7A0C</color>
 </resources>

@@ -42,6 +42,11 @@ fun OrdersTab(vm: ShopVm) {
     Column(Modifier.fillMaxSize().background(Brand.Canvas)) {
         BackBar("Orders", null)
         PrimaryTabRow(tabs.indexOfFirst { it.first == tab }) { tabs.forEach { (key, label) -> Tab(key == tab, { vm.openTab(key) }, text = { Text(label) }) } }
+        if (!notificationsAllowed()) Panel(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp)) {
+            Text("Notifications are off", color = Brand.Red, fontWeight = FontWeight.Bold)
+            Text("Your phone will not ring for new orders.")
+            TextButton({ openNotificationSettings(context) }) { Text("Turn on") }
+        }
         if (error != null) Box(Modifier.padding(horizontal = 16.dp)) { ErrorText(error) }
         when {
             s.items.isEmpty() && s.loading -> Loading()
@@ -78,6 +83,7 @@ private fun OrderCard(o: VendorOrder, busy: Boolean, onCancel: () -> Unit, onRem
     if (o.note.isNotBlank()) Text("Note: ${o.note}", Modifier.padding(top = 6.dp), color = Brand.DeepOrange)
     if (o.cancelReason.isNotBlank()) Text("Reason: ${o.cancelReason}", Modifier.padding(top = 6.dp), color = Brand.Red)
     if (o.status in listOf("out_for_delivery", "delivered", "refunded")) TextButton(onBill, enabled = !busy) { Text("Bill (PDF)") }
+    if (o.status == "placed") o.acceptBy?.let { Text("Accept before ${formatTime(it)}, or it is cancelled", Modifier.padding(top = 6.dp), color = Brand.Red, fontWeight = FontWeight.SemiBold) }
     next[o.status]?.let { (to, label) ->
         Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) { Text(o.address.recipient, fontWeight = FontWeight.SemiBold); Text(o.address.oneLine, color = Brand.Muted, style = MaterialTheme.typography.bodySmall) }

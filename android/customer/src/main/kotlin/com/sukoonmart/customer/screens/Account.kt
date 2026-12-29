@@ -60,6 +60,7 @@ fun OrderScreen(nav: NavHostController, vm: OrderVm = viewModel()) {
     val error by vm.error.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var confirm by remember { mutableStateOf(false) }
+    if (load.data?.isOpen == true) AskForNotifications()
     Poll(12) { if (load.data?.isOpen != false) vm.order.refresh(quiet = load.data != null) }
     if (confirm) ConfirmDialog("Cancel this order?", "This cancels every item in the order.", "Cancel order", { confirm = false }) { vm.cancel("Cancelled by customer") }
     Column(Modifier.fillMaxSize().background(Brand.Canvas)) {

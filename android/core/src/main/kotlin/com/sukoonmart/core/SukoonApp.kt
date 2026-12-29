@@ -12,7 +12,7 @@ import com.sukoonmart.core.net.AccountApi
 import com.sukoonmart.core.net.ApiClient
 
 /** Shared by the Sukoon Mart and Admin apps. Owns the few long-lived objects; swap for Hilt/Koin if this list grows. */
-class SukoonApp : Application(), SingletonImageLoader.Factory {
+open class SukoonApp : Application(), SingletonImageLoader.Factory {
     val session by lazy { Session(this) }
     val client by lazy { ApiClient(session) }
     val account: AccountApi by lazy { client.create() }
