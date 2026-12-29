@@ -2,6 +2,7 @@ package com.sukoonmart.customer
 
 import android.app.Application
 import android.net.Uri
+import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
@@ -78,11 +79,12 @@ class CartVm(app: Application) : BaseVm(app) {
         }
     }
     val method = MutableStateFlow("cod")
-    val note = MutableStateFlow("")
+    // Typed text is Compose state, not a flow: a flow answers a moment late, and fast typing then loses letters.
+    val note = mutableStateOf("")
     val gstBill = MutableStateFlow(false)
-    val buyerGstin = MutableStateFlow("")
-    val buyerName = MutableStateFlow("")
-    val buyerAddress = MutableStateFlow("")
+    val buyerGstin = mutableStateOf("")
+    val buyerName = mutableStateOf("")
+    val buyerAddress = mutableStateOf("")
     /** Offers the business used last time. It only fills gaps, and failing to load it must not block the cart. */
     fun wantGstBill(on: Boolean) {
         gstBill.value = on

@@ -19,9 +19,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -42,18 +46,21 @@ fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifi
     }
 }
 
+/** Shows capitals but leaves the typed text alone: changing it while someone types fast loses letters. The server stores capitals. */
+private val Capitals = VisualTransformation { TransformedText(AnnotatedString(String(CharArray(it.length) { i -> it[i].uppercaseChar() })), OffsetMapping.Identity) }
+
 @Composable
 fun Field(
     value: String, onChange: (String) -> Unit, label: String, modifier: Modifier = Modifier, keyboard: KeyboardType = KeyboardType.Text,
     max: Int = 250, singleLine: Boolean = true, help: String? = null, prefix: String? = null, digitsOnly: Boolean = false,
-    secret: Boolean = false,
+    secret: Boolean = false, capitals: Boolean = false,
 ) {
     var hidden by remember { mutableStateOf(secret) }
     OutlinedTextField(
         value, { new -> (if (digitsOnly) new.filter(Char::isDigit) else new).let { if (it.length <= max) onChange(it) } },
         modifier.fillMaxWidth(), label = { Text(label) }, singleLine = singleLine, shape = MaterialTheme.shapes.medium,
-        keyboardOptions = KeyboardOptions(keyboardType = if (secret) KeyboardType.Password else keyboard), supportingText = help?.let { { Text(it) } }, prefix = prefix?.let { { Text(it) } },
-        visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
+        keyboardOptions = KeyboardOptions(if (capitals) KeyboardCapitalization.Characters else KeyboardCapitalization.Unspecified, keyboardType = if (secret) KeyboardType.Password else keyboard), supportingText = help?.let { { Text(it) } }, prefix = prefix?.let { { Text(it) } },
+        visualTransformation = if (hidden) PasswordVisualTransformation() else if (capitals) Capitals else VisualTransformation.None,
         trailingIcon = if (secret) ({ TextButton({ hidden = !hidden }) { Text(if (hidden) "Show" else "Hide") } }) else null,
     )
 }

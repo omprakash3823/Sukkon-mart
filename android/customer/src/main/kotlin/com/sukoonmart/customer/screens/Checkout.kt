@@ -41,11 +41,11 @@ fun CartScreen(nav: NavHostController, vm: CartVm = viewModel()) {
     val busy by vm.busy.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
     val method by vm.method.collectAsStateWithLifecycle()
-    val note by vm.note.collectAsStateWithLifecycle()
+    val note by vm.note
     val gstBill by vm.gstBill.collectAsStateWithLifecycle()
-    val buyerGstin by vm.buyerGstin.collectAsStateWithLifecycle()
-    val buyerName by vm.buyerName.collectAsStateWithLifecycle()
-    val buyerAddress by vm.buyerAddress.collectAsStateWithLifecycle()
+    val buyerGstin by vm.buyerGstin
+    val buyerName by vm.buyerName
+    val buyerAddress by vm.buyerAddress
     val gstReady = !gstBill || (buyerGstin.length == 15 && buyerName.trim().length >= 3 && Regex("\\b[1-9]\\d{5}\\b").containsMatchIn(buyerAddress))
     Column(Modifier.fillMaxSize().background(Brand.Canvas).imePadding()) {
         BackBar("Your cart", { nav.popBackStack() })
@@ -109,7 +109,7 @@ fun CartScreen(nav: NavHostController, vm: CartVm = viewModel()) {
                             Switch(gstBill, vm::wantGstBill)
                         }
                         if (gstBill) {
-                            Field(buyerGstin, { vm.buyerGstin.value = it.uppercase() }, "Your GSTIN", max = 15)
+                            Field(buyerGstin, { vm.buyerGstin.value = it }, "Your GSTIN", max = 15, capitals = true)
                             Field(buyerName, { vm.buyerName.value = it }, "Business name", max = 120)
                             Field(buyerAddress, { vm.buyerAddress.value = it }, "Registered address with pincode", max = 250)
                         }
@@ -164,7 +164,7 @@ fun PayScreen(nav: NavHostController, vm: OrderVm = viewModel()) {
                 }
                 Panel {
                     Text("Step 2: Tell us you paid", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Field(utr, { utr = it.uppercase() }, "UTR / reference number", Modifier.padding(top = 8.dp), KeyboardType.Ascii, 24, help = "The 12-digit number on your UPI receipt")
+                    Field(utr, { utr = it }, "UTR / reference number", Modifier.padding(top = 8.dp), KeyboardType.Ascii, 24, help = "The 12-digit number on your UPI receipt", capitals = true)
                     shot?.let { AsyncImage(it, "Your screenshot", Modifier.padding(vertical = 8.dp).height(160.dp).clip(MaterialTheme.shapes.medium)) }
                     OutlinedButton({ pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, Modifier.fillMaxWidth()) { Text(if (shot == null) "Add payment screenshot" else "Change screenshot") }
                     ErrorText(error)

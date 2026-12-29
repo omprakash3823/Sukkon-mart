@@ -136,8 +136,8 @@ fun ShopForm(vm: ShopVm, s: Shop?, onClose: (() -> Unit)?, register: Boolean = s
             // Checked by the admin before approval, so they are fixed afterwards.
             if (s?.status == "approved" || s?.status == "suspended") Text("GST number: ${f.gstin.ifBlank { f.gstEnrolment.ifBlank { "not added" } }}. Contact Sukoon Mart to change it.", color = Brand.Muted)
             else {
-                Field(f.gstin, { f = f.copy(gstin = it.uppercase()) }, "GSTIN, if registered", max = 15, help = "15 letters and digits from your GST certificate")
-                if (f.gstin.isBlank()) Field(f.gstEnrolment, { f = f.copy(gstEnrolment = it.uppercase()) }, "GST enrolment number, if not registered", max = 20, help = "Free on the GST portal with your PAN. You need this or a GSTIN to sell.")
+                Field(f.gstin, { f = f.copy(gstin = it) }, "GSTIN, if registered", capitals = true, max = 15, help = "15 letters and digits from your GST certificate")
+                if (f.gstin.isBlank()) Field(f.gstEnrolment, { f = f.copy(gstEnrolment = it) }, "GST enrolment number, if not registered", capitals = true, max = 20, help = "Free on the GST portal with your PAN. You need this or a GSTIN to sell.")
             }
             Field(f.fssai, { f = f.copy(fssai = it) }, "FSSAI licence no. (optional)", keyboard = KeyboardType.Number, max = 14, digitsOnly = true)
         }
