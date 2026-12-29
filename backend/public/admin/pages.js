@@ -48,21 +48,49 @@ async function dashboard() {
     h("div", { className: "stats" }, stat("Orders today", d.ordersToday), stat("Open orders", d.openOrders), stat("Payments to verify", d.paymentsToVerify), stat("Refunds pending", d.refundsPending), stat("Vendors to approve", d.vendorsPending), stat("Customers", d.customers))];
 }
 
+/** Refund everything that is left, or only some items. The bill, commission, GST and TCS are corrected by the server. */
+function refundDialog(v, draw) {
+  const left = v.items.filter((i) => i.qty > i.refundedQty), fee = v.deliveryShare - v.refundedDelivery;
+  formDialog(`Refund ${v.storeName}`, [
+    ...left.map((i) => ({ name: `item${i.id}`, label: `${i.name} (${i.unit}), ${inr(i.price)} each`, type: "number", value: 0, max: i.qty - i.refundedQty, required: true, help: `How many to refund: 0 to ${i.qty - i.refundedQty}` })),
+    ...(fee > 0 ? [{ name: "delivery", label: `Delivery fee ${inr(fee)}`, type: "check", value: false }] : []),
+    { name: "reason", label: "Reason (shown to the customer)", required: true },
+  ], "Create refund", async (b) => {
+    const items = left.map((i) => ({ id: i.id, qty: b[`item${i.id}`] })).filter((i) => i.qty > 0);
+    await api.post(`/vendor-orders/${v.id}/refund`, { reason: b.reason, part: { items, delivery: !!b.delivery } });
+    toast("Added to Refunds. Now send the money and record it there."); await draw();
+  });
+}
+
+/** Before dispatch: the order goes on without what the shop does not have. */
+function removeDialog(v, draw) {
+  formDialog(`Remove items: ${v.storeName}`, [
+    ...v.items.map((i) => ({ name: `item${i.id}`, label: `${i.name} (${i.unit}), ${inr(i.price)} each`, type: "number", value: 0, max: i.qty, required: true, help: `How many to remove: 0 to ${i.qty}` })),
+    { name: "outOfStock", label: "Out of stock: also set the shop's stock of these to 0", type: "check", value: true },
+    { name: "reason", label: "Reason (shown to the customer)", value: "Not available", required: true },
+  ], "Remove items", async (b) => {
+    const items = v.items.map((i) => ({ id: i.id, qty: b[`item${i.id}`] })).filter((i) => i.qty > 0);
+    await api.post(`/vendor-orders/${v.id}/remove-items`, { items, subtotal: v.subtotal, outOfStock: b.outOfStock, reason: b.reason });
+    toast("Order updated. For a UPI order the difference is now in Refunds."); await draw();
+  });
+}
+
 /* ---------- orders ---------- */
 const NEXT = { placed: "accepted", accepted: "packed", packed: "out_for_delivery", out_for_delivery: "delivered" };
 const reason = (title, yes, fn) => formDialog(title, [{ name: "reason", label: "Reason", required: true }], yes, fn);
 const orders = list({
   title: "Orders", path: "/orders", search: "Order no. or full mobile", statuses: ["awaiting_payment", "placed", "accepted", "packed", "out_for_delivery", "delivered", "cancelled", "refunded"],
   render: (rows, draw) => rows.length ? h("div", {}, rows.map((o) => h("article", { className: "order" },
-    h("header", {}, h("div", {}, h("b", {}, o.code), " ", pill(o.status), h("div", { className: "muted" }, `${when(o.createdAt)} · ${o.address.recipient}, ${o.address.phone}`), h("div", { className: "muted" }, `${o.address.line1}, ${o.address.landmark ? o.address.landmark + ", " : ""}${o.address.city} ${o.address.pincode}`), o.note && h("div", {}, `Note: ${o.note}`)),
+    h("header", {}, h("div", {}, h("b", {}, o.code), " ", pill(o.status), h("div", { className: "muted" }, `${when(o.createdAt)} · ${o.address.recipient}, ${o.address.phone}`), h("div", { className: "muted" }, `${o.address.line1}, ${o.address.landmark ? o.address.landmark + ", " : ""}${o.address.city} ${o.address.pincode}`), o.buyerGstin && h("div", { className: "muted" }, `GST bill for ${o.buyerName}, ${o.buyerGstin}`), o.note && h("div", {}, `Note: ${o.note}`)),
       h("div", {}, h("b", {}, inr(o.total)), " ", pill(o.paymentStatus, o.paymentMethod === "cod" ? "Cash on delivery" : `UPI ${o.paymentStatus}`), h("div", { className: "muted" }, `Items ${inr(o.subtotal)} + delivery ${inr(o.deliveryFee)}`),
         o.vendorOrders.some((v) => ["out_for_delivery", "delivered"].includes(v.status) || v.bills.length) && button("Bill PDF", async () => openFile((await api.post(`/orders/${o.id}/invoice`)).path)))),
     o.vendorOrders.map((v) => h("section", { className: "part" },
-      h("div", {}, h("b", {}, v.storeName), " ", pill(v.status), h("ul", {}, v.items.map((i) => h("li", {}, `${i.name} (${i.unit}) × ${i.qty} = ${inr(i.lineTotal)}`))), v.cancelReason && h("div", { className: "muted" }, `Reason: ${v.cancelReason}`), v.bills.length > 0 && h("div", { className: "muted" }, `Bills: ${v.bills.join(", ")}`)),
-      h("div", {}, h("div", { className: "muted" }, `Commission ${pct(v.commissionBps)}: ${inr(v.commission)} · Vendor earns ${inr(v.vendorEarning)}`), actions(
+      h("div", {}, h("b", {}, v.storeName), " ", pill(v.status), h("ul", {}, v.items.map((i) => h("li", {}, `${i.name} (${i.unit}) × ${i.qty} = ${inr(i.lineTotal)}${i.refundedQty ? ` · ${i.refundedQty} refunded` : ""}`))), v.removals?.length > 0 && h("div", { className: "muted" }, `Removed: ${v.removals.map((m) => `${m.qty} × ${m.name}`).join(", ")}`), v.cancelReason && h("div", { className: "muted" }, `Reason: ${v.cancelReason}`), v.bills.length > 0 && h("div", { className: "muted" }, `Bills: ${v.bills.join(", ")}`)),
+      h("div", {}, h("div", { className: "muted" }, `Commission ${pct(v.commissionBps)}: ${inr(v.commission)}${v.commissionGst ? ` + GST ${inr(v.commissionGst)}` : ""} · Vendor earns ${inr(v.vendorEarning)}`), actions(
         NEXT[v.status] && button(`Mark ${label(NEXT[v.status]).toLowerCase()}`, () => api.post(`/vendor-orders/${v.id}/status`, { status: NEXT[v.status] }).then(done("Order updated", draw))),
         (NEXT[v.status] || v.status === "awaiting_payment") && button("Cancel", () => reason(v.status === "awaiting_payment" ? "Cancel the whole order" : `Cancel ${v.storeName} part`, "Cancel order", (b) => api.post(`/vendor-orders/${v.id}/cancel`, b).then(done("Order cancelled", draw))), "small danger"),
-        v.status === "delivered" && button("Refund", () => reason(`Refund ${inr(v.total)}`, "Create refund", (b) => api.post(`/vendor-orders/${v.id}/refund`, b).then(done("Refund added to Refunds", draw))), "small danger")))))))) : h("div", { className: "scroll empty" }, "No orders found"),
+        ["placed", "accepted", "packed"].includes(v.status) && button("Remove item", () => removeDialog(v, draw)),
+        v.status === "delivered" && button("Refund", () => refundDialog(v, draw), "small danger")))))))) : h("div", { className: "scroll empty" }, "No orders found"),
 });
 
 /* ---------- payments & refunds ---------- */
@@ -80,7 +108,7 @@ const refunds = list({
   title: "Refunds", path: "/refunds", statuses: ["pending", "processed", "dismissed"],
   render: (rows, draw) => table([
     ["Order", (r) => [h("b", {}, r.orderCode), h("small", {}, `${r.storeName} · ${r.paymentMethod === "cod" ? "Cash on delivery" : `UPI ${r.paymentStatus}`}`)]], ["Customer", (r) => [r.name || "No name", h("small", {}, r.phone)]],
-    ["Reason", (r) => r.reason], ["Status", (r) => [pill(r.status), r.reference && h("small", {}, r.reference)]], ["Amount", (r) => inr(r.amount), true],
+    ["Reason", (r) => [r.reason, r.detail && h("small", {}, r.detail)]], ["Status", (r) => [pill(r.status), r.reference && h("small", {}, r.reference)]], ["Amount", (r) => inr(r.amount), true],
     ["", (r) => r.status === "pending" && actions(["processed", "dismissed"].map((s) => button(s === "processed" ? "Mark refunded" : "Dismiss", () => formDialog(s === "processed" ? `Record refund of ${inr(r.amount)}` : "Dismiss refund", [{ name: "reference", label: s === "processed" ? "UTR / reference" : "Reason", required: true, help: s === "processed" ? "Send the money from your UPI app first, then record it here." : "" }], "Save", (b) => api.post(`/refunds/${r.id}/resolve`, { status: s, ...b }).then(done("Refund updated", draw))))))],
   ], rows, "No refunds"),
 });
@@ -92,6 +120,7 @@ async function editVendor(v, draw) {
     { name: "storeName", label: "Shop name", value: v.storeName, required: true }, { name: "address", label: "Store address", value: v.address, required: true }, { name: "pincode", label: "Pincode", value: v.pincode, required: true },
     { name: "gstin", label: "GSTIN", value: v.gstin, help: "We check that the number is well-formed. Look up the name and status at services.gst.gov.in > Search Taxpayer." },
     { name: "gstScheme", label: "GST scheme", type: "select", value: v.gstScheme, options: [["regular", "Regular (charges GST)"], ["composition", "Composition (does not charge GST)"]], help: "Only matters with a GSTIN." },
+    { name: "einvoice", label: "This shop must e-invoice (turnover above the government limit)", type: "check", value: !!v.einvoiceFrom },
     { name: "gstEnrolment", label: "GST enrolment number", value: v.gstEnrolment, help: "Only for a shop without a GSTIN. The shop gets it on the GST portal with its PAN." }, state,
     { name: "lat", label: "Latitude", type: "decimal", value: v.lat }, { name: "lng", label: "Longitude", type: "decimal", value: v.lng },
     { name: "commissionBps", label: "Commission %", type: "percent", value: v.commissionBps, help: "Leave empty to use the global rate. Applies to new orders only." },
@@ -175,8 +204,71 @@ async function settings(reload) {
     { name: "businessAddress", label: "Your business address", type: "textarea", value: s.businessAddress },
     { name: "businessGstin", label: "Your GSTIN", value: s.businessGstin, help: "Leave empty if you are not registered. The bill then shows no GST." },
     { name: "deliveryGstBps", label: "GST % included in the delivery fee", type: "percent", value: s.deliveryGstBps, help: "Ask your CA for the current rate." }, { name: "deliverySac", label: "SAC code for delivery", value: s.deliverySac, required: true },
+    { name: "commissionGstBps", label: "GST % added to your commission", type: "percent", value: s.commissionGstBps, required: true, help: "Taken from the shop on top of the commission once your GSTIN is filled in. New orders only. Your own store is left out." }, { name: "commissionSac", label: "SAC code for commission", value: s.commissionSac, required: true, help: "Check this with your CA." },
+    { name: "tcsMode", label: "Collect TCS from other shops", type: "select", value: s.tcsMode, options: [["off", "No"], ["collected", "Yes, when the customer's money comes to me"], ["all", "Yes, also when the shop keeps the COD cash"]], help: "Needs a separate TCS registration. Ask your CA which one applies to you." },
+    { name: "tcsBps", label: "TCS %", type: "percent", value: s.tcsBps, required: true }, { name: "tcsGstin", label: "Your TCS GSTIN", value: s.tcsGstin, help: "The number from the TCS registration, with a C in the 14th place." },
+    { name: "einvoice", label: "I must e-invoice: my turnover is above the government limit", type: "check", value: !!s.einvoiceFrom, help: "The limit was ₹5 crore a year when this was written; ask your CA. Applies to bills with a business GSTIN, from the moment you turn it on." },
     { name: "gstRates", label: "GST rates vendors can choose (%)", value: s.gstRates.map((r) => r / 100).join(", "), required: true, help: "Separate with commas. If the law changes a rate, change it here and then on the products." },
   ], "Save settings", (b) => api.put("/settings", { ...b, gstRates: b.gstRates.split(",").filter((x) => x.trim()).map((x) => Math.round(Number(x) * 100)) }).then(done("Settings saved", reload))))];
+}
+
+/* ---------- GST reports ---------- */
+/** Finds the signed QR codes in whatever the portal gave: a JSON or CSV file, or cells pasted from Excel. */
+function qrCodes(text) {
+  return [...new Set(text.match(/eyJ[\w-]+\.eyJ[\w-]+\.[\w-]+/g) ?? [])].filter((t) => {
+    try { const d = JSON.parse(JSON.parse(atob(t.split(".")[1].replaceAll("-", "+").replaceAll("_", "/"))).data); return d.Irn && d.DocNo; } catch { return false; }
+  });
+}
+async function einvoices() {
+  const box = h("div", { className: "card" });
+  const draw = async () => {
+    const rows = await api.get("/einvoices");
+    const sellers = new Map(rows.filter((r) => !r.problem).map((r) => [r.sellerGstin, r.sellerName]));
+    const input = h("textarea", { rows: 3, "aria-label": "Portal result", placeholder: "Or paste the portal's result here" }), file = h("input", { type: "file", "aria-label": "Portal result file", accept: ".json,.csv,.txt" });
+    box.replaceChildren(h("h2", {}, "E-invoices (IRN)"),
+      h("p", { className: "muted" }, "Bills to businesses from sellers who must e-invoice (turned on in Settings, or under Vendors > Edit). 1. Download the file. 2. Upload it at einvoice1.gst.gov.in under Bulk Upload, logged in as that seller. 3. Bring the result back here. The number and QR code then appear on the bill."),
+      table([["Bill", (r) => [h("b", {}, r.number), h("small", {}, r.date)]], ["Seller", (r) => [r.sellerName, h("small", {}, r.sellerGstin)]], ["Buyer", (r) => r.buyerName], ["Total", (r) => inr(r.total), true], ["", (r) => r.problem ? h("span", { className: "error" }, r.problem) : "Ready"]], rows, "None waiting"),
+      ...(rows.length ? [actions([...sellers].map(([gstin, name]) => button(`Download for ${name}`, async () => openFile((await api.post("/einvoices/file", { gstin })).path)))),
+        h("div", { className: "field" }, h("span", {}, "Result from the portal"), file, input), h("div", { className: "actions" }, button("Save numbers", async () => {
+          const codes = qrCodes(input.value + "\n" + (file.files[0] ? await file.files[0].text() : ""));
+          if (!codes.length) throw new Error("No signed QR codes found. If you have an Excel file, open it, copy all cells and paste them here.");
+          let saved = 0; const problems = [];
+          for (let i = 0; i < codes.length; i += 40) { const r = await api.post("/einvoices/numbers", { codes: codes.slice(i, i + 40) }); saved += r.saved; problems.push(...r.problems); }
+          await draw(); toast(`${saved} saved.${problems.length ? ` Not saved: ${problems.slice(0, 5).join("; ")}` : ""}`);
+        }, "primary"))] : []));
+  };
+  await draw();
+  return box;
+}
+
+async function gst() {
+  const now = new Date(Date.now() + 330 * 60000), months = Array.from({ length: 18 }, (_, i) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1)).toISOString().slice(0, 7));
+  const name = (m) => new Date(`${m}-01T00:00Z`).toLocaleDateString("en-IN", { timeZone: "UTC", month: "long", year: "numeric" });
+  const shops = (await api.get("/vendors")).items, bills = await api.get("/commission-bills");
+  const st = { month: months[0], seller: "mine" }, body = h("div");
+  const select = (key, text, options) => h("select", { "aria-label": text, onchange: (e) => { st[key] = e.target.value; draw(); } }, options.map(([v, t]) => h("option", { value: v }, t)));
+  const get = (file, text) => button(text, async () => {
+    const r = await api.post("/gst/export", { ...st, file });
+    openFile(r.path);
+    if (r.notes.length) dialog("Please check", r.notes.map((n) => h("p", {}, n)));
+  });
+  const stat = (t, v) => h("div", { className: "stat" }, h("span", {}, t), h("b", {}, v));
+  const draw = async () => {
+    try {
+      const r = await api.get(`/gst?${new URLSearchParams(st)}`), t = r.totals;
+      body.replaceChildren(
+        r.missing.length ? h("p", { className: "error" }, `Not complete: ${r.missing.length} dispatched order${r.missing.length === 1 ? " has" : "s have"} no bill yet (${r.missing.slice(0, 10).join(", ")}${r.missing.length > 10 ? ", …" : ""}). Press Bill PDF on the order to see what is missing.`) : "",
+        h("div", { className: "stats" }, stat("Bills", r.bills), stat("Credit notes", r.creditNotes), stat("Value without GST", inr(t.taxable)), stat("CGST", inr(t.cgst)), stat("SGST/UTGST", inr(t.sgst)), stat("IGST", inr(t.igst)), stat("Total", inr(t.total))),
+        h("div", { className: "card" }, h("h2", {}, "Files for your CA"), h("p", { className: "muted" }, "They open in Excel or Google Sheets. Credit notes are negative."), actions(get("bills", "All bills"), get("hsn", "HSN summary"), get("gstr8", "GSTR-8 (TCS)")),
+          h("h2", {}, "Files to upload on the GST portal"), h("p", { className: "muted" }, "In the GST portal open the return and choose Prepare Offline > Upload. Check the figures there with your CA before you file. GSTR-1 is for the seller chosen above; GSTR-8 is always yours."), actions(get("gstr1-json", "GSTR-1 (JSON)"), get("gstr8-json", "GSTR-8 (JSON)"))),
+        h("div", { className: "card" }, h("h2", {}, "By HSN/SAC and rate"), table([["HSN/SAC", (x) => x.code || "Not set"], ["Seller GSTIN", (x) => x.sellerGstin || "None"], ["GST", (x) => x.gstBps == null ? "-" : pct(x.gstBps), true], ["Quantity", (x) => x.qty, true], ["Value", (x) => inr(x.taxable), true], ["CGST", (x) => inr(x.cgst), true], ["SGST/UTGST", (x) => inr(x.sgst), true], ["IGST", (x) => inr(x.igst), true]], r.hsn, "No bills in this month")),
+        h("div", { className: "card" }, h("h2", {}, "GSTR-8: sales by other shops"), table([["Shop", (x) => [h("b", {}, x.storeName), h("small", {}, `${x.sellerNo}${x.registered ? "" : " (not registered)"}`)]], ["Supplied", (x) => inr(x.supplied), true], ["Returned", (x) => inr(x.returned), true], ["Net", (x) => inr(x.net), true], ["TCS", (x) => inr(x.cgst + x.sgst + x.igst), true]], r.gstr8, "Nothing recorded. TCS is turned on in Settings.")));
+    } catch (e) { body.replaceChildren(h("p", { className: "error" }, e.message)); }
+  };
+  await draw();
+  return [head("GST reports", select("month", "Month", months.map((m) => [m, name(m)])), select("seller", "Whose bills", [["mine", "My own filing"], ["all", "Everyone"], ...shops.filter((v) => !v.isPlatformStore).map((v) => [v.id, v.storeName])])), body, await einvoices(),
+    h("div", { className: "card" }, h("h2", {}, "Commission bills to shops"), h("p", { className: "muted" }, "Made automatically after each month ends, once your GSTIN is in Settings. The shop sees them in its app."),
+      table([["Bill", (b) => [h("b", {}, b.number), h("small", {}, b.kind === "credit_note" ? "Credit note" : "Tax invoice")]], ["Shop", (b) => b.storeName], ["Month", (b) => name(b.period)], ["Total", (b) => inr(b.total), true], ["", (b) => actions(button("PDF", async () => openFile((await api.post(`/commission-bills/${b.id}/link`)).path)))]], bills, "None yet"))];
 }
 
 /* ---------- outgoing email ---------- */
@@ -229,4 +321,4 @@ async function email(reload) {
       formEl([{ name: "to", label: "Send to", type: "email", required: true, placeholder: "you@gmail.com" }], "Send test", (b) => api.post("/mail/test", b).then(done("Test email sent. Check the inbox and the spam folder."))))].filter(Boolean);
 }
 
-export const pages = { dashboard: ["Dashboard", dashboard], orders: ["Orders", orders], payments: ["Payments", payments, "paymentsToVerify"], refunds: ["Refunds", refunds, "refundsPending"], vendors: ["Vendors", vendors, "vendorsPending"], products: ["Products", products], categories: ["Categories", categories], areas: ["Delivery areas", areas], customers: ["Customers", customers], email: ["Email", email], settings: ["Settings", settings] };
+export const pages = { dashboard: ["Dashboard", dashboard], orders: ["Orders", orders], payments: ["Payments", payments, "paymentsToVerify"], refunds: ["Refunds", refunds, "refundsPending"], vendors: ["Vendors", vendors, "vendorsPending"], products: ["Products", products], categories: ["Categories", categories], areas: ["Delivery areas", areas], gst: ["GST reports", gst], customers: ["Customers", customers], email: ["Email", email], settings: ["Settings", settings] };

@@ -11,9 +11,12 @@ export const STATES: Record<string, string> = {
 export const isUt = (state: string) => ["04", "26", "31", "35", "38"].includes(state);
 
 const DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+/** The separate registration for collecting TCS has a C in the 14th place. */
+export const isTcsGstin = (s: string) => checksOut(s, "C");
 /** Checks state, pattern and check digit. Only the GST portal can tell whether the number is active and whose it is. */
-export function isGstin(s: string): boolean {
-  if (!/^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(s) || !STATES[s.slice(0, 2)]) return false;
+export const isGstin = (s: string) => checksOut(s, "Z");
+function checksOut(s: string, mark: string): boolean {
+  if (!/^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z][A-Z][0-9A-Z]$/.test(s) || s[13] !== mark || !STATES[s.slice(0, 2)]) return false;
   let sum = 0;
   for (let i = 0; i < 14; i++) {
     const p = DIGITS.indexOf(s[i]!) * (i % 2 ? 2 : 1);
@@ -50,6 +53,11 @@ export function splitTax(total: number, bps: number, interstate: boolean) {
   const half = Math.round((total * bps) / (2 * (10_000 + bps)));
   return { taxable: total - 2 * half, cgst: half, sgst: half, igst: 0 };
 }
+
+/** Adds tax to an amount without it, e.g. a commission. Always even, so it can be halved whichever way it is billed. */
+export const addedTax = (amount: number, bps: number) => 2 * Math.round((amount * bps) / 20_000);
+/** The share of `whole` for part number `from`..`to` of `of`. Shares of consecutive parts add up exactly. */
+export const slice = (whole: number, from: number, to: number, of: number) => Math.round((whole * to) / of) - Math.round((whole * from) / of);
 
 /** India's financial year starts on 1 April: 2026-12-29 -> "2627". */
 export function financialYear(d: Date): string {

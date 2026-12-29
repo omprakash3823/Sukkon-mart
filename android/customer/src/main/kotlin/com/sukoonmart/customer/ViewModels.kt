@@ -79,6 +79,18 @@ class CartVm(app: Application) : BaseVm(app) {
     }
     val method = MutableStateFlow("cod")
     val note = MutableStateFlow("")
+    val gstBill = MutableStateFlow(false)
+    val buyerGstin = MutableStateFlow("")
+    val buyerName = MutableStateFlow("")
+    val buyerAddress = MutableStateFlow("")
+    /** Offers the business used last time. It only fills gaps, and failing to load it must not block the cart. */
+    fun wantGstBill(on: Boolean) {
+        gstBill.value = on
+        if (on && buyerGstin.value.isBlank()) viewModelScope.launch {
+            val u = runCatching { getApplication<Application>().sukoon.account.me() }.getOrNull() ?: return@launch
+            if (buyerGstin.value.isBlank() && buyerName.value.isBlank() && buyerAddress.value.isBlank()) { buyerGstin.value = u.businessGstin; buyerName.value = u.businessName; buyerAddress.value = u.businessAddress }
+        }
+    }
     // Reused until the server gives a definite answer, so retrying after a timeout cannot order twice.
     private var key = UUID.randomUUID().toString()
 
@@ -92,7 +104,8 @@ class CartVm(app: Application) : BaseVm(app) {
         val q = quote.state.value.data ?: return
         val addressId = store.place.value?.addressId ?: return
         action(onError = { if (it is retrofit2.HttpException && it.code() < 500) { key = UUID.randomUUID().toString(); quote.refresh() } }) {
-            val order = api.placeOrder(PlaceOrder(addressId, q.items.map { CartItem(it.productId, it.qty) }, method.value, q.total, key, note.value))
+            val order = api.placeOrder(PlaceOrder(addressId, q.items.map { CartItem(it.productId, it.qty) }, method.value, q.total, key, note.value,
+                if (gstBill.value) buyerGstin.value.trim() else "", if (gstBill.value) buyerName.value.trim() else "", if (gstBill.value) buyerAddress.value.trim() else ""))
             key = UUID.randomUUID().toString()
             store.clearCart()
             onPlaced(order)

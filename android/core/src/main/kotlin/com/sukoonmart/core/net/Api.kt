@@ -47,6 +47,8 @@ interface VendorApi {
     @POST("vendor/me/open") suspend fun setOpen(@Body b: OpenInput): ShopResult
     @GET("vendor/dashboard") suspend fun dashboard(): Dashboard
     @GET("vendor/ledger") suspend fun ledger(@Query("page") page: Int): Page<LedgerEntry>
+    @GET("vendor/commission-bills") suspend fun commissionBills(): List<CommissionBill>
+    @POST("vendor/commission-bills/{id}/link") suspend fun commissionBill(@Path("id") id: Int): BillLink
     @GET("vendor/products") suspend fun products(): List<VendorProduct>
     @POST("vendor/products") suspend fun addProduct(@Body b: ProductInput): VendorProduct
     @PUT("vendor/products/{id}") suspend fun updateProduct(@Path("id") id: Int, @Body b: ProductInput): VendorProduct
@@ -56,5 +58,6 @@ interface VendorApi {
     @GET("vendor/orders") suspend fun orders(@Query("tab") tab: String, @Query("page") page: Int): Page<VendorOrder>
     @POST("vendor/orders/{id}/status") suspend fun setStatus(@Path("id") id: Int, @Body b: StatusInput): VendorOrder
     @POST("vendor/orders/{id}/invoice") suspend fun bill(@Path("id") id: Int): BillLink
+    @POST("vendor/orders/{id}/remove-items") suspend fun removeItems(@Path("id") id: Int, @Body b: RemoveInput): VendorOrder
     @POST("vendor/orders/{id}/cancel") suspend fun cancel(@Path("id") id: Int, @Body b: ReasonInput): VendorOrder
 }

@@ -32,6 +32,9 @@ export const f = {
   lat: z.number().min(-90).max(90).nullish(),
   lng: z.number().min(-180).max(180).nullish(),
   image: z.string().regex(/^\/(uploads|seed)\/[\w.\-]+$/, "Invalid image").nullish(),
+  /** Some pieces of some items of an order. */
+  itemQtys: z.array(z.object({ id: z.number().int().positive(), qty: z.number().int().min(1).max(1000) })).max(100)
+    .refine((a) => new Set(a.map((i) => i.id)).size === a.length, "Each item can only be listed once"),
   gstin: z.string().trim().toUpperCase().max(15).refine((s) => s === "" || isGstin(s), "This GSTIN is not valid. Check each letter and digit."),
   gstEnrolment: z.string().trim().toUpperCase().regex(/^([A-Z0-9]{10,20})?$/, "Enter a valid GST enrolment number"),
   stateCode: z.string().refine((s) => s === "" || s in STATES, "Choose a state"), // "" = work it out from the pincode

@@ -7,7 +7,7 @@ import { errorHandler, notFound } from "./lib/http.js";
 import { admin } from "./routes/admin.js";
 import { customer } from "./routes/customer.js";
 import { vendor } from "./routes/vendor.js";
-import { pdfForLink } from "./services/invoices.js";
+import { fileForLink } from "./services/invoices.js";
 import { sendImage } from "./services/storage.js";
 
 export function createApp() {
@@ -22,8 +22,8 @@ export function createApp() {
 
   app.get("/uploads/:name", (req, res) => sendImage(res, req.params.name, true));
   app.get("/invoices/:token/:name", async (req, res) => { // the token is the permission; the name is only for the saved file
-    const pdf = await pdfForLink(req.params.token);
-    res.set({ "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex", "Content-Disposition": "inline" }).type("pdf").send(pdf);
+    const { type, body } = await fileForLink(req.params.token);
+    res.set({ "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex", "Content-Disposition": type === "pdf" ? "inline" : "attachment" }).type(type).send(body);
   });
   app.get("/logo.png", (_req, res) => { // shown inside emails, so other sites may load it
     res.set("Cross-Origin-Resource-Policy", "cross-origin").sendFile(path.resolve("public/admin/logo.png"), { maxAge: "7d" });

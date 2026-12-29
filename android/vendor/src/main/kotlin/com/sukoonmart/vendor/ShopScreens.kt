@@ -11,6 +11,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -22,14 +23,19 @@ import kotlin.math.abs
 
 private fun entryName(type: String) = when (type) {
     "sale" -> "Sale"; "commission" -> "Commission"; "cod_cash_held" -> "Cash you collected"; "sale_reversal" -> "Sale refunded"
-    "commission_reversal" -> "Commission returned"; "payout" -> "Paid to you"; "settlement" -> "You paid Sukoon Mart"; else -> type
+    "commission_reversal" -> "Commission returned"; "commission_gst" -> "GST on commission"; "commission_gst_reversal" -> "GST on commission returned"
+    "tcs" -> "TCS (claim it on the GST portal)"; "tcs_reversal" -> "TCS returned"; "payout" -> "Paid to you"; "settlement" -> "You paid Sukoon Mart"; else -> type
 }
 
 @Composable
 fun EarningsTab(vm: ShopVm) {
     val load by vm.dashboard.state.collectAsStateWithLifecycle()
     val ledger by vm.ledger.state.collectAsStateWithLifecycle()
-    LaunchedEffect(Unit) { vm.dashboard.refresh(); vm.ledger.refresh() }
+    val bills by vm.commissionBills.state.collectAsStateWithLifecycle()
+    val busy by vm.busy.collectAsStateWithLifecycle()
+    val error by vm.error.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    LaunchedEffect(Unit) { vm.dashboard.refresh(); vm.ledger.refresh(); vm.commissionBills.refresh() }
     Column(Modifier.fillMaxSize().background(Brand.Canvas)) {
         BackBar("Earnings", null)
         LoadContent(load, { vm.dashboard.refresh() }) { d ->
@@ -37,7 +43,7 @@ fun EarningsTab(vm: ShopVm) {
                 item {
                     Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(Brand.Green).padding(18.dp)) {
                         Text("Your earnings", color = Color.White); Text(rupees(d.totalEarnings), color = Color.White, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-                        Text("Sales ${rupees(d.totalSales)} − commission ${rupees(d.totalCommission)}", color = Color.White)
+                        Text("Sales ${rupees(d.totalSales)} − commission and its GST ${rupees(d.totalCommission)}", color = Color.White)
                     }
                 }
                 item {
@@ -45,7 +51,20 @@ fun EarningsTab(vm: ShopVm) {
                         AmountRow("Sales today", rupees(d.todaySales)); AmountRow("Products", "${d.products}"); AmountRow("Low or out of stock", "${d.lowStock}", color = if (d.lowStock > 0) Brand.Red else Color.Unspecified)
                         HorizontalDivider(Modifier.padding(vertical = 6.dp))
                         AmountRow(when { d.balance > 0 -> "Sukoon Mart owes you"; d.balance < 0 -> "You owe Sukoon Mart"; else -> "Balance" }, rupees(abs(d.balance)), strong = true, color = if (d.balance < 0) Brand.DeepOrange else Brand.DeepGreen)
-                        if (d.balance < 0) Text("This is commission and delivery fees from cash orders you collected.", color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
+                        if (d.balance < 0) Text("This is commission, its GST and delivery fees from cash orders you collected.", color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                if (!bills.data.isNullOrEmpty()) item {
+                    Panel {
+                        Text("Commission bills", fontWeight = FontWeight.Bold)
+                        Text("Your accountant can claim back the GST on these.", color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
+                        ErrorText(error)
+                        bills.data.orEmpty().forEach { b ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("${b.period} · ${if (b.kind == "credit_note") "credit note" else "bill"} · ${rupees(b.total)}", Modifier.weight(1f))
+                                TextButton({ vm.commissionBill(b) { path -> if (!openBill(context, path)) vm.error.value = "No app found to open the bill." } }, enabled = !busy) { Text("PDF") }
+                            }
+                        }
                     }
                 }
                 item { Text("Statement", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }

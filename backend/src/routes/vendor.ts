@@ -3,8 +3,8 @@ import { z } from "zod";
 import { db, type Row } from "../db.js";
 import { badRequest, conflict, f, idParam, notFound } from "../lib/http.js";
 import { requireApprovedVendor, requireUser, requireVendor } from "../services/auth.js";
-import { billLink, chargesGst } from "../services/invoices.js";
-import { advance, cancelVendorOrder, getSettings } from "../services/orders.js";
+import { billLink, chargesGst, commissionBillLink, commissionBills } from "../services/invoices.js";
+import { advance, cancelVendorOrder, getSettings, removeBody, removeItems } from "../services/orders.js";
 import { createProduct, deleteProduct, productBody, updateProduct, VENDOR_PRODUCT } from "../services/products.js";
 import { imageUpload, savePublicImage } from "../services/storage.js";
 
@@ -72,11 +72,11 @@ vendor.get("/dashboard", async (_req, res) => {
       (SELECT count(*) FROM vendor_orders WHERE vendor_id=$1 AND status IN ('accepted','packed','out_for_delivery')) AS active_orders,
       (SELECT count(*) FROM products WHERE vendor_id=$1 AND NOT is_deleted) AS products,
       (SELECT count(*) FROM products WHERE vendor_id=$1 AND NOT is_deleted AND stock <= 5) AS low_stock,
-      (SELECT coalesce(sum(subtotal),0) FROM vendor_orders WHERE vendor_id=$1 AND status='delivered'
+      (SELECT coalesce(sum(net_sales),0) FROM vendor_orders WHERE vendor_id=$1 AND status='delivered'
          AND (delivered_at AT TIME ZONE 'Asia/Kolkata')::date = (now() AT TIME ZONE 'Asia/Kolkata')::date) AS today_sales,
       (SELECT coalesce(sum(amount) FILTER (WHERE type IN ('sale','sale_reversal')),0) FROM vendor_ledger WHERE vendor_id=$1) AS total_sales,
-      (SELECT coalesce(-sum(amount) FILTER (WHERE type IN ('commission','commission_reversal')),0) FROM vendor_ledger WHERE vendor_id=$1) AS total_commission,
-      (SELECT coalesce(sum(amount) FILTER (WHERE type IN ('sale','sale_reversal','commission','commission_reversal')),0) FROM vendor_ledger WHERE vendor_id=$1) AS total_earnings,
+      (SELECT coalesce(-sum(amount) FILTER (WHERE type LIKE 'commission%'),0) FROM vendor_ledger WHERE vendor_id=$1) AS total_commission,
+      (SELECT coalesce(sum(amount) FILTER (WHERE type LIKE 'sale%' OR type LIKE 'commission%'),0) FROM vendor_ledger WHERE vendor_id=$1) AS total_earnings,
       (SELECT coalesce(sum(amount),0) FROM vendor_ledger WHERE vendor_id=$1) AS balance`, [res.locals.vendor.id]));
 });
 vendor.get("/ledger", async (req, res) => {
@@ -87,6 +87,10 @@ vendor.get("/ledger", async (req, res) => {
     [res.locals.vendor.id, (page - 1) * 50]);
   res.json({ items: rows.slice(0, 50), hasMore: rows.length > 50 });
 });
+
+/** What you billed this shop for commission, one per month. */
+vendor.get("/commission-bills", async (_req, res) => { res.json(await commissionBills(res.locals.vendor.id)); });
+vendor.post("/commission-bills/:id/link", async (req, res) => { res.json(await commissionBillLink(idParam(req), res.locals.vendor.id)); });
 
 /* ---------- products ---------- */
 vendor.get("/products", async (_req, res) => {
@@ -116,9 +120,10 @@ vendor.post("/uploads", requireApprovedVendor, imageUpload, async (req, res) => 
 });
 
 /* ---------- orders: unpaid UPI orders stay hidden until the admin verifies payment ---------- */
-const ORDER_SQL = `SELECT vo.*, 'SM' || (100000 + o.id) AS code, o.address, o.note, o.payment_method, o.payment_status,
+const ORDER_SQL = `SELECT vo.*, 'SM' || (100000 + o.id) AS code, o.address, o.note, o.buyer_gstin, o.buyer_name, o.payment_method, o.payment_status,
     CASE WHEN o.payment_method='cod' THEN vo.total ELSE 0 END AS collect_cash,
-    (SELECT json_agg(i ORDER BY i.id) FROM order_items i WHERE i.vendor_order_id = vo.id) AS items
+    (SELECT json_agg(i ORDER BY i.id) FROM order_items i WHERE i.vendor_order_id = vo.id) AS items,
+    (SELECT json_agg(m ORDER BY m.id) FROM order_removals m WHERE m.vendor_order_id = vo.id) AS removals
   FROM vendor_orders vo JOIN orders o ON o.id = vo.order_id WHERE vo.vendor_id=$1
     AND (vo.status <> 'awaiting_payment') AND (o.payment_method = 'cod' OR o.payment_status = 'verified')`;
 const oneOrder = async (vendorId: number, id: number) => {
@@ -143,6 +148,10 @@ vendor.post("/orders/:id/invoice", async (req, res) => {
 vendor.post("/orders/:id/status", async (req, res) => {
   const { status } = z.object({ status: z.enum(["accepted", "packed", "out_for_delivery", "delivered"]) }).parse(req.body);
   await advance(idParam(req), status, "vendor", res.locals.vendor.id);
+  res.json(await oneOrder(res.locals.vendor.id, idParam(req)));
+});
+vendor.post("/orders/:id/remove-items", async (req, res) => {
+  await removeItems(idParam(req), "vendor", removeBody.parse(req.body), res.locals.vendor.id);
   res.json(await oneOrder(res.locals.vendor.id, idParam(req)));
 });
 vendor.post("/orders/:id/cancel", async (req, res) => {

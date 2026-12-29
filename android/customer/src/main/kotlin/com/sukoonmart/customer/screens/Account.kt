@@ -81,7 +81,7 @@ fun OrderScreen(nav: NavHostController, vm: OrderVm = viewModel()) {
                 Panel {
                     Text("Bill", fontWeight = FontWeight.Bold)
                     AmountRow("Items", rupees(o.subtotal)); AmountRow("Delivery fee", if (o.deliveryFee == 0) "FREE" else rupees(o.deliveryFee)); AmountRow("Total", rupees(o.total), strong = true)
-                    if (o.payable != o.total && o.payable > 0) AmountRow("After cancelled items", rupees(o.payable), strong = true)
+                    if (o.payable != o.total && o.payable > 0) AmountRow("After changes", rupees(o.payable), strong = true)
                     Text(if (o.paymentMethod == "cod") "Cash on delivery" else "UPI" + (o.payment?.let { " · UTR ${it.utr}" } ?: ""), color = Brand.Muted)
                 }
                 if (o.vendorOrders.any { it.status in listOf("out_for_delivery", "delivered", "refunded") })
@@ -102,7 +102,7 @@ private val steps = listOf("placed", "accepted", "packed", "out_for_delivery", "
 private fun ShopPart(s: ShopOrder) = Panel {
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) { Text(s.storeName, Modifier.weight(1f), fontWeight = FontWeight.Bold); StatusPill(s.status) }
     if (s.cancelReason.isNotBlank()) Text("Reason: ${s.cancelReason}", color = Brand.Red)
-    s.refund?.let { Text(when (it.status) { "processed" -> "Refund of ${rupees(it.amount)} sent · ref ${it.reference}"; "pending" -> "Refund of ${rupees(it.amount)} is being processed"; else -> "Refund closed: ${it.reference}" }, color = Brand.DeepOrange, fontWeight = FontWeight.SemiBold) }
+    s.refunds.orEmpty().forEach { if (it.detail.isNotBlank()) Text("Refunded: ${it.detail}", color = Brand.Muted); Text(when (it.status) { "processed" -> "Refund of ${rupees(it.amount)} sent · ref ${it.reference}"; "pending" -> "Refund of ${rupees(it.amount)} is being processed"; else -> "Refund closed: ${it.reference}" }, color = Brand.DeepOrange, fontWeight = FontWeight.SemiBold) }
     val at = steps.indexOf(s.status)
     if (at >= 0) Column(Modifier.padding(vertical = 10.dp)) {
         steps.forEachIndexed { i, step ->
@@ -118,6 +118,7 @@ private fun ShopPart(s: ShopOrder) = Panel {
         }
     }
     s.items.forEach { AmountRow("${it.qty} × ${it.name} (${it.unit})", rupees(it.lineTotal)) }
+    s.removals.orEmpty().forEach { Text("Removed by the shop: ${it.qty} × ${it.name} (${rupees(it.amount)}). ${it.reason}", Modifier.padding(top = 4.dp), color = Brand.DeepOrange) }
 }
 
 @Composable

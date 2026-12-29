@@ -16,7 +16,10 @@ import kotlinx.serialization.Serializable
 @Serializable data class ResetInput(val email: String, val code: String, val password: String)
 /** [devCode] is only filled in by a development server without email. */
 @Serializable data class CodeSent(val devCode: String? = null)
-@Serializable data class User(val id: Int, val phone: String, val name: String = "", val email: String = "")
+@Serializable data class User(
+    val id: Int, val phone: String, val name: String = "", val email: String = "",
+    val businessGstin: String = "", val businessName: String = "", val businessAddress: String = "", // from the last order with a GST bill
+)
 @Serializable data class LoginResult(val token: String, val user: User)
 @Serializable data class ProfileUpdate(val name: String)
 
@@ -54,16 +57,19 @@ import kotlinx.serialization.Serializable
 )
 @Serializable data class PlaceOrder(
     val addressId: Int, val items: List<CartItem>, val paymentMethod: String, val expectedTotal: Int, val idempotencyKey: String, val note: String,
+    val buyerGstin: String = "", val buyerName: String = "", val buyerAddress: String = "",
 )
 
 @Serializable data class OrderItem(
     val id: Int, val name: String, val unit: String, val imageUrl: String? = null, val mrp: Int, val price: Int, val qty: Int, val lineTotal: Int,
 )
 @Serializable data class OrderEvent(val status: String, val note: String = "", val createdAt: String)
-@Serializable data class Refund(val amount: Int, val status: String, val reference: String = "")
+@Serializable data class Refund(val amount: Int, val status: String, val reference: String = "", val detail: String = "")
+/** Taken out of the order by the shop before it was sent. */
+@Serializable data class Removal(val name: String, val qty: Int, val amount: Int, val reason: String = "")
 @Serializable data class ShopOrder(
     val id: Int, val status: String, val storeName: String, val storePhone: String = "", val subtotal: Int, val deliveryShare: Int, val total: Int,
-    val cancelReason: String = "", val items: List<OrderItem>, val events: List<OrderEvent> = emptyList(), val refund: Refund? = null,
+    val cancelReason: String = "", val items: List<OrderItem>, val events: List<OrderEvent> = emptyList(), val refunds: List<Refund>? = null, val removals: List<Removal>? = null,
 )
 @Serializable data class Payment(val utr: String, val status: String, val note: String = "")
 @Serializable data class UpiDetails(val id: String, val name: String, val uri: String, val qrUrl: String? = null)
@@ -95,6 +101,8 @@ import kotlinx.serialization.Serializable
     val newOrders: Int, val activeOrders: Int, val products: Int, val lowStock: Int, val todaySales: Long, val totalSales: Long,
     val totalCommission: Long, val totalEarnings: Long, val balance: Long,
 )
+/** What Sukoon Mart billed the shop for a month ("2026-12") of commission. */
+@Serializable data class CommissionBill(val id: Int, val number: String, val kind: String, val period: String, val total: Int)
 @Serializable data class LedgerEntry(val id: Int, val type: String, val amount: Int, val note: String = "", val createdAt: String, val orderCode: String? = null)
 @Serializable data class VendorProduct(
     val id: Int, val categoryId: Int, val name: String, val description: String = "", val unit: String, val mrp: Int, val price: Int, val stock: Int,
@@ -109,9 +117,13 @@ import kotlinx.serialization.Serializable
 @Serializable data class VendorOrder(
     val id: Int, val code: String, val status: String, val createdAt: String, val address: Address, val note: String = "", val paymentMethod: String,
     val collectCash: Int, val subtotal: Int, val total: Int, val commissionBps: Int, val commission: Int, val vendorEarning: Int,
-    val cancelReason: String = "", val items: List<OrderItem>,
+    val commissionGst: Int = 0, val refundedSubtotal: Int = 0, val buyerGstin: String = "", val buyerName: String = "",
+    val cancelReason: String = "", val items: List<OrderItem>, val removals: List<Removal>? = null,
 )
 /** A link to a bill PDF that works for a few minutes without logging in. */
 @Serializable data class BillLink(val path: String)
 @Serializable data class StatusInput(val status: String)
+@Serializable data class ItemQty(val id: Int, val qty: Int)
+/** [subtotal] is what the shop saw, so a repeated tap cannot remove twice. */
+@Serializable data class RemoveInput(val items: List<ItemQty>, val subtotal: Int, val outOfStock: Boolean, val reason: String)
 @Serializable data class ReasonInput(val reason: String)

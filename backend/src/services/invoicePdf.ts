@@ -1,9 +1,10 @@
 import path from "node:path";
 import PDFDocument from "pdfkit";
+import QRCode from "qrcode";
 import { STATES } from "../lib/gst.js";
 import type { Bill } from "./invoices.js";
 
-type Printed = { number: string; issuedAt: string | Date; bill: Bill };
+type Printed = { number: string; issuedAt: string | Date; bill: Bill; irn?: { no: string; date: string; qr: string } | "waiting" | null };
 type Align = "left" | "right";
 const LEFT = 36, RIGHT = 559, BOTTOM = 800; // A4 is 595 x 842 points
 const GREEN = "#1f7a0c", INK = "#1c2419", MUTED = "#5d6a57", RULE = "#cfd8ca";
@@ -56,7 +57,7 @@ class Page {
   rule() { this.doc.moveTo(LEFT, this.y).lineTo(RIGHT, this.y).lineWidth(0.7).strokeColor(RULE).stroke(); }
 }
 
-function drawBill(doc: PDFKit.PDFDocument, { number, issuedAt, bill: b }: Printed) {
+function drawBill(doc: PDFKit.PDFDocument, { number, issuedAt, bill: b, irn }: Printed, qr: Buffer | null) {
   const p = new Page(doc), half = (RIGHT - LEFT - 20) / 2, mid = LEFT + half + 20;
   // The law wants the seller's name as large as the marketplace's, so both use the same size.
   p.text(b.seller.name, LEFT, p.y, half, { bold: true, size: 14, color: GREEN });
@@ -69,11 +70,11 @@ function drawBill(doc: PDFKit.PDFDocument, { number, issuedAt, bill: b }: Printe
   };
   p.y = Math.max(
     block([b.seller.owner && `Owner: ${b.seller.owner}`, b.seller.address, b.seller.state && `State: ${state(b.seller.state)}`, b.seller.gstin && `GSTIN: ${b.seller.gstin}`, b.seller.fssai && `FSSAI: ${b.seller.fssai}`], LEFT, "left"),
-    block([`No. ${number}`, `Date: ${date(issuedAt)}`, `Order: ${b.orderCode}`, `Ordered: ${date(b.orderedAt, true)}`, b.against && `Against bill: ${b.against}`, b.reason && `Reason: ${b.reason}`], mid, "right")) + 8;
-  p.text("Sold through", mid, p.y, half, { align: "right", color: MUTED });
-  p.text("Sukoon Mart", mid, p.y + 13, half, { bold: true, size: 14, align: "right", color: GREEN });
+    block([`No. ${number}`, `Date: ${date(issuedAt)}`, b.orderCode && `Order: ${b.orderCode}`, b.orderCode && `Ordered: ${date(b.orderedAt, true)}`, b.period && `Period: ${b.period}`, b.against && `Against bill: ${b.against}`, b.reason && `Reason: ${b.reason}`], mid, "right")) + 8;
+  if (b.orderCode) p.text("Sold through", mid, p.y, half, { align: "right", color: MUTED });
+  if (b.orderCode) p.text("Sukoon Mart", mid, p.y + 13, half, { bold: true, size: 14, align: "right", color: GREEN });
   let y = p.y + p.text("Bill to", LEFT, p.y, half, { color: MUTED });
-  for (const r of [`${b.buyer.name}, ${b.buyer.phone}`, b.buyer.address, b.buyer.state && `Place of supply: ${state(b.buyer.state)}`]) if (r) y += p.text(r, LEFT, y, half);
+  for (const r of [`${b.buyer.name}, ${b.buyer.phone}`, b.buyer.address, b.buyer.gstin && `GSTIN: ${b.buyer.gstin}`, b.shipTo && `Deliver to: ${b.shipTo.name}, ${b.shipTo.address}`, b.buyer.state && `Place of supply: ${state(b.buyer.state)}`]) if (r) y += p.text(r, LEFT, y, half);
   p.y = Math.max(y, p.y + 33) + 12;
 
   const taxCols: [string, (l: Bill["lines"][number]) => string, number][] =
@@ -119,18 +120,26 @@ function drawBill(doc: PDFKit.PDFDocument, { number, issuedAt, bill: b }: Printe
   }
   total(b.against ? "Total credited" : "Total", b.total, true);
   p.y += 10;
-  for (const line of [b.tax !== "none" && "Prices include GST. Tax payable on reverse charge: No.", b.note, "This is a computer-generated bill."]) if (line) p.y += p.text(line, LEFT, p.y, RIGHT - LEFT, { color: MUTED, size: 8.5 });
+  for (const line of [b.tax !== "none" && `${b.period ? "" : "Prices include GST. "}Tax payable on reverse charge: No.`, b.note, "This is a computer-generated bill."]) if (line) p.y += p.text(line, LEFT, p.y, RIGHT - LEFT, { color: MUTED, size: 8.5 });
+  if (irn === "waiting") p.y += p.text("E-invoice number (IRN) not received yet. Ask for this bill again later: the final one carries the number and a QR code.", LEFT, p.y + 4, RIGHT - LEFT, { bold: true, size: 8.5 });
+  else if (irn && qr) {
+    room(170);
+    doc.image(qr, LEFT, p.y + 8, { width: 150 });
+    let at = p.y + 16;
+    for (const [line, bold] of [["E-invoice", true], [`IRN: ${irn.no}`, false], [`Registered: ${irn.date}`, false]] as const) at += p.text(line, LEFT + 165, at, RIGHT - LEFT - 165, { bold }) + 2;
+  }
 }
 
 /** One PDF, with each bill starting on its own page. */
-export function billsPdf(bills: Printed[]): Promise<Buffer> {
+export async function billsPdf(bills: Printed[]): Promise<Buffer> {
+  const codes = await Promise.all(bills.map((b) => (b.irn && b.irn !== "waiting" ? QRCode.toBuffer(b.irn.qr, { errorCorrectionLevel: "L", margin: 1, scale: 6 }) : null)));
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({ size: "A4", margin: 0, autoFirstPage: false, info: { Title: bills.map((b) => b.number).join(", "), Author: "Sukoon Mart" } });
     const parts: Buffer[] = [];
     doc.on("data", (c: Buffer) => parts.push(c)).on("end", () => resolve(Buffer.concat(parts))).on("error", reject);
     doc.registerFont("en", font("NotoSans-Regular")).registerFont("en-bold", font("NotoSans-Bold"))
       .registerFont("hi", font("NotoSansDevanagari-Regular")).registerFont("hi-bold", font("NotoSansDevanagari-Bold"));
-    try { for (const b of bills) { doc.addPage(); drawBill(doc, b); } } catch (e) { return reject(e as Error); }
+    try { bills.forEach((b, i) => { doc.addPage(); drawBill(doc, b, codes[i]!); }); } catch (e) { return reject(e as Error); }
     doc.end();
   });
 }

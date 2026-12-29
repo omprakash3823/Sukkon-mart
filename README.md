@@ -86,7 +86,7 @@ Or set it on the server in `backend/.env` (the admin panel wins if both are set)
 - One checkout is one `order`, split into one `vendor_order` per shop. Each shop accepts, packs and delivers its own part.
 - The app sends only product ids and quantities. The server sets prices, checks stock and rejects the order if the total the customer saw is out of date.
 - Stock is taken when the order is placed and returned if it is cancelled. Two customers cannot buy the last item.
-- **Commission** = shop's item total x rate. The vendor's own rate is used if set, otherwise the global one. The rate is frozen on the order, so later changes never alter past orders. Your store is set to 0%.
+- **Commission** = shop's item total x rate, plus GST if you are registered. The vendor's own rate is used if set, otherwise the global one. The rate is frozen on the order, so later changes never alter past orders. Your store is set to 0%.
 - The **delivery fee** belongs to you, is not commissioned, and is shared across the shops in an order by value.
 - Money is booked when an order is **delivered**, into two append-only tables: `vendor_ledger` and `platform_ledger`. A refund adds reversing entries; nothing is edited.
 - **COD**: by default the shop delivers and keeps the cash, so it owes you commission + delivery fee. If you collect the cash, change it in Settings and you owe the shop its earning. Record payments either way with **Settle**.
@@ -106,7 +106,18 @@ Prices include GST, so bills never change what the customer pays. A bill is made
 - **Numbers** run without gaps per shop and financial year: `S12-2627-1` (shop), `C12-...` (its credit notes), `D-...` and `DC-...` (delivery).
 - Orders placed before this feature was installed get no bill.
 
-Not covered yet: GST on your commission, TCS and GSTR-8, customer GSTINs (B2B bills), cess, part refunds, e-invoices, and reports for your accountant. Have a CA check the first bills.
+- **Business buyers** can add their GSTIN and business name in the cart. Goods are taxed by where they are delivered, the delivery fee by the state of the buyer's GSTIN.
+- **Commission**: once your GSTIN is in Settings, GST (18% by default) is taken from the shop on top of the commission. It is frozen per order and left out for your own store. After each month ends, every shop gets one tax invoice (`M-...`), and one credit note (`MC-...`) for commission returned on refunds.
+- **Refunds** after delivery can cover some items, all of them, and the delivery fee, in several steps. Each step makes a credit note and reverses its share of commission, GST and TCS.
+- **TCS** is off until you choose it in Settings; it needs its own GST registration. It applies to taxed goods of other shops with a GSTIN. Sales by unregistered shops are listed for GSTR-8 with no TCS. Sales delivered while TCS is off are not recorded for GSTR-8.
+- **GST reports** in the admin panel show a month and export CSV files: all bills, an HSN summary and GSTR-8. They warn about dispatched orders without a bill.
+
+- **Removing an item before dispatch**: the shop (Orders > Something not available?) or the admin takes it out. The delivery fee stays the same. A COD customer pays less; for UPI the difference goes to Refunds.
+- **Portal files**: GST reports also makes GSTR-1 JSON (one GSTIN at a time) and GSTR-8 JSON. You upload them on the GST portal, check them and sign there. Items at 0% are put under "exempted".
+- **E-invoices**: turn this on in Settings (your GSTIN) or Vendors > Edit (a shop) once turnover is above the government limit. Bills and credit notes to business buyers then wait under GST reports: download the file, upload it on the e-invoice portal, and bring the result back. The IRN and QR code then print on the bill. The code is matched to the bill, but its government signature is not checked.
+- **Cess**: none is charged. GST compensation cess was set to nil for most goods on 22 September 2025 and for tobacco and pan masala on 1 February 2026.
+
+Not covered yet: sending returns or e-invoices to the portals without a manual upload (this needs an account with a GST Suvidha Provider), GSTR-3B, and GST on the printed retail price, which applies to tobacco and pan masala. Have a CA check the first bills, files and reports.
 
 ## Project structure
 
@@ -114,7 +125,7 @@ Not covered yet: GST on your commission, TCS and GSTR-8, customer GSTINs (B2B bi
 backend/
   migrations/          SQL, applied in order at startup
   src/routes/          customer.ts, vendor.ts, admin.ts: validation and HTTP only
-  src/services/        orders.ts (orders, stock, commission, ledgers), invoices.ts (GST bills), invoicePdf.ts, catalog, products, auth, storage, mailer, emails
+  src/services/        orders.ts (orders, stock, commission, ledgers), invoices.ts (GST bills, TCS), invoicePdf.ts, gstReports.ts, gstFiling.ts (portal files, e-invoices), catalog, products, auth, storage, mailer, emails
   src/lib/             money and HTTP helpers
   public/admin/        admin panel (plain ES modules, no build step)
   test/                integration tests against a real database

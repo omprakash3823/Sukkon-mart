@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material3.*
@@ -16,6 +18,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.sukoonmart.core.net.ItemQty
 import com.sukoonmart.core.net.VendorOrder
 import com.sukoonmart.core.ui.*
 
@@ -31,8 +34,10 @@ fun OrdersTab(vm: ShopVm) {
     val error by vm.error.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var cancelling by remember { mutableStateOf<VendorOrder?>(null) }
+    var removing by remember { mutableStateOf<VendorOrder?>(null) }
     var delivering by remember { mutableStateOf<VendorOrder?>(null) }
     cancelling?.let { o -> ConfirmDialog(if (o.status == "placed") "Reject ${o.code}?" else "Cancel ${o.code}?", "The items go back into your stock and the customer is told why.", "Confirm", { cancelling = null }, "Reason") { vm.cancel(o, it) } }
+    removing?.let { o -> RemoveItemsDialog(o, { removing = null }) { items, outOfStock, reason -> vm.removeItems(o, items, outOfStock, reason) } }
     delivering?.let { o -> ConfirmDialog("Order delivered?", if (o.collectCash > 0) "Make sure you have collected ${rupees(o.collectCash)} in cash." else "This order is already paid by UPI.", "Yes, delivered", { delivering = null }) { vm.advance(o, "delivered") } }
     Column(Modifier.fillMaxSize().background(Brand.Canvas)) {
         BackBar("Orders", null)
@@ -43,7 +48,7 @@ fun OrdersTab(vm: ShopVm) {
             s.items.isEmpty() && s.error != null -> Message("That didn't load", s.error!!, action = "Try again") { vm.orders.refresh() }
             s.items.isEmpty() -> Message(when (tab) { "new" -> "No new orders"; "active" -> "Nothing in progress"; else -> "No past orders" }, if (tab == "new") "Keep the app open. New orders appear here by themselves." else "")
             else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(s.items, key = { it.id }) { o -> OrderCard(o, busy, { cancelling = o }, { vm.bill(o) { path -> if (!openBill(context, path)) vm.error.value = "No app found to open the bill." } }) { to -> if (to == "delivered") delivering = o else vm.advance(o, to) } }
+                items(s.items, key = { it.id }) { o -> OrderCard(o, busy, { cancelling = o }, { removing = o }, { vm.bill(o) { path -> if (!openBill(context, path)) vm.error.value = "No app found to open the bill." } }) { to -> if (to == "delivered") delivering = o else vm.advance(o, to) } }
                 if (s.hasMore) item { TextButton({ vm.orders.more() }, Modifier.fillMaxWidth(), enabled = !s.loading) { Text("Show older orders") } }
             }
         }
@@ -51,7 +56,7 @@ fun OrdersTab(vm: ShopVm) {
 }
 
 @Composable
-private fun OrderCard(o: VendorOrder, busy: Boolean, onCancel: () -> Unit, onBill: () -> Unit, onNext: (String) -> Unit) = Panel {
+private fun OrderCard(o: VendorOrder, busy: Boolean, onCancel: () -> Unit, onRemove: () -> Unit, onBill: () -> Unit, onNext: (String) -> Unit) = Panel {
     val context = LocalContext.current
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         Column { Text(o.code, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold); Text(formatTime(o.createdAt), color = Brand.Muted, style = MaterialTheme.typography.bodySmall) }
@@ -59,12 +64,17 @@ private fun OrderCard(o: VendorOrder, busy: Boolean, onCancel: () -> Unit, onBil
     }
     Spacer(Modifier.height(8.dp))
     o.items.forEach { AmountRow("${it.qty} × ${it.name} (${it.unit})", rupees(it.lineTotal)) }
+    o.removals.orEmpty().forEach { Text("Removed: ${it.qty} × ${it.name}", color = Brand.Muted) }
+    if (o.status in listOf("placed", "accepted", "packed") && o.items.sumOf { it.qty } > 1) TextButton(onRemove, enabled = !busy) { Text("Something not available?") }
     HorizontalDivider(Modifier.padding(vertical = 8.dp))
     AmountRow("Your items", rupees(o.subtotal))
     if (o.commission > 0) AmountRow("Commission (${o.commissionBps / 100.0}%)", "-" + rupees(o.commission))
+    if (o.commissionGst > 0) AmountRow("GST on commission", "-" + rupees(o.commissionGst))
     AmountRow("You earn", rupees(o.vendorEarning), strong = true, color = Brand.DeepGreen)
     if (o.collectCash > 0 && o.status !in listOf("cancelled", "delivered", "refunded")) StatusPill("placed", "Collect ${rupees(o.collectCash)} cash")
     else if (o.paymentMethod == "upi") StatusPill("delivered", "Paid by UPI")
+    if (o.refundedSubtotal > 0) Text("Refunded to the customer: ${rupees(o.refundedSubtotal)} of items. See Earnings.", Modifier.padding(top = 6.dp), color = Brand.DeepOrange)
+    if (o.buyerGstin.isNotBlank()) Text("GST bill for ${o.buyerName}, ${o.buyerGstin}", Modifier.padding(top = 6.dp), color = Brand.Muted)
     if (o.note.isNotBlank()) Text("Note: ${o.note}", Modifier.padding(top = 6.dp), color = Brand.DeepOrange)
     if (o.cancelReason.isNotBlank()) Text("Reason: ${o.cancelReason}", Modifier.padding(top = 6.dp), color = Brand.Red)
     if (o.status in listOf("out_for_delivery", "delivered", "refunded")) TextButton(onBill, enabled = !busy) { Text("Bill (PDF)") }
@@ -78,4 +88,32 @@ private fun OrderCard(o: VendorOrder, busy: Boolean, onCancel: () -> Unit, onBil
             PrimaryButton(label, { onNext(to) }, Modifier.weight(1f), !busy)
         }
     }
+}
+
+/** The rest of the order still goes out. Removing everything is a cancellation, so that is not offered here. */
+@Composable
+private fun RemoveItemsDialog(o: VendorOrder, onDismiss: () -> Unit, onRemove: (List<ItemQty>, Boolean, String) -> Unit) {
+    val counts = remember { mutableStateMapOf<Int, Int>() }
+    var outOfStock by remember { mutableStateOf(true) }
+    var reason by remember { mutableStateOf("Not available") }
+    val total = counts.values.sum()
+    AlertDialog(onDismiss, {
+        TextButton({ onDismiss(); onRemove(counts.filterValues { it > 0 }.map { ItemQty(it.key, it.value) }, outOfStock, reason.trim()) }, enabled = total > 0 && total < o.items.sumOf { it.qty } && reason.isNotBlank()) { Text("Remove") }
+    }, dismissButton = { TextButton(onDismiss) { Text("Go back") } }, title = { Text("What is not available?") }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+            Text(if (o.paymentMethod == "cod") "The customer will pay less." else "The customer gets this money back.")
+            o.items.forEach { i ->
+                val n = counts[i.id] ?: 0
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) { Text(i.name); Text("Ordered: ${i.qty}", color = Brand.Muted, style = MaterialTheme.typography.bodySmall) }
+                    TextButton({ counts[i.id] = n - 1 }, enabled = n > 0) { Text("−") }
+                    Text("$n", fontWeight = FontWeight.Bold)
+                    TextButton({ counts[i.id] = n + 1 }, enabled = n < i.qty) { Text("+") }
+                }
+            }
+            if (total == o.items.sumOf { it.qty }) Text("That is the whole order. Go back and cancel it instead.", color = Brand.Red)
+            Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(outOfStock, { outOfStock = it }); Text("Out of stock: set my stock to 0") }
+            Field(reason, { reason = it }, "Reason (shown to the customer)", max = 200)
+        }
+    })
 }

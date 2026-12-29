@@ -22,6 +22,7 @@ class ShopVm(app: Application) : AndroidViewModel(app) {
     val shop = Loader(viewModelScope) { api.shop() }.also { it.refresh() }
     val dashboard = Loader(viewModelScope) { api.dashboard() }
     val ledger = Pager(viewModelScope) { api.ledger(it) }
+    val commissionBills = Loader(viewModelScope) { api.commissionBills() }
     val products = Loader(viewModelScope) { api.products() }
     val categories = Loader(viewModelScope) { account.categories() }
     val tab = MutableStateFlow("new")
@@ -47,8 +48,10 @@ class ShopVm(app: Application) : AndroidViewModel(app) {
     fun pollOrders() { dashboard.refresh(quiet = true); if (orders.state.value.items.size <= 30) orders.refresh() }
     private fun orderAction(block: suspend () -> Unit) = action { try { block() } finally { orders.refresh(); dashboard.refresh(quiet = true) } }
     fun advance(o: VendorOrder, to: String) = orderAction { api.setStatus(o.id, StatusInput(to)) }
+    fun removeItems(o: VendorOrder, items: List<ItemQty>, outOfStock: Boolean, reason: String) = orderAction { api.removeItems(o.id, RemoveInput(items, o.subtotal, outOfStock, reason)); products.refresh(quiet = true) }
     fun cancel(o: VendorOrder, reason: String) = orderAction { api.cancel(o.id, ReasonInput(reason)); products.refresh(quiet = true) }
 
+    fun commissionBill(b: CommissionBill, open: (String) -> Unit) = action { open(api.commissionBill(b.id).path) }
     fun bill(o: VendorOrder, open: (String) -> Unit) = action { open(api.bill(o.id).path) }
 
     private fun replace(p: VendorProduct) { products.state.value.data?.let { list -> products.set(if (list.any { it.id == p.id }) list.map { if (it.id == p.id) p else it } else (list + p).sortedBy { it.name.lowercase() }) } }

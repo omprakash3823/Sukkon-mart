@@ -42,6 +42,11 @@ fun CartScreen(nav: NavHostController, vm: CartVm = viewModel()) {
     val error by vm.error.collectAsStateWithLifecycle()
     val method by vm.method.collectAsStateWithLifecycle()
     val note by vm.note.collectAsStateWithLifecycle()
+    val gstBill by vm.gstBill.collectAsStateWithLifecycle()
+    val buyerGstin by vm.buyerGstin.collectAsStateWithLifecycle()
+    val buyerName by vm.buyerName.collectAsStateWithLifecycle()
+    val buyerAddress by vm.buyerAddress.collectAsStateWithLifecycle()
+    val gstReady = !gstBill || (buyerGstin.length == 15 && buyerName.trim().length >= 3 && Regex("\\b[1-9]\\d{5}\\b").containsMatchIn(buyerAddress))
     Column(Modifier.fillMaxSize().background(Brand.Canvas).imePadding()) {
         BackBar("Your cart", { nav.popBackStack() })
         if (cart.isEmpty()) { Message("Your cart is empty", "Add a few things and they will show up here.", action = "Start shopping") { nav.openTab("home") }; return@Column }
@@ -97,14 +102,28 @@ fun CartScreen(nav: NavHostController, vm: CartVm = viewModel()) {
                         Field(note, { vm.note.value = it }, "Note for the store (optional)", max = 200)
                     }
                 }
+                item {
+                    Panel {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) { Text("Buying for a business?", fontWeight = FontWeight.Bold); Text("Get a bill with your GSTIN", style = MaterialTheme.typography.bodySmall, color = Brand.Muted) }
+                            Switch(gstBill, vm::wantGstBill)
+                        }
+                        if (gstBill) {
+                            Field(buyerGstin, { vm.buyerGstin.value = it.uppercase() }, "Your GSTIN", max = 15)
+                            Field(buyerName, { vm.buyerName.value = it }, "Business name", max = 120)
+                            Field(buyerAddress, { vm.buyerAddress.value = it }, "Registered address with pincode", max = 250)
+                        }
+                    }
+                }
             }
             Column(Modifier.background(MaterialTheme.colorScheme.surface).navigationBarsPadding().padding(12.dp)) {
                 ErrorText(error)
                 if (q.subtotal < q.minOrder) Text("Minimum order here is ${rupees(q.minOrder)}", Modifier.padding(bottom = 6.dp), color = Brand.DeepOrange)
+                if (!gstReady) Text("Enter your 15-character GSTIN, business name and registered address with pincode", Modifier.padding(bottom = 6.dp), color = Brand.DeepOrange)
                 if (place?.addressId == null) PrimaryButton("Choose delivery address", { nav.navigate("addresses") }, Modifier.fillMaxWidth())
                 else PrimaryButton(if (method == "upi") "Continue to pay ${rupees(q.total)}" else "Place order · ${rupees(q.total)}", {
                     vm.placeOrder { o -> nav.navigate("order/${o.id}") { popUpTo("home") }; if (o.needsPayment) nav.navigate("pay/${o.id}") }
-                }, Modifier.fillMaxWidth(), q.canCheckout && !load.loading && load.error == null, busy || load.loading)
+                }, Modifier.fillMaxWidth(), q.canCheckout && gstReady && !load.loading && load.error == null, busy || load.loading)
                 ErrorText(load.error)
             }
         }

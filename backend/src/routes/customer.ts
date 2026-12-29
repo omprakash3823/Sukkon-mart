@@ -2,6 +2,7 @@ import { Router } from "express";
 import QRCode from "qrcode";
 import { z } from "zod";
 import { db, type Row } from "../db.js";
+import { STATES, stateFromPincode } from "../lib/gst.js";
 import { f, idParam, notFound } from "../lib/http.js";
 import { login, logout, requestReset, requestSignup, requireUser, resetPassword, signup } from "../services/auth.js";
 import { findArea, home, PRODUCT_COLUMNS, searchProducts } from "../services/catalog.js";
@@ -42,7 +43,7 @@ customer.get("/me", requireUser, (_req, res) => { res.json(res.locals.user); });
 customer.patch("/me", requireUser, async (req, res) => {
   // The email is the login, so it can't be changed here without checking it. The admin can change it.
   const b = z.object({ name: f.text("Name", 80) }).parse(req.body);
-  res.json(await db.one("UPDATE users SET name=$2 WHERE id=$1 RETURNING id, phone, name, email", [res.locals.user.id, b.name]));
+  res.json(await db.one("UPDATE users SET name=$2 WHERE id=$1 RETURNING id, phone, name, email, business_gstin, business_name, business_address", [res.locals.user.id, b.name]));
 });
 
 /* ---------- catalogue (public) ---------- */
@@ -131,7 +132,14 @@ customer.post("/orders", requireUser, async (req, res) => {
   const b = z.object({
     addressId: z.number().int().positive(), items: cartItems, paymentMethod: z.enum(["cod", "upi"]),
     expectedTotal: f.paise, idempotencyKey: z.string().min(8).max(64), note: f.optText(200),
-  }).parse(req.body);
+    buyerGstin: f.gstin.default(""), buyerName: f.optText(120), buyerAddress: f.optText(250),
+  }).refine((x) => !x.buyerGstin || x.buyerName.length >= 3, "Enter the business name for the GST bill")
+    .superRefine((x, c) => {
+      if (!x.buyerGstin) return;
+      const pin = x.buyerAddress.match(/\b[1-9]\d{5}\b/g)?.at(-1), state = pin && stateFromPincode(pin);
+      if (!pin) c.addIssue({ code: "custom", message: "Enter the registered address of the business, with its pincode" });
+      else if (state && state !== x.buyerGstin.slice(0, 2)) c.addIssue({ code: "custom", message: `This GSTIN is registered in ${STATES[x.buyerGstin.slice(0, 2)]}, but the pincode of the business address is in ${STATES[state]}` });
+    }).parse(req.body);
   res.status(201).json(await ownOrder(await placeOrder(res.locals.user.id, b), res.locals.user.id));
 });
 customer.get("/orders", requireUser, async (req, res) => {
