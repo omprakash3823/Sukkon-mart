@@ -30,7 +30,7 @@ async function createSession(col: "user_id" | "admin_id", id: number, days: numb
 }
 
 /* ---------- codes sent by email ---------- */
-type Purpose = "signup" | "reset";
+export type Purpose = "signup" | "reset" | "delete";
 const CODE_MINUTES = 10;
 const codeHash = (email: string, purpose: Purpose, code: string) => sha(`${purpose}:${email}:${code}`);
 
@@ -49,7 +49,7 @@ async function newCode(email: string, purpose: Purpose) {
   return { id, code };
 }
 
-async function useCode(email: string, purpose: Purpose, code: string) {
+export async function useCode(email: string, purpose: Purpose, code: string) {
   // Counting the attempt in the same statement stops parallel guesses from sharing one attempt.
   const row = await db.one(
     `UPDATE email_codes SET attempts = attempts + 1
@@ -109,13 +109,14 @@ export async function login(name: string, password: string) {
 }
 
 /** Answers the same way whether or not the account exists. */
-export async function requestReset(email: string): Promise<{ devCode?: string }> {
+const codeForAccount = (purpose: "reset" | "delete") => async (email: string): Promise<{ devCode?: string }> => {
   const reveal = await revealsCode();
-  const { code } = await newCode(email, "reset");
+  const { code } = await newCode(email, purpose);
   if (await db.one("SELECT 1 FROM users WHERE lower(email)=$1 AND email_verified_at IS NOT NULL AND NOT is_blocked", [email]))
-    sendMail(codeEmail(email, "reset", code, CODE_MINUTES)).catch((e) => console.error("reset email failed", e));
+    sendMail(codeEmail(email, purpose, code, CODE_MINUTES)).catch((e) => console.error(`${purpose} email failed`, e));
   return reveal ? { devCode: code } : {};
-}
+};
+export const requestReset = codeForAccount("reset"), sendDeleteCode = codeForAccount("delete");
 
 export async function resetPassword(email: string, code: string, password: string) {
   await useCode(email, "reset", code);
@@ -131,7 +132,7 @@ export async function resetPassword(email: string, code: string, password: strin
 export async function setLoginEmail(userId: number, email: string): Promise<number> {
   return tx(async (t) => {
     const n = await t.run(
-      `UPDATE users SET password_hash = CASE WHEN lower(email)=$2 AND email_verified_at IS NOT NULL THEN password_hash END, email=$2, email_verified_at=now() WHERE id=$1`, [userId, email]);
+      `UPDATE users SET password_hash = CASE WHEN lower(email)=$2 AND email_verified_at IS NOT NULL THEN password_hash END, email=$2, email_verified_at=now() WHERE id=$1 AND deleted_at IS NULL`, [userId, email]);
     await t.run("DELETE FROM sessions WHERE user_id=$1", [userId]);
     return n;
   });

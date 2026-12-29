@@ -368,3 +368,87 @@ test("staff: each login only does its own work, and every change is recorded", a
   assert.equal((await call("PUT", `/admin/staff/${mine}`, admin, { name: "x", role: "orders", isActive: true })).body.error.code, "yourself");
   assert.equal((await call("PUT", `/admin/staff/${mine}`, admin, { name: "x", role: "owner", isActive: false })).body.error.code, "yourself");
 });
+
+test("deleting an account removes the person, keeps the books, and never strands money or an order", async () => {
+  const q = (sql: string, p: unknown[] = []) => mod.db.many(sql, p);
+  const buyer = await login("9777777770"), me = (await ok("GET", "/me", buyer)).id;
+  const home = (await ok("POST", "/addresses", buyer, { label: "Home", recipient: "Zubeida Q", phone: "9777777770", line1: "77 Secret Lane", landmark: "Blue gate", city: "Delhi", pincode: "110001" })).id;
+  await mod.db.run("UPDATE products SET stock=50 WHERE id = ANY($1)", [[A, B]]);
+  const del = (password = "pass-9777777770", token = buyer) => call("POST", "/me/delete", token, { password });
+  assert.equal((await del("wrong")).body.error.code, "bad_password");
+
+  const paid = (await order([{ productId: A, qty: 1 }], "upi", buyer, home)).body;
+  await fetch(`${url}/orders/${paid.id}/payment`, { method: "POST", headers: { authorization: `Bearer ${buyer}` }, body: paymentForm("DEL123456789") });
+  assert.equal((await del()).body.error.code, "open_orders");
+  const payment = (await ok("GET", "/admin/payments?status=submitted", admin)).items[0];
+  await ok("POST", `/admin/payments/${payment.id}/review`, admin, { approve: true });
+  await deliver(paid.vendorOrders[0].id, owner);
+  await ok("POST", `/admin/vendor-orders/${paid.vendorOrders[0].id}/refund`, admin, { reason: "Bad" });
+  assert.equal((await del()).body.error.code, "refund_pending");
+  await ok("POST", `/admin/refunds/${(await ok("GET", "/admin/refunds?status=pending", admin)).items.find((r: any) => r.phone === "9777777770").id}/resolve`, admin, { status: "processed", reference: "R1" });
+  const second = (await order([{ productId: A, qty: 1 }], "cod", buyer, home)).body;
+  await deliver(second.vendorOrders[0].id, owner);
+
+  const books = () => q("SELECT (SELECT sum(amount) FROM vendor_ledger) v, (SELECT sum(amount) FROM platform_ledger) p, (SELECT count(*) FROM orders) o, (SELECT count(*) FROM invoices) i");
+  const before = await books();
+  assert.equal((await del()).status, 200);
+  assert.deepEqual(await books(), before);
+  assert.equal((await call("GET", "/me", buyer)).status, 401);
+  assert.equal((await call("POST", "/auth/login", "", { login: "9777777770", password: "pass-9777777770" })).body.error.code, "bad_login");
+
+  // The person is nowhere, except on the bills.
+  const tables = (await q("SELECT table_name AS n FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE'")).map((t) => t.n).filter((n) => n !== "invoices" && n !== "files");
+  for (const t of tables) assert.ok(!/Zubeida|Secret Lane|Blue gate|9777777770/.test(JSON.stringify(await q(`SELECT x::text AS row FROM "${t}" x`))), `${t} still knows the person`);
+  assert.match(JSON.stringify(await q("SELECT data FROM invoices")), /Zubeida/);
+  assert.equal((await call("GET", `/admin/payments/${payment.id}/screenshot`, admin)).status, 404);
+  assert.equal((await ok("GET", `/admin/orders?q=${second.code}`, admin)).items[0].address.recipient, "Deleted customer");
+  await ok("GET", "/vendor/orders?tab=done", owner);
+  for (const what of ["block", "email", "delete"]) assert.equal((await call("POST", `/admin/customers/${me}/${what}`, admin, { blocked: false, email: "x@example.com" })).status, 404, what);
+  const again = await login("9777777770"); // the number is free, and the new account starts empty
+  assert.deepEqual((await ok("GET", "/orders", again)).items, []);
+
+  // An order placed at the same moment either stops the deletion or is refused.
+  const home2 = (await ok("POST", "/addresses", again, { label: "Home", recipient: "Zubeida Q", phone: "9777777770", line1: "77 Secret Lane", city: "Delhi", pincode: "110001" })).id;
+  const [placed, gone] = await Promise.all([order([{ productId: A, qty: 1 }], "cod", again, home2), del("pass-9777777770", again)]);
+  assert.notEqual(placed.status === 201, gone.status === 200);
+});
+
+test("deleting an account: web page with a code, shops, and bills that come later", async () => {
+  const email = "u9555555555@example.com", person5 = await login("9555555555");
+  assert.equal((await fetch(new URL(url).origin + "/delete-account")).status, 200);
+  const { devCode } = await ok("POST", "/account/delete/code", "", { email });
+  assert.equal((await call("POST", "/auth/password", "", { email, password: "new-password", code: devCode })).status, 400, "only good for deleting");
+  await ok("POST", "/account/delete", "", { email, code: devCode });
+  assert.equal((await call("GET", "/me", person5)).status, 401);
+  assert.ok((await ok("POST", "/account/delete/code", "", { email: "nobody@example.com" })).ok, "does not say who has an account");
+
+  // Shop: refused until the money is settled, then closed for good.
+  assert.equal((await call("POST", "/me/delete", owner, { password: "pass-9000000001" })).body.error.code, "own_store");
+  await mod.db.run("UPDATE vendor_orders SET status='delivered' WHERE vendor_id=$1 AND status NOT IN ('delivered','cancelled','refunded')", [shop2Id]);
+  const b = await balance(shop2Id);
+  assert.notEqual(b, 0);
+  assert.equal((await call("POST", "/me/delete", shop2, { password: "pass-9000000002" })).body.error.code, "balance");
+  await ok("POST", `/admin/vendors/${shop2Id}/settle`, admin, { amount: Math.abs(b), note: "Final" });
+  await mod.db.run("DELETE FROM refunds WHERE status='pending'");
+  await ok("POST", "/me/delete", shop2, { password: "pass-9000000002" });
+  assert.deepEqual((await ok("GET", "/products?pincode=110001&q=chips")).items, []);
+  assert.equal((await call("POST", `/admin/vendors/${shop2Id}/status`, admin, { status: "approved" })).body.error.code, "owner_deleted");
+
+  // A bill that still lacks a tax detail keeps what it needs, until it can be made.
+  const { deleteAccount, finishDeletions } = await import("../src/services/account.js");
+  const late = await login("9666666666"), lateId = (await ok("GET", "/me", late)).id;
+  const home = (await ok("POST", "/addresses", late, { label: "Home", recipient: "Late Bill", phone: "9666666666", line1: "5 Rd", city: "Delhi", pincode: "110001" })).id;
+  const o = (await order([{ productId: A, qty: 1 }], "cod", late, home)).body;
+  await deliver(o.vendorOrders[0].id, owner);
+  const code = [..."0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"].map((c) => `07ABCDE1234F1Z${c}`).find((await import("../src/lib/gst.js")).isGstin)!;
+  await mod.db.run("DELETE FROM invoices WHERE vendor_order_id=$1", [o.vendorOrders[0].id]);
+  await mod.db.run("UPDATE vendors SET gstin=$2 WHERE id=$1", [ownId, code]); // now the bill needs an HSN code, which the product lacks
+  await mod.db.run("UPDATE products SET hsn='', gst_bps=NULL WHERE id=$1", [A]);
+  await deleteAccount(lateId);
+  const address = async () => (await mod.db.one("SELECT address FROM orders WHERE id=$1", [o.id]))!.address;
+  assert.deepEqual([(await address()).recipient, (await address()).phone], ["Late Bill", ""]);
+  await mod.db.run("UPDATE products SET hsn='0702', gst_bps=0 WHERE id=$1", [A]);
+  await finishDeletions();
+  assert.equal((await address()).recipient, "Deleted customer");
+  assert.match(JSON.stringify((await mod.db.one("SELECT data FROM invoices WHERE vendor_order_id=$1 AND seller='shop'", [o.vendorOrders[0].id]))!.data), /Late Bill/);
+});

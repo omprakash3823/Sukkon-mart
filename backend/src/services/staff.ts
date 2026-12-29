@@ -50,12 +50,13 @@ const rowOf = async (kind: string, id: number): Promise<Row | null> => {
   const { passwordHash: _p, lastLoginAt: _l, ...rest } = row;
   return rest;
 };
+/** Customers are left out on purpose: this record cannot be emptied when someone deletes their account, so it only holds their number. */
 const NAME: Record<string, string> = {
   "vendor-orders": "SELECT 'SM' || (100000 + order_id) || ' ' || v.store_name AS n FROM vendor_orders vo JOIN vendors v ON v.id=vo.vendor_id WHERE vo.id=$1",
   payments: "SELECT 'SM' || (100000 + order_id) AS n FROM payments WHERE id=$1",
   refunds: "SELECT 'SM' || (100000 + vo.order_id) || ', ₹' || r.amount/100.0 AS n FROM refunds r JOIN vendor_orders vo ON vo.id=r.vendor_order_id WHERE r.id=$1",
   vendors: "SELECT store_name AS n FROM vendors WHERE id=$1", products: "SELECT name AS n FROM products WHERE id=$1", categories: "SELECT name AS n FROM categories WHERE id=$1",
-  areas: "SELECT name || ' ' || pincode AS n FROM delivery_areas WHERE id=$1", customers: "SELECT name || ' ' || phone AS n FROM users WHERE id=$1", staff: "SELECT username AS n FROM admins WHERE id=$1",
+  areas: "SELECT name || ' ' || pincode AS n FROM delivery_areas WHERE id=$1", staff: "SELECT username AS n FROM admins WHERE id=$1",
   ranges: "SELECT v.store_name AS n FROM range_requests r JOIN vendors v ON v.id=r.vendor_id WHERE r.id=$1",
 };
 export const record = (adminId: number, action: string, target = "", detail: Row = {}) =>
@@ -72,7 +73,7 @@ export async function recordChanges(req: Request, res: Response, next: NextFunct
     if (res.statusCode >= 400) return answer(body);
     void (async () => {
       const now = req.method === "PUT" && old ? await rowOf(kind, id) : null;
-      const detail = now ? changes(old!, now) : /\/password$/i.test(req.path) ? {} : clean(req.body ?? {});
+      const detail = now ? changes(old!, now) : /\/password$|^\/customers\/\d+\/email$|^\/push\/test$|^\/mail\/test$/i.test(req.path) ? {} : clean(req.body ?? {});
       if (now && !Object.keys(detail).length) return; // saved without changing anything
       await record(res.locals.admin.id, `${req.method} ${req.path.toLowerCase().replace(/\/\d+(?=\/|$)/, "/:id")}`, target || String(req.body?.name ?? req.body?.username ?? ""), detail);
     })().catch((e) => console.error("admin_log", e)).finally(() => answer(body)); // the change itself is already done, so it is still answered

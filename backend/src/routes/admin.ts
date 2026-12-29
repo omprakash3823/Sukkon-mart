@@ -3,6 +3,7 @@ import { z } from "zod";
 import { db, tx } from "../db.js";
 import { isGstin, isTcsGstin, STATES, stateFromPincode } from "../lib/gst.js";
 import { badRequest, f, idParam, notFound } from "../lib/http.js";
+import { deleteAccount } from "../services/account.js";
 import { adminLogin, logout, requireAdmin, setLoginEmail } from "../services/auth.js";
 import { testEmail } from "../services/emails.js";
 import { einvoiceFile, einvoicesWaiting, gstr1, gstr3b, gstr8, saveIrns } from "../services/gstFiling.js";
@@ -82,17 +83,19 @@ admin.get("/dashboard", async (_req, res) => {
 admin.get("/customers", async (req, res) => {
   const { q, page } = listQuery.parse(req.query);
   res.json(paged(await db.many(
-    `SELECT u.id, u.phone, u.name, u.email, u.email_verified_at IS NOT NULL AS can_log_in, u.is_blocked, u.created_at, count(o.id) AS orders,
+    `SELECT u.id, u.phone, u.name, u.email, u.email_verified_at IS NOT NULL AS can_log_in, u.is_blocked, u.deleted_at IS NOT NULL AS is_deleted, u.created_at, count(o.id) AS orders,
        EXISTS (SELECT 1 FROM vendors v WHERE v.owner_user_id=u.id) AS is_vendor
      FROM users u LEFT JOIN orders o ON o.user_id=u.id WHERE u.phone LIKE $1 OR u.name ILIKE $1 OR u.email ILIKE $1
      GROUP BY u.id ORDER BY u.id DESC LIMIT ${LIMIT + 1} OFFSET $2`, [like(q), (page - 1) * LIMIT])));
 });
 admin.post("/customers/:id/block", async (req, res) => {
   const { blocked } = z.object({ blocked: z.boolean() }).parse(req.body);
-  mustChange(await db.run("UPDATE users SET is_blocked=$2 WHERE id=$1", [idParam(req), blocked]), "Customer");
+  mustChange(await db.run("UPDATE users SET is_blocked=$2 WHERE id=$1 AND deleted_at IS NULL", [idParam(req), blocked]), "Customer");
   res.json({ ok: true });
 });
 
+/** For someone who asks support, because they cannot use the app or their email. */
+admin.post("/customers/:id/delete", async (req, res) => { await deleteAccount(idParam(req)); res.json({ ok: true }); });
 admin.post("/customers/:id/email", async (req, res) => {
   mustChange(await setLoginEmail(idParam(req), z.object({ email: f.email }).parse(req.body).email), "Customer");
   res.json({ ok: true });
@@ -118,6 +121,7 @@ admin.post("/vendors/:id/status", async (req, res) => {
   await tx(async (t) => {
     const v = await t.one("SELECT * FROM vendors WHERE id=$1 FOR UPDATE", [id]);
     if (!v) throw notFound("Vendor");
+    if (b.status === "approved" && (await t.one("SELECT 1 FROM users WHERE id=$1 AND deleted_at IS NOT NULL", [v.ownerUserId]))) throw badRequest("owner_deleted", "The owner deleted this account, so the shop stays closed");
     if (b.status === "approved" && !v.isPlatformStore && !isGstin(v.gstin) && !v.gstEnrolment)
       throw badRequest("gst_missing", "Add the shop's GSTIN, or its GST enrolment number if it is not registered, under Edit first. The law requires one of them to sell on a marketplace.");
     await t.run("UPDATE vendors SET status=$2, status_note=$3 WHERE id=$1", [id, b.status, b.note]);

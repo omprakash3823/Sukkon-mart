@@ -87,6 +87,8 @@ export async function placeOrder(userId: number, o: {
     const existing = await t.one("SELECT id FROM orders WHERE user_id=$1 AND idempotency_key=$2", [userId, o.idempotencyKey]);
     if (existing) return existing.id;
 
+    // Waits for, or holds up, an account deletion that happens at the same moment.
+    if (!(await t.one("SELECT 1 FROM users WHERE id=$1 AND NOT is_blocked FOR NO KEY UPDATE", [userId]))) throw notFound("Account");
     const address = await t.one(
       "SELECT label, recipient, phone, line1, landmark, city, pincode, lat, lng FROM addresses WHERE id=$1 AND user_id=$2", [o.addressId, userId]);
     if (!address) throw notFound("Address");

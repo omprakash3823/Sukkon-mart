@@ -142,3 +142,4 @@ import kotlinx.serialization.Serializable
 @Serializable data class PushConfig(val projectId: String, val appId: String, val apiKey: String, val senderId: String)
 @Serializable data class PushSetup(val config: PushConfig? = null)
 @Serializable data class PhoneInput(val token: String)
+@Serializable data class PasswordInput(val password: String)

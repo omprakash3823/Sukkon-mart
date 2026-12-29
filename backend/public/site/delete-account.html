@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Delete your Sukoon Mart account</title>
+  <link rel="icon" href="/logo.png">
+  <link rel="stylesheet" href="/site/site.css">
+</head>
+<body>
+  <main>
+    <img src="/logo.png" alt="Sukoon Mart" width="120">
+    <h1>Delete your Sukoon Mart account</h1>
+    <p>If you have the app, open <b>Profile &gt; Delete account</b> (shops: <b>My shop &gt; Delete account</b>). You can also do it here.</p>
+    <h2>What is deleted</h2>
+    <p>Your name, mobile number, email, password, saved addresses, payment screenshots, and the delivery details on your past orders. A shop is closed and its products are removed.</p>
+    <h2>What is kept</h2>
+    <p>Bills, including the name and address printed on them, and the amounts of orders and payments. Tax law requires us to keep these. A shop's name, address and GST number stay on its bills.</p>
+    <p>Finish or cancel open orders first, and wait for any refund. Deleting cannot be undone.</p>
+    <form id="ask">
+      <label>Email of your account <input name="email" type="email" autocomplete="email" required maxlength="120"></label>
+      <button>Send me a code</button>
+    </form>
+    <form id="confirm" hidden>
+      <p>If this email has an account, we have sent a 6-digit code to it. It works for 10 minutes.</p>
+      <label>Code <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="\d{6}" title="6 digits" maxlength="6" required></label>
+      <button class="danger">Delete my account for ever</button>
+      <button type="button" id="back" class="plain">Use another email</button>
+    </form>
+    <p id="message" role="status" aria-live="polite"></p>
+  </main>
+  <script type="module" src="/site/delete-account.js"></script>
+</body>
+</html>

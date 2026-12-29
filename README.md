@@ -103,6 +103,13 @@ Order states: `awaiting_payment > placed > accepted > packed > out_for_delivery 
 - Switch a login off when someone leaves; it is signed out at once. At least one owner always stays.
 - **An owner who forgot the password**: another owner can set a new one. Otherwise run `DATABASE_URL=... npm run admin:password -- admin` in `backend/`.
 
+## Deleting an account
+
+- Customers use **Profile > Delete account**, shops **My shop > Delete account**, and both need the password. Without the app, `https://<your server>/delete-account` does the same with a code by email: give this link to Google Play. An owner can also do it under **Customers** for someone who asks.
+- It is refused while an order is open, a refund is due, or a shop's balance is not zero.
+- Name, mobile, email, password, addresses, payment screenshots and the delivery details on past orders are removed. Bills keep what is printed on them, and money records stay. If a bill is still missing a tax detail, the order keeps the name and address for it until the bill is made.
+- Database backups made before the deletion still contain the details, so do not keep them longer than you need.
+
 ## Notifications and late orders
 
 - **Set up**: open **Notifications** in the admin panel and follow the steps there. You need a free Firebase project and two files from it. The app gets the project from the server, so it does not have to be built again. Then press **Send test**.

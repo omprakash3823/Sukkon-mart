@@ -7,6 +7,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -34,7 +35,10 @@ private fun Shop(vm: ShopVm, openOrders: Int) {
     }
 }
 @Composable private fun Waiting(title: String, body: String, vm: ShopVm) = Column { Message(title, body, Modifier.weight(1f)); LogoutButton(vm) }
-@Composable private fun LogoutButton(vm: ShopVm) = TextButton({ vm.logout() }, Modifier.fillMaxWidth().navigationBarsPadding()) { Text("Log out", color = Brand.Red) }
+@Composable private fun LogoutButton(vm: ShopVm) = Column(Modifier.fillMaxWidth().navigationBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+    TextButton({ vm.logout() }) { Text("Log out", color = Brand.Red) }
+    DeleteAccountButton(shop = true)
+}
 
 @Composable
 private fun Tabs(vm: ShopVm, openOrders: Int) {

@@ -14,6 +14,7 @@ interface AccountApi {
     @GET("me") suspend fun me(): User
     @PATCH("me") suspend fun updateMe(@Body b: ProfileUpdate): User
     @GET("categories") suspend fun categories(): List<Category>
+    @POST("me/delete") suspend fun deleteAccount(@Body b: PasswordInput): Ok
     @GET("push/config") suspend fun pushConfig(): PushSetup
     @POST("me/push") suspend fun registerPhone(@Body b: PhoneInput): Ok
 }
