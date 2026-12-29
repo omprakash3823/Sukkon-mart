@@ -15,7 +15,7 @@ export function hashPassword(pw: string): string {
 }
 const NO_PASSWORD = hashPassword(randomBytes(16).toString("hex"));
 /** Does the same work when there is no account or password, so timing doesn't reveal which logins exist. */
-function passwordMatches(pw: string, stored: string | null | undefined): boolean {
+export function passwordMatches(pw: string, stored: string | null | undefined): boolean {
   const [salt = "", hash = ""] = (stored || NO_PASSWORD).split(":");
   return timingSafeEqual(scryptSync(pw, salt, 64), Buffer.from(hash, "hex")) && !!stored;
 }
@@ -138,9 +138,11 @@ export async function setLoginEmail(userId: number, email: string): Promise<numb
 }
 
 export async function adminLogin(username: string, password: string) {
-  const admin = await db.one("SELECT id, password_hash FROM admins WHERE username=$1", [username]);
-  if (!admin || !passwordMatches(password, admin.passwordHash))
+  const admin = await db.one("SELECT id, password_hash, is_active FROM admins WHERE lower(username)=lower($1)", [username.trim()]);
+  if (!passwordMatches(password, admin?.passwordHash) || !admin?.isActive)
     throw new ApiError(401, "bad_login", "Wrong username or password");
+  await db.run("UPDATE admins SET last_login_at=now() WHERE id=$1", [admin.id]);
+  await db.run("INSERT INTO admin_log (admin_id, action) VALUES ($1,'LOGIN')", [admin.id]);
   return { token: await createSession("admin_id", admin.id, 1) };
 }
 
@@ -166,8 +168,8 @@ export async function requireUser(req: Request, res: Response, next: NextFunctio
 export async function requireAdmin(req: Request, res: Response, next: NextFunction) {
   const token = bearer(req);
   const admin = token && (await db.one(
-    `SELECT a.id, a.username FROM sessions s JOIN admins a ON a.id = s.admin_id
-     WHERE s.token_hash=$1 AND s.expires_at > now()`, [sha(token)]));
+    `SELECT a.id, a.username, a.name, a.role, a.must_change_password FROM sessions s JOIN admins a ON a.id = s.admin_id
+     WHERE s.token_hash=$1 AND a.is_active AND s.expires_at > now()`, [sha(token)]));
   if (!admin) throw unauthorized();
   res.locals.admin = admin;
   next();

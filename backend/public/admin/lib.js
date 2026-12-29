@@ -16,6 +16,9 @@ export const session = {
   get: () => sessionStorage.getItem(KEY),
   set: (t) => (t ? sessionStorage.setItem(KEY, t) : sessionStorage.removeItem(KEY)),
 };
+/** Who is logged in. The server decides what they may do; this only hides what would be refused. */
+export const me = {};
+export const may = (role) => me.role === "owner" || me.role === role;
 async function request(method, path, body) {
   const form = body instanceof FormData;
   let r;
@@ -43,7 +46,7 @@ export const inr = (paise) => (paise < 0 ? "-" : "") + "₹" + (Math.abs(paise) 
 export const openFile = (href) => h("a", { href, target: "_blank", rel: "noopener" }).click();
 export const pct = (bps) => `${bps / 100}%`;
 export const when = (iso) => (iso ? new Date(iso).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "");
-const NAMES = { range_fee: "Long-distance charge", range_fee_gst: "GST on long-distance charge" };
+const NAMES = { owner: "Owner", accounts: "Accounts", orders: "Orders", range_fee: "Long-distance charge", range_fee_gst: "GST on long-distance charge" };
 export const label = (s) => { if (NAMES[s]) return NAMES[s]; const t = String(s).replaceAll("_", " "); return t[0].toUpperCase() + t.slice(1); };
 const GOOD = ["approved", "delivered", "verified", "processed", "active", "open"], BAD = ["rejected", "cancelled", "suspended", "blocked", "refunded", "hidden"], WAIT = ["pending", "offered", "submitted", "awaiting", "awaiting_payment", "placed", "late"];
 export const pill = (s, text) => h("span", { className: `pill ${GOOD.includes(s) ? "good" : BAD.includes(s) ? "bad" : WAIT.includes(s) ? "wait" : ""}` }, text ?? label(s));

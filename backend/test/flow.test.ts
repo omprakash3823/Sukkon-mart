@@ -307,3 +307,64 @@ test("delivery code: the shop needs it from the customer, never sees it, and is 
   assert.equal(await codeSeen(c.id), null);
   assert.equal((await finish(c.vo)).status, 200, "turning it off frees orders on their way");
 });
+
+test("staff: each login only does its own work, and every change is recorded", async () => {
+  const signIn = async (username: string, password: string) => (await ok("POST", "/admin/login", "", { username, password })).token as string;
+  const add = async (username: string, role: string) => {
+    const { id } = await ok("POST", "/admin/staff", admin, { username, name: username, role, password: "first-pass" });
+    const first = await signIn(username.toUpperCase(), "first-pass");
+    assert.equal((await call("GET", "/admin/orders", first)).body.error.code, "change_password", "someone else knows this password");
+    await ok("POST", "/admin/password", first, { current: "first-pass", password: `own-pass-${username}` });
+    return { id, token: first };
+  };
+  assert.equal((await call("POST", "/admin/staff", admin, { username: "ADMIN", name: "x", role: "orders", password: "first-pass" })).body.error.code, "username_used");
+  const o = await add("ravi", "orders"), a = await add("meena", "accounts");
+  const status = async (m: string, p: string, t: string, b?: unknown) => (await call(m, p, t, b)).status;
+
+  // Every route is refused unless it is on the list for that role.
+  const { admin: router } = await import("../src/routes/admin.js");
+  const routes = (router as any).stack.filter((l: any) => l.route && l.route.path !== "/login").flatMap((l: any) => Object.keys(l.route.methods).map((m) => `${m.toUpperCase()} ${l.route.path.replace(":id", "999999")}`));
+  assert.ok(routes.length > 60);
+  const open = async (t: string) => { const out: string[] = []; for (const r of routes) { const [m, p] = r.split(" "); if (p === "/logout") continue; if ((await call(m, `/admin${p}`, t, m === "GET" ? undefined : {})).body.error?.code !== "not_allowed") out.push(r.replace("/999999", "/:id")); } return out.sort(); };
+  const both = ["GET /dashboard", "GET /me", "GET /orders", "POST /orders/:id/invoice", "POST /password"];
+  assert.deepEqual(await open(o.token), [...both, "DELETE /categories/:id", "DELETE /products/:id", "GET /categories", "GET /customers", "GET /products", "GET /settings", "POST /categories", "POST /products/:id/block", "POST /uploads",
+    "POST /vendor-orders/:id/cancel", "POST /vendor-orders/:id/remove-items", "POST /vendor-orders/:id/status", "PUT /categories/:id", "PUT /products/:id"].sort());
+  assert.deepEqual(await open(a.token), [...both, "GET /commission-bills", "GET /einvoices", "GET /gst", "GET /payments", "GET /payments/:id/screenshot", "GET /refunds", "GET /vendors", "GET /vendors/:id/ledger", "POST /commission-bills/:id/link",
+    "POST /einvoices/file", "POST /einvoices/numbers", "POST /gst/export", "POST /payments/:id/review", "POST /refunds/:id/resolve", "POST /vendor-orders/:id/refund", "POST /vendors/:id/settle"].sort());
+  for (const p of ["/SETTINGS/", "/staff/", "//settings", "/orders/../settings"]) assert.ok((await status("PUT", `/admin${p}`, o.token, {})) >= 400, p);
+  assert.equal(await status("GET", "/admin/Staff/", o.token), 403, "spelling a route differently does not open it");
+  assert.deepEqual(Object.keys(await ok("GET", "/admin/settings", o.token)), ["gstRates"]);
+  assert.equal((await ok("GET", "/admin/dashboard", o.token)).totalSales, undefined);
+
+  // The record.
+  const last = async () => (await ok("GET", "/admin/log", admin)).items[0];
+  const p = (await ok("GET", "/admin/products?q=tomato", o.token)).items[0];
+  const edit = { categoryId: p.categoryId, name: p.name, description: p.description, unit: p.unit, mrp: p.mrp, price: 3900, stock: p.stock, imageUrl: p.imageUrl, isActive: p.isActive };
+  await ok("PUT", `/admin/products/${p.id}`, o.token, edit);
+  const l = await last();
+  assert.deepEqual([l.username, l.action, l.target, JSON.parse(l.detail)], ["ravi", "PUT /products/:id", "Tomato", { price: [p.price, 3900] }]);
+  await ok("PUT", `/admin/products/${p.id}`, o.token, edit);
+  assert.equal((await last()).id, l.id, "saving without a change is not a change");
+  assert.equal(await status("PUT", `/admin/products/${p.id}`, o.token, { ...edit, price: 99999999 }), 400);
+  assert.equal((await last()).id, l.id, "a refused change is not recorded");
+  assert.equal((await ok("GET", `/admin/log?status=${a.id}`, admin)).items.every((x: any) => x.username === "meena"), true);
+  assert.ok(!JSON.stringify(await mod.db.many("SELECT * FROM admin_log")).match(/first-pass|own-pass|test-password|:[0-9a-f]{128}/), "no passwords in the record");
+  await assert.rejects(mod.db.run("DELETE FROM admin_log"), /cannot be changed/);
+
+  // Passwords and switching off.
+  const second = await signIn("ravi", "own-pass-ravi");
+  assert.equal((await call("POST", "/admin/password", second, { current: "wrong", password: "another-pass" })).body.error.code, "bad_password");
+  await ok("POST", "/admin/password", second, { current: "own-pass-ravi", password: "another-pass" });
+  assert.equal(await status("GET", "/admin/me", o.token), 401, "other devices are signed out");
+  assert.equal(await status("GET", "/admin/me", second), 200);
+  await ok("PUT", `/admin/staff/${o.id}`, admin, { name: "Ravi", role: "orders", isActive: false });
+  assert.equal(await status("GET", "/admin/me", second), 401);
+  assert.equal((await call("POST", "/admin/login", "", { username: "ravi", password: "another-pass" })).body.error.code, "bad_login");
+  await ok("POST", `/admin/staff/${a.id}/password`, admin, { password: "reset-pass" });
+  assert.equal(await status("GET", "/admin/me", a.token), 401);
+
+  // There is always an owner.
+  const mine = (await ok("GET", "/admin/me", admin)).id;
+  assert.equal((await call("PUT", `/admin/staff/${mine}`, admin, { name: "x", role: "orders", isActive: true })).body.error.code, "yourself");
+  assert.equal((await call("PUT", `/admin/staff/${mine}`, admin, { name: "x", role: "owner", isActive: false })).body.error.code, "yourself");
+});

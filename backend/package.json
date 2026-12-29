@@ -15,6 +15,7 @@
     "migrate": "tsx src/migrate.ts",
     "seed:demo": "tsx src/seedDemo.ts",
     "mail:test": "tsx src/mailTest.ts",
+    "admin:password": "tsx src/adminPassword.ts",
     "test": "tsx --test test/*.test.ts"
   },
   "dependencies": {
