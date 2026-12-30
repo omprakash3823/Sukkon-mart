@@ -20,6 +20,12 @@ interface AccountApi {
     @POST("me/phone/code") suspend fun phoneCode(@Body b: PhoneNumber): CodeSent
     @POST("me/phone") suspend fun confirmPhone(@Body b: PhoneCode): User
     @GET("push/config") suspend fun pushConfig(): PushSetup
+    @GET("me/notifications") suspend fun notifications(@Query("side") side: String, @Query("page") page: Int): Page<News>
+    @GET("me/notifications/unread") suspend fun unread(): Map<String, Int>
+    @POST("me/notifications/seen") suspend fun seen(@Body b: SeenInput): Map<String, Int>
+    @PUT("me/refund-upi") suspend fun setRefundUpi(@Body b: UpiInput): User
+    @PUT("me/offers") suspend fun setOffers(@Body b: OnInput): User
+    @GET("me/wallet") suspend fun wallet(): Wallet
     @POST("me/push") suspend fun registerPhone(@Body b: PhoneInput): Ok
 }
 
@@ -66,6 +72,9 @@ interface CustomerApi {
     @POST("orders/{id}/return/{returnId}/withdraw") suspend fun withdrawReturn(@Path("id") id: Int, @Path("returnId") returnId: Int): Order
 
     @GET("rider") suspend fun rider(): RiderState
+    @POST("rider/orders/{id}/failed") suspend fun riderFailed(@Path("id") id: Int, @Body b: FailedInput): Ok
+    @GET("rider/earnings") suspend fun riderEarnings(@Query("page") page: Int = 1): RiderEarnings
+    @POST("rider/place") suspend fun ridingAt(@Body b: PlaceInput): PlaceAnswer
     @GET("rider/orders") suspend fun riderOrders(@Query("tab") tab: String, @Query("page") page: Int): Page<RiderOrder>
     @POST("rider/orders/{id}/status") suspend fun riderStatus(@Path("id") id: Int, @Body b: StatusInput): Ok
     @Multipart @POST("orders/{id}/payment")
@@ -96,6 +105,9 @@ interface VendorApi {
     @POST("vendor/riders") suspend fun addRider(@Body b: RiderInput): List<Rider>
     @POST("vendor/riders/{id}/active") suspend fun setRiderActive(@Path("id") id: Int, @Body b: ActiveInput): List<Rider>
     @POST("vendor/riders/{id}/cash") suspend fun takeCash(@Path("id") id: Int, @Body b: CashInput): List<Rider>
+    @POST("vendor/riders/{id}/rate") suspend fun setRate(@Path("id") id: Int, @Body b: RateInput): List<Rider>
+    @POST("vendor/riders/{id}/pay") suspend fun payRider(@Path("id") id: Int, @Body b: PayInput): List<Rider>
+    @POST("vendor/orders/{id}/failed") suspend fun failed(@Path("id") id: Int, @Body b: FailedInput): VendorOrder
     @POST("vendor/orders/{id}/rider") suspend fun assignRider(@Path("id") id: Int, @Body b: AssignInput): VendorOrder
     @POST("vendor/returns/{id}/status") suspend fun returnStatus(@Path("id") id: Int, @Body b: StatusInput): Ok
     @Multipart @POST("vendor/uploads") suspend fun upload(@Part image: MultipartBody.Part): Uploaded

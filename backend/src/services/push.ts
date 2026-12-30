@@ -7,10 +7,10 @@ import { ApiError, badRequest } from "../lib/http.js";
 const APP = "com.sukoonmart.customer";
 const RETRY_MINUTES = 15; // later than this, "new order" is no longer news
 
-export interface Note { userId: number; side: "customer" | "shop" | "rider"; orderId: number; tag: string; title: string; body: string; ring?: boolean }
+export interface Note { userId: number; side: "customer" | "shop" | "rider"; orderId?: number; productId?: number; tag: string; title: string; body: string; ring?: boolean }
 /** Call inside the transaction that makes the change; call flushPush() after it. */
 export const notify = (t: Db, n: Note) =>
-  t.run("INSERT INTO notifications (user_id, side, order_id, tag, title, body, ring) VALUES ($1,$2,$3,$4,$5,$6,$7)", [n.userId, n.side, n.orderId, n.tag, n.title, n.body, !!n.ring]);
+  t.run("INSERT INTO notifications (user_id, side, order_id, product_id, tag, title, body, ring) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)", [n.userId, n.side, n.orderId ?? null, n.productId ?? null, n.tag, n.title, n.body, !!n.ring]);
 
 type Keys = { projectId: string; clientEmail: string; privateKey: string };
 const settingsRow = () => db.one("SELECT project_id, client_email, private_key, app_id, api_key, sender_id FROM push_settings WHERE id=1");
@@ -45,7 +45,7 @@ async function sendTo(k: Keys, token: string, n: Row): Promise<Result> {
     const { status, text } = await post(k, { message: {
       token, notification: { title: n.title, body: n.body },
       data: { side: n.side, ...(n.orderId && { orderId: String(n.orderId) }), ...(n.productId && { productId: String(n.productId) }) },
-      android: { priority: "HIGH", ttl: n.ring ? "900s" : "86400s", notification: { channel_id: n.ring ? "new_orders" : "orders", tag: n.tag } },
+      android: { priority: n.broadcastId ? "NORMAL" : "HIGH", ttl: n.ring ? "900s" : "86400s", notification: { channel_id: n.ring ? "new_orders" : n.broadcastId ? "offers" : "orders", tag: n.tag } },
     } });
     if (status < 300) return "sent";
     if (status === 404 || /UNREGISTERED|SENDER_ID_MISMATCH/.test(text)) return "gone"; // app removed, or registered with another Firebase project
@@ -75,8 +75,9 @@ async function flush() {
     // Taking a row also moves its next try, so a crash or a second server neither loses it nor sends it twice at once.
     const rows = await db.many(
       `UPDATE notifications SET attempts=attempts+1, next_try_at=now() + interval '1 minute' WHERE id IN (
-         SELECT id FROM notifications WHERE done_at IS NULL AND next_try_at <= now() AND created_at > now() - interval '${RETRY_MINUTES} minutes'
-         ORDER BY id LIMIT 20 FOR UPDATE SKIP LOCKED) RETURNING *`);
+         SELECT id FROM notifications WHERE done_at IS NULL AND next_try_at <= now() AND (created_at > now() - interval '${RETRY_MINUTES} minutes'
+           OR (broadcast_id IS NOT NULL AND attempts < 5 AND created_at > now() - interval '12 hours'))
+         ORDER BY broadcast_id IS NOT NULL, id LIMIT 20 FOR UPDATE SKIP LOCKED) RETURNING *`);
     if (!rows.length) return;
     await Promise.all(rows.map(async (n) => {
       const results = await deliver(k as unknown as Keys, n);
@@ -93,7 +94,11 @@ export function flushPush(): Promise<void> {
   })().finally(() => { running = null; });
   return running;
 }
-export const cleanPush = () => db.run("DELETE FROM notifications WHERE created_at < now() - interval '7 days'");
+/** They stay a month, because the app shows them as a list. */
+export const cleanPush = async () => {
+  await db.run("DELETE FROM notifications WHERE created_at < now() - interval '30 days'");
+  await db.run("DELETE FROM rider_places WHERE seen_at < now() - interval '1 hour'");
+};
 
 /* ---------- phones ---------- */
 /** What the app needs to register with Firebase. Nothing secret. */

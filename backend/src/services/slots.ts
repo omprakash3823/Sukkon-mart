@@ -18,6 +18,10 @@ export const openSlots = () => db.many(
    FROM delivery_slots s, generate_series((now() AT TIME ZONE 'Asia/Kolkata')::date, (now() AT TIME ZONE 'Asia/Kolkata')::date + ${DAYS - 1}, interval '1 day') d
    WHERE s.is_active AND ${at("s.start_time", "d::date")} > now() + interval '${NOTICE_MINUTES} minutes' ORDER BY starts_at, s.id`);
 
+/** When a chosen time starts, for prices in the cart. takeSlot checks it again. */
+export const slotStart = async (choice: z.infer<typeof slotChoice>): Promise<Date | null> =>
+  choice ? (await db.one(`SELECT ${at("s.start_time", "$2::date")} AS at FROM delivery_slots s WHERE s.id=$1 AND s.is_active`, [choice.id, choice.date]))?.at ?? null : null;
+
 /** Call inside the transaction that saves the order: the lock keeps two people from taking the last place. */
 export async function takeSlot(t: Db, choice: z.infer<typeof slotChoice>): Promise<Row | null> {
   if (!choice) return null;

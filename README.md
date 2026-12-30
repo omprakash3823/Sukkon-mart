@@ -6,6 +6,7 @@ A multi-vendor quick-commerce MVP. Your own store is the first seller, other sho
 |---|---|---|
 | Sukoon Mart app (customers and vendors, one login) | `android/customer` | Kotlin, Jetpack Compose |
 | Vendor screens, a library inside that app | `android/vendor` | Kotlin, Jetpack Compose |
+| Customer website, also for iPhone | `backend/public/shop`, at `/` | plain ES modules, no build step |
 | Admin app (the web panel in an app) | `android/admin` | Kotlin, WebView |
 | Shared Android code (theme, components, API client, login) | `android/core` | Kotlin |
 | API + admin panel | `backend` | Node 20, TypeScript, Express, PostgreSQL |
@@ -22,7 +23,7 @@ npm install
 cp .env.example .env      # then set ADMIN_PASSWORD, OWNER_PHONE and OWNER_EMAIL
 npm run db:up             # PostgreSQL in Docker, port 5544
 npm run seed:demo         # optional: demo shops, products and areas
-npm run dev               # http://localhost:4321/admin/
+npm run dev               # website: http://localhost:4321/  admin: http://localhost:4321/admin/
 ```
 
 Without `seed:demo` you start clean: `npm run dev` creates the tables, your admin login and your store. `ADMIN_PASSWORD` and `OWNER_PHONE` are only read the first time.
@@ -119,11 +120,49 @@ Order states: `awaiting_payment > placed > accepted > packed > out_for_delivery 
 
 ## Notifications and late orders
 
-- **Set up**: open **Notifications** in the admin panel and follow the steps there. You need a free Firebase project and two files from it. The app gets the project from the server, so it does not have to be built again. Then press **Send test**.
+- **Set up**: open **Notification setup** in the admin panel and follow the steps there. You need a free Firebase project and two files from it. The app gets the project from the server, so it does not have to be built again. Then press **Send test**.
 - **The shop** gets a ringing notification for each new order, and a normal one when the customer or you cancel or change it. **The customer** hears about every step, payment checks, removed items and refunds. Logging out stops them on that phone.
 - They are saved together with the order change (`notifications` table), sent right after, and tried again for 15 minutes if Firebase does not answer.
 - **An order nobody accepts**: the shop is rung again every 5 minutes. The first time, the owner of your own store is notified too, and the order shows under **Orders > Late**. After 30 minutes it is cancelled, the stock returns and a UPI payment goes to **Refunds**. Change or switch off both times in **Settings**. The time starts when the shop can see the order, so for UPI after you approve the payment.
 - A reminder always comes before a cancellation. The checks run on the server once a minute, so on a free server that sleeps they are late. Use a server that stays awake before you rely on them.
+
+- **You** are told about a new shop to check and a UPI payment to check: in the app as the owner of your own store, by email to the address in **Settings > alert email**, and with a sound in the open admin panel.
+- **Shops** also hear when you approve, reject or pause them, and when a product runs low or sells out.
+- Everything sent in the last 30 days can be read behind the bell in the app and on the website, also without Firebase.
+- **Messages** in the admin panel sends an offer to all customers, or only to some pincodes. Customers can switch offers off under Profile.
+
+## Website and iPhone
+
+- Your server's own address opens the shop for customers: browsing, cart, payment, orders, returns, wallet and profile. Shops and delivery people use the Android app.
+- On an iPhone: open it in Safari, press **Share**, then **Add to Home Screen**. It then opens like an app. It sends no push notifications; news is behind the bell. A native iPhone app needs a Mac with Xcode and an Apple developer account.
+- Its Hindi comes from the app's `Hindi.kt`. Run `npm run hindi` in `backend/` after changing that file; a test fails if you forget.
+
+## Deliveries that fail
+
+- **Could not deliver** (delivery person or shop) or **Not delivered** (admin) brings the order back to the shop as packed, with the reason. The shop sends it again or cancels it; cancelling returns the stock and refunds a paid order.
+- The order already has a bill then, so single items can no longer be removed.
+
+## Refunds, payouts and delivery pay
+
+- A customer who paid in cash or by UPI adds a **UPI ID for refunds** under Profile or on the order. You see it under **Refunds**.
+- Shops can add a **bank account** besides their UPI ID. You see it when you press **Settle**. You still send the money yourself.
+- **Delivery people** can earn a fixed amount per delivery. The shop sets it for its own people, you for yours, and whoever pays writes it down. The person sees it under **Earnings**.
+
+## Wallet and invitations
+
+- Off until you set the rewards in **Settings**. A customer shares their code; when the friend's first order is delivered, both get their reward in the wallet.
+- The wallet pays at most the share of the goods set in Settings. Sukoon Mart pays that part, so the shop earns the same. Refunds put it back in the wallet. It cannot be paid out.
+- You can add or take away money for one person under **Customers**.
+
+## Where the delivery person is
+
+- A delivery person can turn on **Show customers where I am**. The customer then sees them on a small map on the order while it is on the way. Only the last place is kept, and it is deleted afterwards.
+- It keeps working while they use Google Maps, with a notification. Google Play therefore asks you to fill in the **foreground service (location)** declaration in the Play Console, with a short video.
+- The map pictures come from OpenStreetMap's free server, which is only for modest use. With many orders, use a paid map provider: change the address in `core/ui/RiderMap.kt`, `public/shop/account.js` and `app.ts`.
+
+## Orders for a closed shop
+
+- With delivery times set up, customers can order from a shop with opening hours while it is closed, for a time when it is open. The shop's time to accept starts when it opens.
 
 ## Delivery code
 
@@ -152,7 +191,7 @@ Order states: `awaiting_payment > placed > accepted > packed > out_for_delivery 
 
 - After each release, enter its version code in **Settings** as the version on Google Play: older apps show a note. Only raise the *oldest version that may still be used* when an old app really no longer works; those apps are blocked until they are updated.
 - **App crashes** lists each crash once with a count. Traces of a release build are shortened by R8; use the `mapping.txt` saved with that build to read them.
-- The app is in English and Hindi. The texts stay English in the code and `core/ui/Hindi.kt` has the translations; a text that is missing there simply shows in English. Notifications, emails, bills and the admin panel are in English.
+- The app is in English and Hindi. The texts stay English in the code and `core/ui/Hindi.kt` has the translations; a text that is missing there simply shows in English. Push notifications, emails, bills and the admin panel are in English; the list behind the bell is translated.
 
 ## Food, shop hours and problems
 
@@ -202,6 +241,7 @@ backend/
   src/services/        orders.ts (orders, stock, commission, ledgers), invoices.ts (GST bills, TCS), invoicePdf.ts, gstReports.ts, gstFiling.ts (portal files, e-invoices), push.ts (notifications), gateway.ts (Razorpay), phone.ts (SMS codes, cash limits), complaints.ts, crashes.ts, catalog, products, auth, storage, mailer, emails
   src/lib/             money and HTTP helpers
   public/admin/        admin panel (plain ES modules, no build step)
+  public/shop/         customer website: app.js (pages), shop.js (buying), account.js, lib.js
   test/                integration tests against a real database
 android/
   core/                net/ (API + models), data/ (session, loaders, location), ui/ (theme, components, login)
@@ -234,6 +274,6 @@ The free server sleeps after 15 quiet minutes and then takes about a minute to w
 
 ## Where future features plug in
 
-- **Delivery partners**: `vendor_orders.delivery_partner_id` is reserved. Add a partners table, a `/api/v1/partner` router that calls the same `advance()` function, and a new app on `core`.
+- **Automatic payouts** to shops and delivery people: needs a payout provider. The bank details are in `vendors.bank_*`, and `services/riders.ts` and the ledgers hold what is owed.
 - **More notifications**: call `notify()` from `services/push.ts` inside the transaction that makes the change.
 - **More servers**: move images to S3/R2 in `services/storage.ts` and rate limits to a shared store.

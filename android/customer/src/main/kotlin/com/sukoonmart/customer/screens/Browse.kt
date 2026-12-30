@@ -62,6 +62,7 @@ fun HomeScreen(nav: NavHostController, vm: HomeVm = viewModel()) {
                         Icon(Icons.Default.KeyboardArrowDown, null)
                     }
                 }
+                BellButton("customer") { nav.navigate("news") }
                 Image(painterResource(com.sukoonmart.core.R.drawable.logo_mark), "Sukoon Mart", Modifier.size(48.dp))
             }
             Row(

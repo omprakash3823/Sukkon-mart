@@ -86,7 +86,7 @@ export async function issueBills(t: Db, voId: number): Promise<string | null> {
       await insert(t, voId, "shop", "invoice", `S${v.id}`, {
         ...base, codeLabel: "HSN", tax, lines, total: vo.subtotal,
         title: taxed ? titleOf(lines) : v.gstin ? "Bill of Supply" : "Bill",
-        note: (vo.discount ? `Coupon ${vo.couponCode}: ₹${(vo.discount / 100).toFixed(2)} of this bill is paid by Sukoon Mart. ` : "") + (taxed ? "" : v.gstin ? "Composition taxable person, not eligible to collect tax on supplies." : "The seller is not registered under GST, so no GST is charged."),
+        note: (vo.discount ? `Coupon ${vo.couponCode}: ₹${(vo.discount / 100).toFixed(2)} of this bill is paid by Sukoon Mart. ` : "") + (vo.wallet ? `₹${(vo.wallet / 100).toFixed(2)} was paid from the Sukoon Mart wallet. ` : "") + (taxed ? "" : v.gstin ? "Composition taxable person, not eligible to collect tax on supplies." : "The seller is not registered under GST, so no GST is charged."),
         seller: { name: v.storeName, owner: v.ownerName, address: `${v.address}, ${v.pincode}`, gstin: v.gstin, fssai: v.fssai, state: state ?? "" },
       });
     }

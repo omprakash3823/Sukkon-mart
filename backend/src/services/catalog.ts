@@ -8,7 +8,8 @@ export const PRODUCT_COLUMNS = `p.id, p.name, p.description, p.unit, p.mrp, p.pr
   p.group_id, p.color, p.brand, p.rating_avg, p.rating_count,
   (SELECT count(*) FROM products g WHERE g.group_id=p.group_id AND g.is_active AND NOT g.is_blocked AND NOT g.is_deleted) AS options,
   p.category_id, p.vendor_id, v.store_name AS vendor_name, shop_open(v) AS vendor_open,
-  CASE WHEN v.is_open AND NOT shop_open(v) THEN to_char(date '2000-01-01' + v.open_time, 'FMHH12:MI AM') END AS opens_at`;
+  CASE WHEN v.is_open AND NOT shop_open(v) THEN to_char(date '2000-01-01' + v.open_time, 'FMHH12:MI AM') END AS opens_at,
+  shop_takes_later(v) AS vendor_takes_later`;
 /** What the law wants a buyer to see before buying. Only on a product's own page. */
 export const PRODUCT_DETAILS = `p.images, p.manufacturer, p.origin_country, p.shelf_life, p.food_type, to_char(p.expires_on, 'YYYY-MM-DD') AS expires_on,
   c.name AS category_name, c.is_food, c.is_returnable, CASE WHEN c.is_food THEN v.fssai ELSE '' END AS fssai`;

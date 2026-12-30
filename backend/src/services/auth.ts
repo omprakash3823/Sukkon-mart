@@ -5,6 +5,7 @@ import { ApiError, badRequest, conflict } from "../lib/http.js";
 import { codeEmail, welcomeEmail } from "./emails.js";
 import { revealsCode, sendMail } from "./mailer.js";
 import { getSettings } from "./orders.js";
+import { inviter } from "./wallet.js";
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const unauthorized = () => new ApiError(401, "unauthorized", "Please log in again");
@@ -63,7 +64,7 @@ export async function useCode(email: string, purpose: Purpose, code: string) {
 }
 
 /* ---------- customers and vendors ---------- */
-export const USER = "id, phone, name, email, business_gstin, business_name, business_address, phone_verified_at IS NOT NULL AS phone_verified";
+export const USER = "id, phone, name, email, business_gstin, business_name, business_address, phone_verified_at IS NOT NULL AS phone_verified, refund_upi, wants_offers";
 const blocked = () => new ApiError(403, "blocked", "This account is blocked. Please contact support.");
 
 async function assertNew(phone: string, email: string) {
@@ -88,12 +89,13 @@ export async function requestSignup(phone: string, email: string): Promise<{ dev
   return reveal ? { devCode: code } : {};
 }
 
-export async function signup(b: { name: string; phone: string; email: string; password: string; seller: boolean; code: string }) {
+export async function signup(b: { name: string; phone: string; email: string; password: string; seller: boolean; code: string; referralCode?: string }) {
+  const by = await inviter(b.referralCode ?? "");
   await assertNew(b.phone, b.email); // before the code is used up
   await useCode(b.email, "signup", b.code);
   const user = (await db.one(
-    `INSERT INTO users (phone, name, email, password_hash, email_verified_at) VALUES ($1,$2,$3,$4, now()) RETURNING ${USER}`,
-    [b.phone, b.name, b.email, hashPassword(b.password)]))!;
+    `INSERT INTO users (phone, name, email, password_hash, email_verified_at, referred_by) VALUES ($1,$2,$3,$4, now(), $5) RETURNING ${USER}`,
+    [b.phone, b.name, b.email, hashPassword(b.password), by]))!;
   // The account works even if this email doesn't get through, so nobody waits for it.
   getSettings().then((s) => sendMail(welcomeEmail(user, b.seller, s))).catch((e) => console.error("welcome email failed", e));
   return { token: await createSession("user_id", user.id, 60), user };
@@ -105,7 +107,7 @@ export async function login(name: string, password: string) {
     [email ? name.toLowerCase() : name.replace(/^\+91/, "").replace(/\s/g, "")]);
   if (!passwordMatches(password, u?.passwordHash)) throw badRequest("bad_login", "Wrong mobile number, email or password");
   if (u!.isBlocked) throw blocked();
-  return { token: await createSession("user_id", u!.id, 60), user: { id: u!.id, phone: u!.phone, name: u!.name, email: u!.email, businessGstin: u!.businessGstin, businessName: u!.businessName, businessAddress: u!.businessAddress, phoneVerified: u!.phoneVerified } };
+  return { token: await createSession("user_id", u!.id, 60), user: { id: u!.id, phone: u!.phone, name: u!.name, email: u!.email, businessGstin: u!.businessGstin, businessName: u!.businessName, businessAddress: u!.businessAddress, phoneVerified: u!.phoneVerified, refundUpi: u!.refundUpi, wantsOffers: u!.wantsOffers } };
 }
 
 /** Answers the same way whether or not the account exists. */
@@ -159,8 +161,7 @@ export async function logout(req: Request) {
 export async function requireUser(req: Request, res: Response, next: NextFunction) {
   const token = bearer(req);
   const user = token && (await db.one(
-    `SELECT u.id, u.phone, u.name, u.email, u.business_gstin, u.business_name, u.business_address, u.phone_verified_at IS NOT NULL AS phone_verified FROM sessions s JOIN users u ON u.id = s.user_id
-     WHERE s.token_hash=$1 AND s.expires_at > now() AND NOT u.is_blocked`, [sha(token)]));
+    `SELECT ${USER} FROM users WHERE id=(SELECT user_id FROM sessions WHERE token_hash=$1 AND expires_at > now()) AND NOT is_blocked`, [sha(token)]));
   if (!user) throw unauthorized();
   res.locals.user = user;
   next();

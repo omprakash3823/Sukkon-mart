@@ -13,13 +13,15 @@ import { crashBody, saveCrash } from "../services/crashes.js";
 import { checkPaid, payLink, webhook } from "../services/gateway.js";
 import { offers } from "../services/coupons.js";
 import { billLink } from "../services/invoices.js";
-import { advance, cancelByCustomer, getSettings, loadOrders, placeOrder, quote, submitPayment } from "../services/orders.js";
+import { advance, cancelByCustomer, deliveryFailed, failedBody, getSettings, loadOrders, placeOrder, quote, submitPayment } from "../services/orders.js";
 import { checkPhoneCode, sendPhoneCode } from "../services/phone.js";
 import { pushConfig, registerPhone } from "../services/push.js";
 import { assertMayReturn, requestReturn, returnBody, withdrawReturn } from "../services/returns.js";
 import { myReview, reviewBody, reviewsFor, saveReview } from "../services/reviews.js";
-import { riderJobs, riderOrders } from "../services/riders.js";
-import { openSlots, slotChoice } from "../services/slots.js";
+import { inbox, markSeen, sideOf, unread } from "../services/inbox.js";
+import { inviter, walletPage } from "../services/wallet.js";
+import { placeBody, riderEarnings, riderJobs, riderOrders, savePlace } from "../services/riders.js";
+import { openSlots, slotChoice, slotStart } from "../services/slots.js";
 import { mark, marks, wishlist } from "../services/wishlist.js";
 import { imageUpload, savePrivateImage, sendImage } from "../services/storage.js";
 import { accountLimiter, authLimiter, crashLimiter } from "./limits.js";
@@ -28,10 +30,11 @@ export const customer = Router();
 
 /* ---------- auth & profile (shared by the Customer and Vendor apps) ---------- */
 const code = z.string().regex(/^\d{6}$/, "Enter the 6-digit code");
-const signupBody = z.object({ name: f.text("Name", 80), phone: f.phone, email: f.email, password: f.password, seller: z.boolean().default(false) });
+const signupBody = z.object({ name: f.text("Name", 80), phone: f.phone, email: f.email, password: f.password, seller: z.boolean().default(false), referralCode: z.string().trim().toUpperCase().max(12).default("") });
 /** Step 1 checks the details and emails a code. Step 2 sends the same details with the code, so nothing half-finished is stored. */
 customer.post("/auth/signup/code", authLimiter, async (req, res) => {
   const b = signupBody.parse(req.body);
+  await inviter(b.referralCode); // a wrong invite code is better corrected before the email goes out
   res.json({ ok: true, ...(await requestSignup(b.phone, b.email)) });
 });
 customer.post("/auth/signup", authLimiter, async (req, res) => {
@@ -57,6 +60,28 @@ customer.patch("/me", requireUser, async (req, res) => {
   // The email is the login, so it can't be changed here without checking it. The admin can change it.
   const b = z.object({ name: f.text("Name", 80) }).parse(req.body);
   res.json(await db.one(`UPDATE users SET name=$2 WHERE id=$1 RETURNING ${USER}`, [res.locals.user.id, b.name]));
+});
+
+customer.put("/me/refund-upi", requireUser, async (req, res) => {
+  const { upi } = z.object({ upi: f.upi }).parse(req.body);
+  res.json(await db.one(`UPDATE users SET refund_upi=$2 WHERE id=$1 RETURNING ${USER}`, [res.locals.user.id, upi]));
+});
+customer.put("/me/offers", requireUser, async (req, res) => {
+  const { on } = z.object({ on: z.boolean() }).parse(req.body);
+  res.json(await db.one(`UPDATE users SET wants_offers=$2 WHERE id=$1 RETURNING ${USER}`, [res.locals.user.id, on]));
+});
+customer.get("/me/wallet", requireUser, async (_req, res) => { res.json(await walletPage(res.locals.user.id)); });
+
+/* ---------- the list of notifications ---------- */
+customer.get("/me/notifications", requireUser, async (req, res) => {
+  const q = z.object({ side: sideOf, page: f.page }).parse(req.query);
+  res.json(await inbox(res.locals.user.id, q.side, q.page));
+});
+customer.get("/me/notifications/unread", requireUser, async (_req, res) => { res.json(await unread(res.locals.user.id)); });
+customer.post("/me/notifications/seen", requireUser, async (req, res) => {
+  const b = z.object({ side: sideOf, upTo: z.number().int().min(0).max(2147483647) }).parse(req.body);
+  await markSeen(res.locals.user.id, b.side, b.upTo);
+  res.json(await unread(res.locals.user.id));
 });
 
 /** A code by SMS, to check that the mobile number is real. */
@@ -173,8 +198,10 @@ const cartItems = z.array(z.object({ productId: z.number().int().positive().max(
   .refine((a) => new Set(a.map((i) => i.productId)).size === a.length, "Duplicate items in cart");
 const couponCode = z.string().trim().toUpperCase().max(20).optional();
 customer.post("/cart/quote", async (req, res) => {
-  const b = z.object({ pincode: f.pincode, lat: f.lat, lng: f.lng, items: cartItems, couponCode }).parse(req.body);
-  res.json(await quote(b.pincode, pointIn(b), b.items, db, b.couponCode ? { code: b.couponCode, userId: await userIdOf(req) } : undefined));
+  const b = z.object({ pincode: f.pincode, lat: f.lat, lng: f.lng, items: cartItems, couponCode, slot: slotChoice, useWallet: z.boolean().default(false) }).parse(req.body), userId = await userIdOf(req);
+  res.json(await quote(b.pincode, pointIn(b), b.items, db, {
+    coupon: b.couponCode ? { code: b.couponCode, userId } : undefined, slotStart: await slotStart(b.slot), wallet: userId ? { userId, use: b.useWallet } : undefined,
+  }));
 });
 /** What can be chosen at checkout besides the address. */
 customer.get("/checkout/options", async (_req, res) => { const [coupons, slots] = await Promise.all([offers(), openSlots()]); res.json({ coupons, slots }); });
@@ -198,7 +225,7 @@ async function ownOrder(id: number, userId: number): Promise<Row> {
 customer.post("/orders", requireUser, async (req, res) => {
   const b = z.object({
     addressId: z.number().int().positive(), items: cartItems, paymentMethod: z.enum(["cod", "upi", "online"]),
-    expectedTotal: f.paise, idempotencyKey: z.string().min(8).max(64), note: f.optText(200), couponCode, slot: slotChoice,
+    expectedTotal: f.paise, idempotencyKey: z.string().min(8).max(64), note: f.optText(200), couponCode, slot: slotChoice, useWallet: z.boolean().default(false),
     buyerGstin: f.gstin.default(""), buyerName: f.optText(120), buyerAddress: f.optText(250),
   }).refine((x) => !x.buyerGstin || x.buyerName.length >= 3, "Enter the business name for the GST bill")
     .superRefine((x, c) => {
@@ -247,7 +274,7 @@ customer.get("/orders/:id/again", requireUser, async (req, res) => {
   const wanted = new Map<number, { name: string; qty: number }>();
   for (const i of o.vendorOrders.flatMap((v: Row) => [...v.items ?? [], ...v.removals ?? []])) wanted.set(i.productId, { name: i.name, qty: (wanted.get(i.productId)?.qty ?? 0) + i.qty });
   const found = await productsByIds([...wanted.keys()], (await serve(q.pincode, pointIn(q))).shops);
-  const items = found.filter((p) => p.stock > 0 && p.vendorOpen).map((product) => ({ product, qty: Math.min(wanted.get(product.id)!.qty, product.stock, 50) }));
+  const items = found.filter((p) => p.stock > 0 && (p.vendorOpen || p.vendorTakesLater)).map((product) => ({ product, qty: Math.min(wanted.get(product.id)!.qty, product.stock, 50) }));
   res.json({ items, missing: [...wanted].filter(([id]) => !items.some((i) => i.product.id === id)).map(([, w]) => w.name) });
 });
 
@@ -298,3 +325,9 @@ customer.post("/rider/orders/:id/status", requireUser, async (req, res) => {
   await advance(idParam(req), b.status, "rider", undefined, b.code, res.locals.user.id);
   res.json({ ok: true });
 });
+customer.post("/rider/orders/:id/failed", requireUser, async (req, res) => {
+  await deliveryFailed(idParam(req), "rider", failedBody.parse(req.body), undefined, res.locals.user.id);
+  res.json({ ok: true });
+});
+customer.get("/rider/earnings", requireUser, async (req, res) => { res.json(await riderEarnings(res.locals.user.id, f.page.parse(req.query.page))); });
+customer.post("/rider/place", requireUser, async (req, res) => { res.json(await savePlace(res.locals.user.id, placeBody.parse(req.body))); });

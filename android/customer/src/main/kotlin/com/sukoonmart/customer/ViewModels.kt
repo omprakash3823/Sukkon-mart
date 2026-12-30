@@ -113,6 +113,8 @@ class RiderVm(app: Application) : BaseVm(app) {
     val open = Loader(viewModelScope) { api.riderOrders("open", 1).items }
     val done = Pager(viewModelScope) { api.riderOrders("done", it) }
     fun refresh(quiet: Boolean = false) { me.refresh(quiet); open.refresh(quiet) }
+    val earnings = Loader(viewModelScope) { api.riderEarnings() }
+    fun failed(o: RiderOrder, problem: String, note: String) = action({ refresh() }) { api.riderFailed(o.id, FailedInput(problem, note)); refresh() }
     fun move(o: RiderOrder, to: String, code: String? = null) = action({ refresh() }) { api.riderStatus(o.id, StatusInput(to, code)); refresh() }
 }
 
@@ -121,10 +123,11 @@ class CartVm(app: Application) : BaseVm(app) {
     val coupon = MutableStateFlow("")
     /** Null = as soon as possible. */
     val slot = MutableStateFlow<Slot?>(null)
+    val useWallet = MutableStateFlow(false)
     val options = Loader(viewModelScope) { api.checkoutOptions().also { o -> if (slot.value != null && o.slots.none { it.id == slot.value?.id && it.date == slot.value?.date && !it.isFull }) slot.value = null } }.also { it.refresh() }
     val quote = Loader(viewModelScope) {
         val items = store.cart.value.toItems()
-        api.quote(QuoteRequest(pincode(), items, place?.lat, place?.lng, coupon.value)).also { q ->
+        api.quote(QuoteRequest(pincode(), items, place?.lat, place?.lng, coupon.value, slot.value?.let { SlotChoice(it.id, it.date) }, useWallet.value)).also { q ->
             // Refresh the saved copy so prices shown on other screens match the server.
             q.items.forEach { line -> line.product?.let { p -> store.cart.value[p.id]?.let { if (it.product != p) store.setQty(p, it.qty) } } }
         }
@@ -151,7 +154,7 @@ class CartVm(app: Application) : BaseVm(app) {
 
     @OptIn(FlowPreview::class)
     private val watcher = viewModelScope.launch {
-        combine(store.cart.map { it.toItems() }, store.place, coupon) { a, b, c -> Triple(a, b, c) }.distinctUntilChanged().debounce(150)
+        combine(store.cart.map { it.toItems() }, store.place, coupon, slot, useWallet) { a, b, c, d, e -> Triple(a, b, Triple(c, d, e)) }.distinctUntilChanged().debounce(150)
             .collect { (items, to, _) -> if (items.isNotEmpty() && to != null) quote.refresh() }
     }
 
@@ -161,7 +164,7 @@ class CartVm(app: Application) : BaseVm(app) {
         action(onError = { if (it is retrofit2.HttpException && it.code() < 500) { key = UUID.randomUUID().toString(); if (it.apiCode == "phone_unverified") { error.value = null; checkPhone.value = true } else { quote.refresh(); options.refresh(quiet = true) } } }) {
             val order = api.placeOrder(PlaceOrder(addressId, q.items.map { CartItem(it.productId, it.qty) }, method.value, q.total, key, note.value,
                 if (gstBill.value) buyerGstin.value.trim() else "", if (gstBill.value) buyerName.value.trim() else "", if (gstBill.value) buyerAddress.value.trim() else "",
-                if (q.coupon?.problem == null) q.coupon?.code.orEmpty() else "", slot.value?.let { SlotChoice(it.id, it.date) }))
+                if (q.coupon?.problem == null) q.coupon?.code.orEmpty() else "", slot.value?.let { SlotChoice(it.id, it.date) }, useWallet.value && q.wallet > 0))
             key = UUID.randomUUID().toString()
             store.clearCart()
             onPlaced(order)
@@ -192,6 +195,7 @@ class OrdersVm(app: Application) : BaseVm(app) {
 class OrderVm(app: Application, state: SavedStateHandle) : BaseVm(app) {
     private val id = state.get<Int>("id")!!
     val order = Loader(viewModelScope) { api.order(id) }
+    fun setRefundUpi(upi: String) = action { getApplication<Application>().sukoon.account.setRefundUpi(UpiInput(upi)); order.refresh() }
     fun cancel(reason: String) = action({ order.refresh() }) { order.set(api.cancelOrder(id, ReasonInput(reason))) }
     fun bill(open: (String) -> Unit) = action { open(api.bill(id).path) }
     fun payOnline(open: (String) -> Unit) = action { open(api.payOnline(id).url) }
@@ -215,11 +219,17 @@ class OrderVm(app: Application, state: SavedStateHandle) : BaseVm(app) {
     }
 }
 
+class WalletVm(app: Application) : BaseVm(app) {
+    val wallet = Loader(viewModelScope) { app.sukoon.account.wallet() }
+}
+
 class ProfileVm(app: Application) : BaseVm(app) {
     private val account = app.sukoon.account
     val user = Loader(viewModelScope) { account.me() }.also { it.refresh() }
     val config = Loader(viewModelScope) { account.appConfig() }.also { it.refresh() }
     fun save(name: String, onDone: () -> Unit) = action { user.set(account.updateMe(ProfileUpdate(name))); onDone() }
+    fun setRefundUpi(upi: String) = action { user.set(account.setRefundUpi(UpiInput(upi))) }
+    fun setOffers(on: Boolean) = action { user.set(account.setOffers(OnInput(on))) }
     fun logout() = viewModelScope.launch {
         runCatching { account.logout() }
         getApplication<Application>().sukoon.session.logout()

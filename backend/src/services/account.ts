@@ -59,7 +59,7 @@ export async function deleteAccount(userId: number) {
       await endActive(t, shop.id, "Account deleted");
       await t.run("UPDATE range_requests SET status='withdrawn', ended_at=now() WHERE vendor_id=$1 AND status IN ('pending','offered')", [shop.id]);
       await t.run("UPDATE products SET is_deleted=true, updated_at=now() WHERE vendor_id=$1 AND NOT is_deleted", [shop.id]);
-      await t.run("UPDATE vendors SET status='suspended', status_note='Closed: the owner deleted the account', is_open=false, payout_upi='', lat=NULL, lng=NULL WHERE id=$1", [shop.id]);
+      await t.run("UPDATE vendors SET status='suspended', status_note='Closed: the owner deleted the account', is_open=false, payout_upi='', bank_holder='', bank_account='', bank_ifsc='', lat=NULL, lng=NULL WHERE id=$1", [shop.id]);
     }
     await endRiding(t, userId);
     if (shop) await t.run("UPDATE riders SET is_active=false WHERE vendor_id=$1", [shop.id]);
@@ -70,11 +70,11 @@ export async function deleteAccount(userId: number) {
     const photos = await t.many("SELECT photo FROM complaints WHERE user_id=$1 AND photo IS NOT NULL UNION ALL SELECT photo FROM returns WHERE user_id=$1 AND photo IS NOT NULL", [userId]);
     await t.run("DELETE FROM files WHERE NOT is_public AND name = ANY($1)", [photos.map((p) => p.photo)]);
     await removeReviewsOf(t, userId);
-    for (const table of ["complaints", "returns", "wishlist", "stock_alerts", "addresses", "sessions", "notifications", "otp_codes"]) await t.run(`DELETE FROM ${table} WHERE user_id=$1`, [userId]);
+    for (const table of ["complaints", "returns", "wishlist", "stock_alerts", "addresses", "sessions", "notifications", "otp_codes", "rider_places", "wallet_ledger"]) await t.run(`DELETE FROM ${table} WHERE user_id=$1`, [userId]);
     if (user.email) await t.run("DELETE FROM email_codes WHERE email=lower($1)", [user.email]);
     // The number and email become free, so the person can sign up again later as someone new.
     await t.run(`UPDATE users SET phone='deleted-' || id, name='Deleted account', email='', email_verified_at=NULL, password_hash=NULL, is_blocked=true, phone_verified_at=NULL,
-      business_gstin='', business_name='', business_address='', deleted_at=now() WHERE id=$1`, [userId]);
+      business_gstin='', business_name='', business_address='', refund_upi='', referral_code=NULL, deleted_at=now() WHERE id=$1`, [userId]);
     return user.emailVerifiedAt ? (user.email as string) : null;
   });
   if (email) sendMail(deletedEmail(email)).catch((e) => console.error("account deleted email failed", e));

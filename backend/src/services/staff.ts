@@ -11,7 +11,7 @@ export type Role = (typeof ROLES)[number];
 /** What staff may use. Everything that is not listed here is for owners only, so a new route is closed until someone opens it. */
 const ALLOWED: Record<Exclude<Role, "owner">, RegExp[]> = {
   orders: [
-    /^GET \/(orders|customers|products|categories|settings)$/, /^POST \/orders\/\d+\/invoice$/, /^POST \/vendor-orders\/\d+\/(status|cancel|remove-items)$/,
+    /^GET \/(orders|customers|products|categories|settings)$/, /^POST \/orders\/\d+\/invoice$/, /^POST \/vendor-orders\/\d+\/(status|cancel|remove-items|failed)$/,
     /^GET \/problems$/, /^GET \/problems\/\d+\/photo$/, /^POST \/problems\/\d+\/close$/,
     /^(PUT|DELETE) \/products\/\d+$/, /^POST \/products\/\d+\/block$/, /^POST \/(categories|uploads)$/, /^(PUT|DELETE) \/categories\/\d+$/,
     /^GET \/(riders|returns|reviews|banners)$/, /^GET \/returns\/\d+\/photo$/, /^POST \/returns\/\d+\/(approve|collect|replace|decline)$/, /^POST \/vendor-orders\/\d+\/rider$/,
@@ -21,7 +21,7 @@ const ALLOWED: Record<Exclude<Role, "owner">, RegExp[]> = {
     /^GET \/(orders|payments|refunds|vendors|gst|einvoices|commission-bills)$/, /^POST \/orders\/\d+\/invoice$/, /^POST \/vendor-orders\/\d+\/refund$/,
     /^GET \/payments\/\d+\/screenshot$/, /^POST \/payments\/\d+\/review$/, /^POST \/refunds\/\d+\/(resolve|online)$/, /^GET \/problems$/, /^GET \/problems\/\d+\/photo$/, /^POST \/problems\/\d+\/close$/,
     /^GET \/vendors\/\d+\/ledger$/, /^POST \/vendors\/\d+\/settle$/, /^POST \/(gst\/export|einvoices\/file|einvoices\/numbers)$/, /^POST \/commission-bills\/\d+\/link$/,
-    /^GET \/(riders|returns)$/, /^POST \/riders\/\d+\/cash$/, /^GET \/returns\/\d+\/photo$/, /^POST \/returns\/\d+\/(refund|decline)$/,
+    /^GET \/(riders|returns)$/, /^POST \/riders\/\d+\/(cash|pay)$/, /^GET \/returns\/\d+\/photo$/, /^POST \/returns\/\d+\/(refund|decline)$/,
   ],
 };
 const EVERYONE = /^(GET \/me|POST \/password|POST \/logout)$/;
@@ -36,7 +36,7 @@ export function requireRole(req: Request, res: Response, next: NextFunction) {
 }
 
 /* ---------- the record of changes ---------- */
-const QUIET = /\/(invoice|link|connect|uploads)$/; // these change nothing worth recording
+const QUIET = /\/(invoice|link|connect|uploads|reach)$/; // these change nothing worth recording
 const SECRET = /^current$|password|secret|serviceaccount|googleservices|authkey/i;
 const clean = (v: any): any => v && typeof v === "object" && !Array.isArray(v)
   ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, SECRET.test(k) ? "(hidden)" : clean(x)])) : typeof v === "string" && v.length > 300 ? `${v.slice(0, 300)}…` : v;

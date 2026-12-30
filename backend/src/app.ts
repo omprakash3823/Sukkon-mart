@@ -15,7 +15,7 @@ export function createApp() {
   const app = express();
   app.set("trust proxy", config.trustProxy);
   app.use(helmet({
-    contentSecurityPolicy: { directives: { "img-src": ["'self'", "data:", "blob:"], "upgrade-insecure-requests": config.isProd ? [] : null } },
+    contentSecurityPolicy: { directives: { "img-src": ["'self'", "data:", "blob:", "https://tile.openstreetmap.org"], "upgrade-insecure-requests": config.isProd ? [] : null } },
     strictTransportSecurity: config.isProd,
   }));
   app.use("/api/v1/payments/razorpay", express.raw({ type: () => true, limit: "200kb" })); // the signature is made over the exact bytes
@@ -36,7 +36,9 @@ export function createApp() {
   app.get("/paid", (_req, res) => res.sendFile(path.resolve("public/site/paid.html"))); // where Razorpay sends the customer after paying
   for (const key of Object.keys(PAGES)) app.get(`/${key}`, async (_req, res) => { res.type("html").send(await legalPage(key)); });
   app.use("/admin", express.static(path.resolve("public/admin")));
-  app.get("/", (_req, res) => res.redirect("/admin/"));
+  app.use("/shop", express.static(path.resolve("public/shop"), { index: false }));
+  app.get("/sw.js", (_req, res) => res.set("Cache-Control", "no-cache").sendFile(path.resolve("public/shop/sw.js"))); // it may only look after what is below its own address
+  app.get("/", (_req, res) => res.sendFile(path.resolve("public/shop/index.html"))); // the customer website; it opens its pages itself
 
   app.use("/api/v1/admin", admin);
   app.use("/api/v1/vendor", vendor);
