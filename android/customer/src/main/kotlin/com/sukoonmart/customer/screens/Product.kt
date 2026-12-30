@@ -1,5 +1,6 @@
 package com.sukoonmart.customer.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
@@ -8,11 +9,18 @@ import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -23,7 +31,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -44,63 +54,105 @@ fun ProductScreen(nav: NavHostController, vm: ProductVm = viewModel()) {
     val similar by vm.similar.state.collectAsStateWithLifecycle()
     val mine by vm.mine.state.collectAsStateWithLifecycle()
     val markError by vm.store.markError.collectAsStateWithLifecycle()
-    var rating by remember { mutableStateOf(false) }
+    var rating by rememberSaveable { mutableStateOf(false) }
     if (rating) load.data?.let { p -> ReviewDialog(p.id, p.name, { rating = false }) { rating = false; vm.reviewed() } }
+    val cart by vm.store.cart.collectAsStateWithLifecycle()
     Column(Modifier.fillMaxSize()) {
-        BackBar("", { nav.popBackStack() }) { load.data?.let { WishButton(it) }; IconButton({ nav.navigate("search") }) { Icon(Icons.Default.Search, tr("Search")) } }
-        LoadContent(load, { vm.product.refresh() }) { p ->
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 16.dp)) {
-                Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    key(p.id) { Photos(p) }
-                    if (p.brand.isNotBlank()) Text(p.brand, color = Brand.Green, fontWeight = FontWeight.SemiBold)
-                    Text(p.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        BackBar("", { nav.popBackStack() }) {
+            load.data?.let { WishButton(it) }
+            IconButton({ nav.navigate("search") }) { Icon(Icons.Default.Search, tr("Search")) }
+            IconButton({ nav.navigate("cart") }) {
+                val count = cart.values.sumOf { it.qty }
+                BadgedBox({ if (count > 0) Badge(containerColor = Brand.DeepOrange, contentColor = Color.White) { Text(if (count > 99) "99+" else "$count") } }) { Icon(AppIcons.Bag, tr("View cart")) }
+            }
+        }
+        LoadContent(load, { vm.product.refresh() }, waiting = { SkeletonProduct() }) { p ->
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = Space.l)) {
+                key(p.id) { Photos(p) }
+                Column(Modifier.padding(horizontal = Space.l).padding(top = Space.m), Arrangement.spacedBy(Space.s)) {
+                    if (p.brand.isNotBlank()) Text(p.brand, color = Brand.Green, style = MaterialTheme.typography.titleSmall)
+                    Text(p.name, style = MaterialTheme.typography.headlineSmall)
+                    if (p.variants.size <= 1) Text(p.label, color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
                     Rating(p.ratingAvg, p.ratingCount)
-                    if (p.variants.size > 1) Options(p, vm::choose) else Text(p.label, color = Brand.Muted)
-                    ErrorText(load.error ?: markError)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            PriceRow(p.price, p.mrp, big = true)
-                            if (p.discountPercent > 0) Text("${p.discountPercent}% off, you save ${rupees(p.mrp - p.price)}", color = Brand.DeepOrange, fontWeight = FontWeight.SemiBold)
-                            Text("Inclusive of all taxes", style = MaterialTheme.typography.bodySmall, color = Brand.Muted)
-                        }
-                        CartQty(p, Modifier.widthIn(min = 110.dp), 46.dp)
-                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) { PriceRow(p.price, p.mrp, big = true); if (p.discountPercent > 0) Pill("${p.discountPercent}% OFF", Tone.Attention) }
+                    Text(listOfNotNull(if (p.mrp > p.price) "You save ${rupees(p.mrp - p.price)}" else null, "Inclusive of all taxes").joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = Brand.Muted)
                     when {
-                        p.stock == 0 -> { StatusPill("rejected", "Out of stock"); TellMe(p, vm.store) }
+                        p.stock == 0 -> Pill("Out of stock", Tone.Bad)
                         !p.vendorOpen -> {
-                            StatusPill("rejected", p.opensAt?.let { "Store is closed, opens at $it" } ?: "Store is closed right now")
-                            if (p.vendorTakesLater) Text("You can order now and choose a later delivery time in the cart.", color = Brand.DeepGreen, fontWeight = FontWeight.SemiBold)
+                            Pill(p.opensAt?.let { "Store is closed, opens at $it" } ?: "Store is closed right now", Tone.Bad)
+                            if (p.vendorTakesLater) Notice("You can order now and choose a later delivery time in the cart.", Tone.Good)
                         }
-                        p.stock <= 5 -> StatusPill("placed", "Only ${p.stock} left")
-                        else -> StatusPill("delivered", "In stock")
+                        p.stock <= 5 -> Pill("Only ${p.stock} left", Tone.Attention)
+                        else -> Pill("In stock", Tone.Good)
                     }
-                    Panel {
-                        Text("Sold by", color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
-                        Row(verticalAlignment = Alignment.CenterVertically) { Text(p.vendorName, fontWeight = FontWeight.Bold); p.vendorRating?.let { Text("  ★ $it", color = Brand.Muted) } }
-                        Text(p.categoryName, color = Brand.Muted); if (p.fssai.isNotBlank()) Text("FSSAI ${p.fssai}", color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
-                        Text(if (p.returnDays > 0) "Return or replace within ${p.returnDays} days" else "This product cannot be returned. You can always report a problem.", Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall)
+                    ErrorText(load.error ?: markError)
+                    if (p.variants.size > 1) Options(p, vm::choose)
+                    Panel(Modifier.padding(top = Space.s)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(Space.m)) {
+                            Icon(AppIcons.Shop, null, tint = Brand.Green)
+                            Column {
+                                Text("Sold by", color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
+                                Row(verticalAlignment = Alignment.CenterVertically) { Text(p.vendorName, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleSmall); p.vendorRating?.let { Text("  ★ $it", color = Brand.Muted, style = MaterialTheme.typography.bodyMedium) } }
+                                Text(p.categoryName, color = Brand.Muted, style = MaterialTheme.typography.bodySmall); if (p.fssai.isNotBlank()) Text("FSSAI ${p.fssai}", color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        HorizontalDivider(Modifier.padding(vertical = Space.m), color = Brand.Line)
+                        Row(horizontalArrangement = Arrangement.spacedBy(Space.m)) {
+                            Icon(AppIcons.Return, null, tint = Brand.Green)
+                            Text(if (p.returnDays > 0) "Return or replace within ${p.returnDays} days" else "This product cannot be returned. You can always report a problem.", style = MaterialTheme.typography.bodyMedium)
+                        }
                     }
                     val details = listOfNotNull(
                         when (p.foodType) { "veg" -> "Food type" to "Veg"; "nonveg" -> "Food type" to "Non-veg"; else -> null }, "Colour" to p.color, "Net quantity" to p.unit, "MRP (all taxes included)" to rupees(p.mrp),
                         "Maker, packer or importer" to p.manufacturer, "Country of origin" to p.originCountry, "Best before" to p.shelfLife, "Use by" to p.expiresOn?.let(::dayLabel).orEmpty(),
                     ).filter { it.second.isNotBlank() }
-                    Title("Product details")
-                    Panel { details.forEach { (name, value) -> Column(Modifier.padding(vertical = 4.dp)) { Text(name, color = Brand.Muted, style = MaterialTheme.typography.bodySmall); Text(value) } } }
-                    if (p.description.isNotBlank()) { Title("About this product"); Text(p.description) }
-                    Row(verticalAlignment = Alignment.CenterVertically) { Title("Ratings and reviews", Modifier.weight(1f)); if (mine.data?.allowed == true) TextButton({ rating = true }) { Text(if (mine.data?.review == null) "Rate it" else "Change my review") } }
-                    if (p.ratingCount == 0) Text("No ratings yet. Customers can rate it after delivery.", color = Brand.Muted)
+                    if (p.description.isNotBlank()) Fold("About this product") { Text(p.description, style = MaterialTheme.typography.bodyMedium) }
+                    // Open from the start: the law wants a buyer to see these before buying.
+                    Fold("Product details") { details.forEach { (name, value) -> Column(Modifier.padding(vertical = Space.xs)) { Text(name, color = Brand.Muted, style = MaterialTheme.typography.bodySmall); Text(value, style = MaterialTheme.typography.bodyMedium) } } }
+                    SectionHeader("Ratings and reviews", action = if (mine.data?.allowed == true) (if (mine.data?.review == null) "Rate it" else "Change my review") else null) { rating = true }
+                    if (p.ratingCount == 0) Text("No ratings yet. Customers can rate it after delivery.", color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
                     p.reviews.forEach { ReviewRow(it) }
                     if (p.ratingCount > p.reviews.size) TextButton({ nav.navigate("reviews/${p.id}") }) { Text("See all reviews") }
                 }
                 similar.data?.takeIf { it.isNotEmpty() }?.let { list ->
-                    Title("Similar products", Modifier.padding(start = 16.dp, top = 20.dp, bottom = 8.dp))
+                    SectionHeader("Similar products", Modifier.padding(start = Space.l, top = Space.m))
                     ProductRow(list) { nav.navigate("product/${it.id}") }
                 }
             }
+            BuyBar(p, vm.store, load.loading) { nav.navigate("cart") }
         }
     }
 }
-@Composable private fun Title(text: String, modifier: Modifier = Modifier) = Text(text, modifier, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+
+/** Buying is always in reach: add it, change how many, go on to the cart, or ask for a message when it is sold out. */
+@Composable
+private fun BuyBar(p: Product, store: Store, loading: Boolean, onCart: () -> Unit) = BottomActionBar {
+    val cart by store.cart.collectAsStateWithLifecycle()
+    val inCart = p.id in cart
+    if (p.stock == 0 && !inCart) TellMe(p, store)
+    else Row(horizontalArrangement = Arrangement.spacedBy(Space.m), verticalAlignment = Alignment.CenterVertically) {
+        if (inCart) { CartQty(p, Modifier.width(124.dp), 52.dp); PrimaryButton("View cart", onCart, Modifier.weight(1f)) }
+        else {
+            Column(Modifier.widthIn(max = 140.dp)) { PriceRow(p.price, p.mrp); Text(p.label, color = Brand.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            // Not while another size is loading: this would still add the old one.
+            PrimaryButton(if (p.available) "Add to cart" else "Closed", { store.setQty(p, 1) }, Modifier.weight(1f), p.available && !loading, icon = AppIcons.Bag.takeIf { _ -> p.available })
+        }
+    }
+}
+
+/** A part of the page that can be closed to get further down. */
+@Composable
+private fun Fold(title: String, content: @Composable ColumnScope.() -> Unit) {
+    var open by rememberSaveable { mutableStateOf(true) }
+    Column(Modifier.fillMaxWidth()) {
+        HorizontalDivider(color = Brand.Line)
+        Row(Modifier.fillMaxWidth().toggleable(open, role = Role.Button) { open = it }.heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Icon(if (open) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, null, tint = Brand.Muted)
+        }
+        AnimatedVisibility(open) { Column(Modifier.padding(bottom = Space.m), content = content) }
+    }
+}
 
 /** Colour first, then the sizes in that colour. What is sold out can still be opened, to ask for a message. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -108,20 +160,25 @@ fun ProductScreen(nav: NavHostController, vm: ProductVm = viewModel()) {
 private fun Options(p: Product, onChoose: (Int) -> Unit) {
     val colors = p.variants.map { it.color }.distinct()
     if (colors.size > 1) {
-        Text("Colour", color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            colors.forEach { c -> FilterChip(c == p.color, { p.variants.filter { it.color == c }.let { l -> l.firstOrNull { it.unit == p.unit } ?: l.firstOrNull { it.stock > 0 } ?: l.first() }.let { onChoose(it.id) } }, { Text(c.ifBlank { "Other" }) }) }
+        Text("Colour", Modifier.padding(top = Space.s), style = MaterialTheme.typography.titleSmall)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s), verticalArrangement = Arrangement.spacedBy(Space.s)) {
+            colors.forEach { c -> OptionBox(c.ifBlank { "Other" }, null, c == p.color, true) { p.variants.filter { it.color == c }.let { l -> l.firstOrNull { it.unit == p.unit } ?: l.firstOrNull { it.stock > 0 } ?: l.first() }.let { onChoose(it.id) } } }
         }
     } else if (p.color.isNotBlank()) Text(p.color, color = Brand.Muted)
     val sizes = p.variants.filter { it.color == p.color }
-    Text("Size", color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        sizes.forEach { v ->
-            FilterChip(v.id == p.id, { onChoose(v.id) }, {
-                Column(Modifier.padding(vertical = 4.dp)) { Text(v.unit, fontWeight = FontWeight.SemiBold); Text(if (v.stock > 0) rupees(v.price) else "Sold out", color = Brand.Muted, style = MaterialTheme.typography.labelSmall) }
-            })
-        }
+    Text("Size", Modifier.padding(top = Space.s), style = MaterialTheme.typography.titleSmall)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s), verticalArrangement = Arrangement.spacedBy(Space.s)) {
+        sizes.forEach { v -> OptionBox(v.unit, if (v.stock > 0) rupees(v.price) else "Sold out", v.id == p.id, v.stock > 0) { onChoose(v.id) } }
     }
+}
+@Composable
+private fun OptionBox(title: String, body: String?, on: Boolean, inStock: Boolean, onClick: () -> Unit) = Column(
+    Modifier.clip(MaterialTheme.shapes.small).background(if (on) Brand.LeafTint else if (inStock) Color.White else Brand.Canvas).border(if (on) 2.dp else 1.dp, if (on) Brand.Green else MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small)
+        .selectable(on, role = Role.RadioButton, onClick = onClick).heightIn(min = 48.dp).widthIn(min = 56.dp).padding(horizontal = 14.dp, vertical = 6.dp),
+    Arrangement.Center, Alignment.CenterHorizontally,
+) {
+    Text(title, color = if (inStock) Brand.Ink else Brand.Muted, style = MaterialTheme.typography.titleSmall)
+    if (body != null) Text(body, color = Brand.Muted, style = MaterialTheme.typography.labelSmall)
 }
 
 @Composable
@@ -129,17 +186,17 @@ private fun TellMe(p: Product, store: Store) {
     val marks by store.marks.collectAsStateWithLifecycle()
     val on = p.id in marks.waiting
     if (on) AskForNotifications()
-    OutlinedButton({ store.setWaiting(p.id, !on) }, Modifier.fillMaxWidth()) { Text(if (on) "We will tell you when it is back. Press to stop." else "Tell me when it is back") }
+    SecondaryButton(if (on) "We will tell you when it is back. Press to stop." else "Tell me when it is back", { store.setWaiting(p.id, !on) }, Modifier.fillMaxWidth(), icon = Icons.Outlined.Notifications)
 }
 
 @Composable
 private fun Photos(p: Product) {
     val photos = p.photos
     var zoomed by remember { mutableStateOf<Int?>(null) }
-    if (photos.isEmpty()) { NetImage(null, p.name, Modifier.fillMaxWidth().aspectRatio(1.15f)); return }
+    if (photos.isEmpty()) { NetImage(null, p.name, Modifier.padding(horizontal = Space.l).fillMaxWidth().aspectRatio(1.1f)); return }
     val pages = rememberPagerState { photos.size }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        HorizontalPager(pages, pageSpacing = 10.dp) { i -> NetImage(photos[i], tr("Photo ${i + 1} of ${p.name}"), Modifier.fillMaxWidth().aspectRatio(1.15f).clickable(onClickLabel = tr("Make bigger")) { zoomed = i }) }
+        HorizontalPager(pages, contentPadding = PaddingValues(horizontal = Space.l), pageSpacing = 10.dp) { i -> NetImage(photos[i], tr("Photo ${i + 1} of ${p.name}"), Modifier.fillMaxWidth().aspectRatio(1.1f).clip(MaterialTheme.shapes.medium).clickable(onClickLabel = tr("Make bigger")) { zoomed = i }) }
         if (photos.size > 1) Dots(photos.size, pages.currentPage)
     }
     zoomed?.let { ZoomDialog(photos, it, p.name) { zoomed = null } }
@@ -190,9 +247,9 @@ fun ReviewsScreen(nav: NavHostController, vm: ReviewsVm = viewModel()) {
     Column(Modifier.fillMaxSize().background(Brand.Canvas)) {
         BackBar("Ratings and reviews", { nav.popBackStack() })
         when {
-            s.items.isEmpty() && s.loading -> Loading()
-            s.items.isEmpty() && s.error != null -> Message("That didn't load", s.error!!, action = "Try again") { vm.reviews.refresh() }
-            else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            s.items.isEmpty() && s.loading -> SkeletonList()
+            s.items.isEmpty() && s.error != null -> Message("That didn't load", s.error!!, action = "Try again", icon = AppIcons.Alert, tone = Tone.Attention) { vm.reviews.refresh() }
+            else -> LazyColumn(Modifier.fillMaxSize().navigationBarsPadding(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(s.items, key = { it.id }) { ReviewRow(it) }
                 if (s.hasMore) item { TextButton({ vm.reviews.more() }, Modifier.fillMaxWidth(), enabled = !s.loading) { Text(if (s.loading) "Loading…" else "Load more") } }
             }
@@ -205,38 +262,40 @@ fun ReviewsScreen(nav: NavHostController, vm: ReviewsVm = viewModel()) {
 fun ReviewDialog(productId: Int, name: String, onClose: () -> Unit, onSaved: () -> Unit) {
     val api = Store.api(LocalContext.current)
     val scope = rememberCoroutineScope()
-    var rating by remember { mutableIntStateOf(0) }
-    var body by remember { mutableStateOf("") }
+    var rating by rememberSaveable { mutableIntStateOf(0) }
+    var body by rememberSaveable { mutableStateOf("") }
+    var loaded by rememberSaveable { mutableStateOf(false) } // turning the phone must not put the old review back over new words
     var busy by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(productId) {
-        try { api.myReview(productId).review?.let { rating = it.rating; body = it.body } } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.userMessage() } finally { busy = false }
+        if (loaded) { busy = false; return@LaunchedEffect }
+        try { api.myReview(productId).review?.let { rating = it.rating; body = it.body }; loaded = true } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.userMessage() } finally { busy = false }
     }
-    AlertDialog(onClose, {
-        TextButton({ scope.launch { busy = true; error = null; try { api.saveReview(productId, ReviewInput(rating, body.trim())); onSaved() } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.userMessage() } finally { busy = false } } }, enabled = !busy && rating > 0) { Text(if (busy) "Please wait…" else "Send") }
-    }, dismissButton = { TextButton(onClose) { Text("Go back") } }, title = { Text("How was it?") }, text = {
-        Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
-            Text(name, fontWeight = FontWeight.SemiBold)
-            StarPicker(rating) { rating = it }
-            Field(body, { body = it }, "Tell others about it (optional)", singleLine = false, max = 1000)
-            Text("Others see your first name.", color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
-            ErrorText(error)
-        }
-    })
+    FormSheet("How was it?", "Send", onClose, {
+        scope.launch { busy = true; error = null; try { api.saveReview(productId, ReviewInput(rating, body.trim())); onSaved() } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.userMessage() } finally { busy = false } }
+    }, rating > 0, busy) {
+        Text(name, style = MaterialTheme.typography.titleMedium)
+        StarPicker(rating) { rating = it }
+        Field(body, { body = it }, "Tell others about it (optional)", singleLine = false, max = 1000)
+        Text("Others see your first name.", color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
+        ErrorText(error)
+    }
 }
 
 @Composable
 fun WishlistScreen(nav: NavHostController, vm: WishlistVm = viewModel()) {
     val load by vm.products.state.collectAsStateWithLifecycle()
     val marks by vm.store.marks.collectAsStateWithLifecycle()
+    val markError by vm.store.markError.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { vm.products.refresh() }
     Column(Modifier.fillMaxSize()) {
         BackBar("Wish list", { nav.popBackStack() })
-        LoadContent(load, { vm.products.refresh() }) { all ->
+        Box(Modifier.padding(horizontal = Space.m)) { ErrorText(markError) }
+        LoadContent(load, { vm.products.refresh() }, waiting = { SkeletonGrid() }) { all ->
             val list = all.filter { it.id in marks.wished } // a heart taken off disappears at once
-            if (list.isEmpty()) Message("Nothing saved yet", "Press the heart on a product to keep it here.", action = "Start shopping") { nav.openTab("home") }
-            else LazyVerticalGrid(GridCells.Fixed(2), Modifier.fillMaxSize(), contentPadding = PaddingValues(10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(list, key = { it.id }) { p -> Column { ProductCard(p) { nav.navigate("product/${p.id}") }; if (!p.here) Text("Not sold at your address", Modifier.padding(horizontal = 4.dp), color = Brand.Red, style = MaterialTheme.typography.bodySmall) } }
+            if (list.isEmpty()) Message("Nothing saved yet", "Press the heart on a product to keep it here.", action = "Start shopping", icon = Icons.Outlined.FavoriteBorder) { nav.openTab("home") }
+            else LazyVerticalGrid(GridCells.Fixed(2), Modifier.fillMaxSize().navigationBarsPadding(), contentPadding = PaddingValues(Space.m), horizontalArrangement = Arrangement.spacedBy(Space.s), verticalArrangement = Arrangement.spacedBy(Space.s)) {
+                items(list, key = { it.id }) { p -> ProductCard(p) { nav.navigate("product/${p.id}") } }
             }
         }
     }

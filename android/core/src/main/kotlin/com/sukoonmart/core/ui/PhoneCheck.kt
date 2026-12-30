@@ -1,14 +1,14 @@
 package com.sukoonmart.core.ui
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.unit.dp
 import com.sukoonmart.core.net.PhoneCode
 import com.sukoonmart.core.net.PhoneNumber
 import com.sukoonmart.core.net.userMessage
@@ -36,21 +36,17 @@ fun PhoneCheckDialog(onDismiss: () -> Unit, onDone: () -> Unit) {
     fun send() = run { devCode = app.account.phoneCode(PhoneNumber(phone)).devCode; code = ""; sent = true; wait = 30 }
     LaunchedEffect(Unit) { if (phone.isEmpty()) runCatching { app.account.me() }.onSuccess { if (phone.isEmpty()) phone = it.phone } }
     LaunchedEffect(wait) { if (wait > 0) { delay(1000); wait-- } }
-    AlertDialog({ if (!busy) onDismiss() }, {
-        TextButton({ if (sent) run { app.account.confirmPhone(PhoneCode(phone, code)); onDone() } else send() }, enabled = !busy && if (sent) code.length == 6 else phone.length == 10) { Text(if (busy) "Please wait…" else if (sent) "Confirm" else "Send code") }
-    }, dismissButton = { TextButton(onDismiss, enabled = !busy) { Text("Go back") } }, title = { Text("Confirm your mobile number") }, text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(if (sent) "Enter the code we sent by SMS to +91 $phone" else "The shop needs a working number for your order. We send you a code by SMS. You only do this once.")
-            if (!sent) Field(phone, { phone = it }, "Mobile number", keyboard = KeyboardType.Phone, max = 10, prefix = "+91 ", digitsOnly = true)
-            else {
-                Field(code, { code = it }, "6-digit code", keyboard = KeyboardType.Number, max = 6, digitsOnly = true)
-                devCode?.let { Text("Test mode: your code is $it", color = Brand.DeepOrange, fontWeight = FontWeight.Medium) }
-                Row {
-                    TextButton({ sent = false; error = null }, enabled = !busy) { Text("Change number") }
-                    TextButton({ send() }, enabled = wait == 0 && !busy) { Text(if (wait > 0) "Resend in ${wait}s" else "Resend code") }
-                }
+    FormSheet("Confirm your mobile number", if (sent) "Confirm" else "Send code", onDismiss, { if (sent) run { app.account.confirmPhone(PhoneCode(phone, code)); onDone() } else send() }, if (sent) code.length == 6 else phone.length == 10, busy) {
+        Text(if (sent) "Enter the code we sent by SMS to +91 $phone" else "The shop needs a working number for your order. We send you a code by SMS. You only do this once.", color = Brand.Muted)
+        if (!sent) Field(phone, { phone = it }, "Mobile number", keyboard = KeyboardType.Phone, max = 10, prefix = "+91 ", digitsOnly = true, icon = Icons.Outlined.Phone)
+        else {
+            CodeField(code, { code = it }, "6-digit code")
+            devCode?.let { Text("Test mode: your code is $it", color = Brand.DeepOrange, fontWeight = FontWeight.Medium) }
+            Row {
+                TextButton({ sent = false; error = null }, enabled = !busy) { Text("Change number") }
+                TextButton({ send() }, enabled = wait == 0 && !busy) { Text(if (wait > 0) "Resend in ${wait}s" else "Resend code") }
             }
-            ErrorText(error)
         }
-    })
+        ErrorText(error)
+    }
 }

@@ -78,13 +78,17 @@ abstract class ProductListVm(app: Application) : BaseVm(app) {
 class CategoryVm(app: Application, state: SavedStateHandle) : ProductListVm(app) {
     val selected = MutableStateFlow(state.get<Int>("id") ?: 0)
     val categories = Loader(viewModelScope) { app.sukoon.account.categories() }.also { it.refresh() }
-    override val products = Pager(viewModelScope) { fetch(it, categoryId = selected.value.takeIf { id -> id > 0 }) }.also { it.refresh() }
+    override val products = Pager(viewModelScope) { fetch(it, categoryId = selected.value.takeIf { id -> id > 0 }) }
+    // The tab stays in memory, so it must follow the address: another place has other shops.
+    init { viewModelScope.launch { store.place.filterNotNull().distinctUntilChangedBy { Triple(it.pincode, it.lat, it.lng) }.collect { products.refresh(clear = true) } } }
     fun select(id: Int) { if (id != selected.value) { selected.value = id; filters.value = Filters(filters.value.sort); products.refresh(clear = true) } }
 }
 
 @OptIn(FlowPreview::class)
 class SearchVm(app: Application, state: SavedStateHandle) : ProductListVm(app) {
     val query = MutableStateFlow(state.get<String>("q").orEmpty())
+    /** Offered before and while typing. */
+    val categories = Loader(viewModelScope) { app.sukoon.account.categories() }.also { it.refresh() }
     override val products = Pager(viewModelScope) { if (query.value.isBlank()) Page(emptyList()) else fetch(it, q = query.value.trim()) }
     init { viewModelScope.launch { query.debounce(300).distinctUntilChanged().collect { filters.value = Filters(filters.value.sort); products.refresh(clear = true) } } }
 }
@@ -228,7 +232,7 @@ class ProfileVm(app: Application) : BaseVm(app) {
     val user = Loader(viewModelScope) { account.me() }.also { it.refresh() }
     val config = Loader(viewModelScope) { account.appConfig() }.also { it.refresh() }
     fun save(name: String, onDone: () -> Unit) = action { user.set(account.updateMe(ProfileUpdate(name))); onDone() }
-    fun setRefundUpi(upi: String) = action { user.set(account.setRefundUpi(UpiInput(upi))) }
+    fun setRefundUpi(upi: String, onDone: () -> Unit) = action { user.set(account.setRefundUpi(UpiInput(upi))); onDone() }
     fun setOffers(on: Boolean) = action { user.set(account.setOffers(OnInput(on))) }
     fun logout() = viewModelScope.launch {
         runCatching { account.logout() }

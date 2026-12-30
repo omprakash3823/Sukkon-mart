@@ -6,6 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -14,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -71,11 +74,17 @@ fun LoginScreen(vendor: Boolean, onVendorChange: (Boolean) -> Unit) {
     val button = Modifier.fillMaxWidth().padding(top = 8.dp)
 
     Column(
-        Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Brand.LeafTint, Color.White), endY = 1100f)).verticalScroll(rememberScrollState()).safeDrawingPadding().padding(24.dp),
+        Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Brand.LeafTint, Color.White), endY = 1100f)).verticalScroll(rememberScrollState()).safeDrawingPadding().padding(horizontal = Space.xl, vertical = Space.m),
         verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        LanguageButton(Modifier.align(Alignment.End))
-        Image(painterResource(R.drawable.logo_mark), "Sukoon Mart", Modifier.padding(vertical = 12.dp).height(if (step == Step.Login) 210.dp else 130.dp))
+        // The language button sits beside the logo, so that the whole form fits on a small phone, also with an error in it.
+        // Large letters need a line of their own.
+        val large = LocalDensity.current.fontScale > 1.1f
+        if (large) LanguageButton(Modifier.align(Alignment.End))
+        Box(Modifier.fillMaxWidth()) {
+            Image(painterResource(R.drawable.logo_mark), "Sukoon Mart", Modifier.align(Alignment.Center).padding(vertical = Space.s).height(if (step == Step.Login) 116.dp else 88.dp))
+            if (!large) LanguageButton(Modifier.align(Alignment.TopEnd).offset(x = 12.dp)) // its words end where the fields end, clear of the logo
+        }
         if (step == Step.Login || step == Step.SignUp) SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
             listOf((if (step == Step.Login) "User login" else "User") to false, (if (step == Step.Login) "Vendor login" else "Vendor") to true).forEachIndexed { i, (label, value) ->
                 SegmentedButton(vendor == value, { onVendorChange(value); error = null }, SegmentedButtonDefaults.itemShape(i, 2), Modifier.height(52.dp), enabled = !busy) { Text(label, fontWeight = FontWeight.Bold) }
@@ -88,40 +97,40 @@ fun LoginScreen(vendor: Boolean, onVendorChange: (Boolean) -> Unit) {
             Step.Forgot -> "Forgot password?" to "Enter the email of your account and we will send you a code"
             Step.NewPassword -> "Set a new password" to "If ${email.trim()} has an account, we have sent it a code. Look in the spam folder too."
         }
-        Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Text(body, Modifier.padding(bottom = 8.dp), color = Brand.Muted, textAlign = TextAlign.Center)
+        Text(title, style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
+        Text(body, Modifier.padding(bottom = 8.dp), style = MaterialTheme.typography.bodyMedium, color = Brand.Muted, textAlign = TextAlign.Center)
 
         when (step) {
             Step.Login -> {
-                Field(login, { login = it }, "Mobile number or email", keyboard = KeyboardType.Email, max = 120)
-                Field(password, { password = it }, "Password", max = 128, secret = true)
+                Field(login, { login = it }, "Mobile number or email", keyboard = KeyboardType.Email, max = 120, icon = Icons.Outlined.Person)
+                Field(password, { password = it }, "Password", max = 128, secret = true, icon = Icons.Outlined.Lock)
                 TextButton({ if ("@" in login) email = login.trim(); go(Step.Forgot) }, Modifier.align(Alignment.End), enabled = !busy) { Text("Forgot password?") }
                 ErrorText(error)
                 PrimaryButton("Log in", { run { app.session.login(app.account.login(LoginInput(login.trim(), password)).token) } }, button, login.isNotBlank() && password.isNotEmpty(), busy)
                 TextButton({ go(Step.SignUp) }, enabled = !busy) { Text("New here? Create an account") }
             }
             Step.SignUp -> {
-                Field(name, { name = it }, "Your name", max = 80)
-                Field(phone, { phone = it }, "Mobile number", keyboard = KeyboardType.Phone, max = 10, prefix = "+91 ", digitsOnly = true)
-                Field(email, { email = it }, "Email", keyboard = KeyboardType.Email, max = 120)
-                Field(password, { password = it }, "Choose a password", max = 128, help = "At least 8 characters", secret = true)
-                if (!vendor) Field(invite, { invite = it }, "Invite code (optional)", max = 12, capitals = true)
+                Field(name, { name = it }, "Your name", max = 80, icon = Icons.Outlined.Person)
+                Field(phone, { phone = it }, "Mobile number", keyboard = KeyboardType.Phone, max = 10, prefix = "+91 ", digitsOnly = true, icon = Icons.Outlined.Phone)
+                Field(email, { email = it }, "Email", keyboard = KeyboardType.Email, max = 120, icon = Icons.Outlined.Email)
+                Field(password, { password = it }, "Choose a password", max = 128, help = "At least 8 characters", secret = true, icon = Icons.Outlined.Lock)
+                if (!vendor) Field(invite, { invite = it }, "Invite code (optional)", max = 12, capitals = true, icon = AppIcons.Tag)
                 ErrorText(error)
                 SignUpTerms()
                 PrimaryButton("Send code", { sendCode() }, button, name.isNotBlank() && phone.length == 10 && emailOk && password.length >= 8, busy)
                 TextButton({ go(Step.Login) }, enabled = !busy) { Text("Already have an account? Log in") }
             }
             Step.Forgot -> {
-                Field(email, { email = it }, "Email", keyboard = KeyboardType.Email, max = 120)
+                Field(email, { email = it }, "Email", keyboard = KeyboardType.Email, max = 120, icon = Icons.Outlined.Email)
                 ErrorText(error)
                 PrimaryButton("Send code", { sendCode() }, button, emailOk, busy)
                 TextButton({ go(Step.Login) }, enabled = !busy) { Text("Back to login") }
             }
             Step.SignUpCode, Step.NewPassword -> {
                 val signUp = step == Step.SignUpCode
-                Field(code, { code = it }, "6-digit code", keyboard = KeyboardType.Number, max = 6, digitsOnly = true)
+                CodeField(code, { code = it }, "6-digit code", Modifier.padding(vertical = Space.s))
                 devCode?.let { Text("Test mode: your code is $it", color = Brand.DeepOrange, fontWeight = FontWeight.Medium) }
-                if (!signUp) Field(password, { password = it }, "New password", max = 128, help = "At least 8 characters", secret = true)
+                if (!signUp) Field(password, { password = it }, "New password", max = 128, help = "At least 8 characters", secret = true, icon = Icons.Outlined.Lock)
                 ErrorText(error)
                 PrimaryButton(if (signUp) "Create account" else "Save and log in", { run {
                     val result = if (signUp) app.account.signup(details()) else app.account.resetPassword(ResetInput(email.trim(), code, password))
