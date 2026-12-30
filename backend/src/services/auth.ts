@@ -166,6 +166,12 @@ export async function requireUser(req: Request, res: Response, next: NextFunctio
   next();
 }
 
+/** Who is asking, on a page that also works without logging in. */
+export async function userIdOf(req: Request): Promise<number | null> {
+  const token = bearer(req);
+  return (token && (await db.one("SELECT u.id FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at > now() AND NOT u.is_blocked", [sha(token)]))?.id) || null;
+}
+
 export async function requireAdmin(req: Request, res: Response, next: NextFunction) {
   const token = bearer(req);
   const admin = token && (await db.one(

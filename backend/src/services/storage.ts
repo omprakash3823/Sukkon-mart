@@ -10,6 +10,9 @@ import { badRequest, notFound } from "../lib/http.js";
 // Photos are kept in PostgreSQL. To move to S3/R2 when they outgrow it, only this file changes.
 export const imageUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1 } }).single("image");
 
+/** An Excel or CSV file with products. It is read once and not kept. */
+export const sheetUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1 } }).single("file");
+
 /** Trust the file's bytes, not its claimed type. */
 function extensionOf(b: Buffer): string {
   if (b.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) return ".jpg";

@@ -5,8 +5,15 @@ import androidx.core.content.edit
 import com.sukoonmart.core.net.AppJson
 import com.sukoonmart.core.net.CartItem
 import com.sukoonmart.core.net.CustomerApi
+import com.sukoonmart.core.net.Marks
 import com.sukoonmart.core.net.Product
+import com.sukoonmart.core.net.userMessage
 import com.sukoonmart.core.sukoon
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -17,7 +24,7 @@ import kotlinx.serialization.Serializable
 @Serializable data class CartLine(val product: Product, val qty: Int)
 
 /** Cart and chosen location, saved on the phone. Prices here are for display only: the server re-prices every order. */
-class Store private constructor(context: Context) {
+class Store private constructor(private val context: Context) {
     private val prefs = context.getSharedPreferences("store", Context.MODE_PRIVATE)
     private inline fun <reified T> load(key: String): T? = prefs.getString(key, null)?.let { runCatching { AppJson.decodeFromString<T>(it) }.getOrNull() }
 
@@ -35,7 +42,26 @@ class Store private constructor(context: Context) {
         _place.value = place
         prefs.edit { if (place == null) remove("place") else putString("place", AppJson.encodeToString(place)) }
     }
-    fun clear() { clearCart(); setPlace(null) }
+    fun clear() { clearCart(); setPlace(null); _marks.value = Marks(); _rider.value = false }
+
+    /** Saved and awaited products, kept by the server. Every heart in the app shows this one copy. */
+    private val _marks = MutableStateFlow(Marks())
+    val marks: StateFlow<Marks> = _marks
+    private val _rider = MutableStateFlow(false)
+    /** This person delivers orders. */
+    val rider: StateFlow<Boolean> = _rider
+    val markError = MutableStateFlow<String?>(null)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    /** After logging in and at every start. Without internet the hearts simply stay empty until the next time. */
+    suspend fun loadMine() {
+        try { _marks.value = api(context).marks(); _rider.value = api(context).rider().isRider } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+    }
+    private fun change(block: suspend () -> Marks) = scope.launch {
+        markError.value = null
+        try { _marks.value = block() } catch (e: CancellationException) { throw e } catch (e: Exception) { markError.value = e.userMessage() }
+    }
+    fun setWished(id: Int, on: Boolean) = change { if (on) api(context).mark("wishlist", id) else api(context).unmark("wishlist", id) }
+    fun setWaiting(id: Int, on: Boolean) = change { if (on) api(context).mark("stock-alerts", id) else api(context).unmark("stock-alerts", id) }
     private fun saveCart() = prefs.edit { putString("cart", AppJson.encodeToString(_cart.value.values.toList())) }
 
     companion object {

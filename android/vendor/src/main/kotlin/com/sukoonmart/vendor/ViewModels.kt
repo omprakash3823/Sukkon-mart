@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.sukoonmart.core.data.Loader
 import com.sukoonmart.core.data.Pager
+import com.sukoonmart.core.data.filePart
 import com.sukoonmart.core.data.imagePart
 import com.sukoonmart.core.net.*
 import com.sukoonmart.core.sukoon
@@ -61,10 +62,29 @@ class ShopVm(app: Application) : AndroidViewModel(app) {
 
     private fun replace(p: VendorProduct) { products.state.value.data?.let { list -> products.set(if (list.any { it.id == p.id }) list.map { if (it.id == p.id) p else it } else (list + p).sortedBy { it.name.lowercase() }) } }
     fun changeStock(p: VendorProduct, delta: Int) = action { replace(api.changeStock(p.id, StockDelta(delta))) }
-    fun saveProduct(old: VendorProduct?, input: ProductInput, photo: Uri?, onDone: () -> Unit) = action {
-        val image = photo?.let { imagePart(getApplication(), it) ?: run { error.value = "That photo couldn't be opened. Please choose another."; return@action } }
-        val withImage = if (image == null) input else input.copy(imageUrl = api.upload(image).url)
-        replace(if (old == null) api.addProduct(withImage) else api.updateProduct(old.id, withImage)); onDone()
+    /** [photos] are addresses of saved ones and [Uri]s of new ones, the main photo first. [onUploaded] keeps what was sent already, for when saving fails. */
+    fun saveProduct(old: VendorProduct?, input: ProductInput, photos: List<Any>, onUploaded: (List<Any>) -> Unit, onDone: () -> Unit) = action {
+        val urls = photos.toMutableList()
+        photos.forEachIndexed { i, p ->
+            if (p is Uri) { urls[i] = api.upload(imagePart(getApplication(), p) ?: run { error.value = "That photo couldn't be opened. Please choose another."; return@action }).url; onUploaded(urls.toList()) }
+        }
+        val saved = input.copy(imageUrl = urls.firstOrNull() as String?, images = urls.drop(1).map { it as String })
+        replace(if (old == null) api.addProduct(saved) else api.updateProduct(old.id, saved)); products.refresh(quiet = true); onDone() // other sizes may have changed too
     }
+
+    /** What the chosen file would do. Null until it was checked. */
+    val importCheck = MutableStateFlow<ImportResult?>(null)
+    fun importProducts(file: Uri, check: Boolean, onDone: (ImportResult) -> Unit = {}) = action {
+        val part = filePart(getApplication(), file) ?: run { error.value = "That file couldn't be opened, or it is larger than 5 MB."; return@action }
+        val r = api.importProducts(check, part)
+        if (check) importCheck.value = r else { products.refresh(); importCheck.value = null; onDone(r) }
+    }
+
+    val riders = Loader(viewModelScope) { api.riders() }
+    fun addRider(name: String, phone: String, onDone: () -> Unit) = action { riders.set(api.addRider(RiderInput(name, phone))); onDone() }
+    fun setRiderActive(r: Rider, on: Boolean) = action { riders.set(api.setRiderActive(r.id, ActiveInput(on))) }
+    fun takeCash(r: Rider, amount: Int) = action { riders.set(api.takeCash(r.id, CashInput(amount))) }
+    fun assignRider(o: VendorOrder, rider: Int?) = orderAction { api.assignRider(o.id, AssignInput(rider)) }
+    fun moveReturn(r: ReturnInfo, to: String) = orderAction { api.returnStatus(r.id, StatusInput(to)); if (to == "done") products.refresh(quiet = true) }
     fun deleteProduct(p: VendorProduct, onDone: () -> Unit) = action { api.deleteProduct(p.id); products.state.value.data?.let { l -> products.set(l.filter { it.id != p.id }) }; onDone() }
 }

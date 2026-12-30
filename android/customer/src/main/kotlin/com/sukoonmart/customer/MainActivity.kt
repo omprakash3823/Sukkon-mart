@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -52,19 +53,27 @@ private fun Root(tapped: MutableStateFlow<Tapped?>) {
     // Logged out (by choice, or because the session ended): the next person must not see this cart or address.
     LaunchedEffect(token) { if (token == null) store.clear() }
     val target by tapped.collectAsStateWithLifecycle()
+    // Delivering needs no address, so this comes before choosing one.
+    val rider by store.rider.collectAsStateWithLifecycle()
+    var riding by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(token) { if (token == null) riding = false else store.loadMine() }
+    LaunchedEffect(rider) { if (rider && store.place.value == null) riding = true }
     var shopTaps by remember { mutableIntStateOf(0) }
     LaunchedEffect(target, token) {
         val to = target ?: return@LaunchedEffect
         if (token == null) { tapped.value = null; return@LaunchedEffect }
         session.setSelling(to.side == "shop")
+        riding = to.side == "rider"
+        if (to.side == "rider") tapped.value = null
         if (to.side == "shop") { shopTaps++; tapped.value = null } // an order to open is cleared by Shop, once it is on screen
     }
     val t = token
     when {
         t == null -> LoginScreen(selling, session::setSelling)
         selling -> VendorHome(t, shopTaps)
+        riding -> RiderScreen { riding = false }
         place == null -> LocationScreen(onDone = {}, onBack = null)
-        else -> Shop(target?.takeIf { it.side != "shop" }) { tapped.value = null }
+        else -> Shop(target?.takeIf { it.side == "customer" }, { riding = true }) { tapped.value = null }
     }
 }
 
@@ -73,10 +82,11 @@ private val tabs = listOf(
     Tab("home", "Home", Icons.Default.Home), Tab("category/0", "Categories", Icons.Default.Menu),
     Tab("orders", "Orders", Icons.AutoMirrored.Filled.List), Tab("profile", "Profile", Icons.Default.Person),
 )
+private const val SEARCH = "search?q={q}"
 private val idArg = listOf(navArgument("id") { type = NavType.IntType })
 
 @Composable
-private fun Shop(open: Tapped?, onOpened: () -> Unit) {
+private fun Shop(open: Tapped?, onRide: () -> Unit, onOpened: () -> Unit) {
     val nav = rememberNavController()
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route
@@ -85,7 +95,7 @@ private fun Shop(open: Tapped?, onOpened: () -> Unit) {
         contentWindowInsets = WindowInsets(0),
         bottomBar = {
             Column {
-                if (route in setOf("home", "category/{id}", "search", "product/{id}")) CartBar(navBarBelow = current != null) { nav.navigate("cart") }
+                if (route in setOf("home", "category/{id}", SEARCH, "product/{id}", "wishlist")) CartBar(navBarBelow = current != null) { nav.navigate("cart") }
                 if (current != null) NavigationBar {
                     tabs.forEach { t -> NavigationBarItem(t == current, { nav.openTab(t.route) }, { Icon(t.icon, null) }, label = { Text(t.label) }) }
                 }
@@ -95,7 +105,9 @@ private fun Shop(open: Tapped?, onOpened: () -> Unit) {
         NavHost(nav, "home", Modifier.padding(pad).consumeWindowInsets(pad)) {
             composable("home") { HomeScreen(nav) }
             composable("category/{id}", idArg) { CategoryScreen(nav) }
-            composable("search") { SearchScreen(nav) }
+            composable(SEARCH, listOf(navArgument("q") { type = NavType.StringType; defaultValue = "" })) { SearchScreen(nav) }
+            composable("wishlist") { WishlistScreen(nav) }
+            composable("reviews/{id}", idArg) { ReviewsScreen(nav) }
             composable("product/{id}", idArg) { ProductScreen(nav) }
             composable("location") { LocationScreen({ nav.popBackStack() }, { nav.popBackStack() }) }
             composable("cart") { CartScreen(nav) }
@@ -103,12 +115,13 @@ private fun Shop(open: Tapped?, onOpened: () -> Unit) {
             composable("orders") { OrdersScreen(nav) }
             composable("order/{id}", idArg) { OrderScreen(nav) }
             composable("pay/{id}", idArg) { PayScreen(nav) }
-            composable("profile") { ProfileScreen(nav) }
+            composable("profile") { ProfileScreen(nav, onRide) }
         }
     }
     LaunchedEffect(open) { // after NavHost, which must exist before anything can be opened
         if (open == null) return@LaunchedEffect
         open.orderId?.let { nav.navigate("order/$it") { popUpTo("home"); launchSingleTop = false } }
+        open.productId?.let { nav.navigate("product/$it") { popUpTo("home") } }
         onOpened()
     }
 }

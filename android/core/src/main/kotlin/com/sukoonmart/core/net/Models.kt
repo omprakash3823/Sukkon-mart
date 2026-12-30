@@ -7,7 +7,7 @@ import kotlinx.serialization.Serializable
 @Serializable data class Ok(val ok: Boolean = true)
 @Serializable data class ErrorBody(val error: ErrorInfo)
 @Serializable data class ErrorInfo(val code: String, val message: String)
-@Serializable data class Page<T>(val items: List<T>, val hasMore: Boolean = false)
+@Serializable data class Page<T>(val items: List<T>, val hasMore: Boolean = false, val brands: List<String> = emptyList() /* only for products */)
 
 @Serializable data class LoginInput(val login: String, val password: String)
 /** Sent twice: without a code to get one by email, then with it. */
@@ -32,12 +32,28 @@ import kotlinx.serialization.Serializable
     val vendorId: Int = 0, val vendorName: String = "", val vendorOpen: Boolean = true, val opensAt: String? = null,
     // Only filled in on the product's own page.
     val manufacturer: String = "", val originCountry: String = "", val shelfLife: String = "", val foodType: String = "", val expiresOn: String? = null, val fssai: String = "",
+    val images: List<String> = emptyList(), val variants: List<Variant> = emptyList(), val returnDays: Int = 0, val reviews: List<Review> = emptyList(), val vendorRating: Double? = null,
+    /** Sizes and colours of the same thing share a [groupId]. [options] is how many there are. */
+    val groupId: Int = 0, val color: String = "", val brand: String = "", val options: Int = 1, val ratingAvg: Double? = null, val ratingCount: Int = 0,
+    val here: Boolean = true, // false on the wish list, when it is not sold at this address
 ) {
+    /** "Red, UK 8" */
+    val label get() = listOf(color, unit).filter { it.isNotBlank() }.joinToString(", ")
+    val photos get() = listOfNotNull(imageUrl) + images
     val discountPercent get() = if (mrp > price) (mrp - price) * 100 / mrp else 0
-    val available get() = stock > 0 && vendorOpen
+    val available get() = stock > 0 && vendorOpen && here
 }
+@Serializable data class Variant(val id: Int, val color: String = "", val unit: String, val price: Int, val mrp: Int, val stock: Int, val imageUrl: String? = null)
+@Serializable data class Review(val id: Int, val name: String, val rating: Int, val body: String = "", val createdAt: String)
+@Serializable data class ReviewInput(val rating: Int, val body: String)
+/** [allowed] once the product was delivered to this person. */
+@Serializable data class MyReview(val allowed: Boolean, val review: ReviewInput? = null)
+/** Opens a "category", a "product" or a "search", or nothing ("none"). */
+@Serializable data class Banner(val id: Int, val title: String, val imageUrl: String, val linkType: String = "none", val linkValue: String = "")
+/** The products this person saved, and those they are waiting for. */
+@Serializable data class Marks(val wished: List<Int> = emptyList(), val waiting: List<Int> = emptyList())
 @Serializable data class HomeSection(val category: Category, val products: List<Product>)
-@Serializable data class Home(val area: Area? = null, val categories: List<Category>, val deals: List<Product>, val sections: List<HomeSection>)
+@Serializable data class Home(val area: Area? = null, val categories: List<Category>, val deals: List<Product>, val sections: List<HomeSection>, val banners: List<Banner> = emptyList())
 
 @Serializable data class AddressInput(
     val label: String, val recipient: String, val phone: String, val line1: String, val landmark: String,
@@ -51,20 +67,27 @@ import kotlinx.serialization.Serializable
 }
 
 @Serializable data class CartItem(val productId: Int, val qty: Int)
-@Serializable data class QuoteRequest(val pincode: String, val items: List<CartItem>, val lat: Double? = null, val lng: Double? = null)
+@Serializable data class QuoteRequest(val pincode: String, val items: List<CartItem>, val lat: Double? = null, val lng: Double? = null, val couponCode: String = "")
+/** [problem] says why the code gives nothing. */
+@Serializable data class AppliedCoupon(val code: String, val problem: String? = null)
+@Serializable data class Coupon(val code: String, val title: String = "", val kind: String, val value: Int, val maxDiscount: Int? = null, val minSubtotal: Int = 0, val firstOrderOnly: Boolean = false, val endsOn: String? = null)
+@Serializable data class Slot(val id: Int, val date: String, val startsAt: String, val endsAt: String, val isFull: Boolean = false)
+@Serializable data class CheckoutOptions(val coupons: List<Coupon> = emptyList(), val slots: List<Slot> = emptyList())
+@Serializable data class SlotChoice(val id: Int, val date: String)
 @Serializable data class QuoteLine(val productId: Int, val qty: Int, val product: Product? = null, val lineTotal: Int, val problem: String? = null)
 @Serializable data class Quote(
     val items: List<QuoteLine>, val subtotal: Int, val savings: Int, val deliveryFee: Int, val total: Int, val minOrder: Int,
     val freeAbove: Int? = null, val etaMinutes: Int, val codEnabled: Boolean, val upiEnabled: Boolean, val canCheckout: Boolean,
-    val onlineEnabled: Boolean = false, val codLimit: Int? = null,
+    val onlineEnabled: Boolean = false, val codLimit: Int? = null, val discount: Int = 0, val coupon: AppliedCoupon? = null,
 )
 @Serializable data class PlaceOrder(
     val addressId: Int, val items: List<CartItem>, val paymentMethod: String, val expectedTotal: Int, val idempotencyKey: String, val note: String,
-    val buyerGstin: String = "", val buyerName: String = "", val buyerAddress: String = "",
+    val buyerGstin: String = "", val buyerName: String = "", val buyerAddress: String = "", val couponCode: String = "", val slot: SlotChoice? = null,
 )
 
 @Serializable data class OrderItem(
     val id: Int, val name: String, val unit: String, val imageUrl: String? = null, val mrp: Int, val price: Int, val qty: Int, val lineTotal: Int,
+    val productId: Int = 0, val refundedQty: Int = 0, val isReturnable: Boolean = false,
 )
 @Serializable data class OrderEvent(val status: String, val note: String = "", val createdAt: String)
 @Serializable data class Refund(val amount: Int, val status: String, val reference: String = "", val detail: String = "")
@@ -73,7 +96,13 @@ import kotlinx.serialization.Serializable
 @Serializable data class ShopOrder(
     val id: Int, val status: String, val storeName: String, val storePhone: String = "", val subtotal: Int, val deliveryShare: Int, val total: Int,
     val cancelReason: String = "", val items: List<OrderItem>, val events: List<OrderEvent> = emptyList(), val refunds: List<Refund>? = null, val removals: List<Removal>? = null, val deliveryCode: String? = null, val complaints: List<Complaint>? = null,
+    val rider: RiderInfo? = null, val returns: List<ReturnInfo>? = null, val returnUntil: String? = null,
 )
+@Serializable data class RiderInfo(val id: Int, val name: String, val phone: String, val own: Boolean = false)
+/** [kind] is "return" (money back) or "replace". [status]: requested, approved, collected, done, declined or withdrawn. */
+@Serializable data class ReturnInfo(val id: Int, val kind: String, val detail: String, val status: String, val reply: String = "", val items: String = "", val hasPhoto: Boolean = false) {
+    val isOpen get() = status in listOf("requested", "approved", "collected")
+}
 /** A problem the customer reported. [reply] is the answer, once [status] is no longer "open". */
 @Serializable data class Complaint(val id: Int, val kind: String, val detail: String, val status: String, val reply: String = "", val hasPhoto: Boolean = false)
 /** What of an old order can be bought now. */
@@ -85,7 +114,8 @@ import kotlinx.serialization.Serializable
 @Serializable data class Order(
     val id: Int, val code: String, val status: String, val createdAt: String, val address: Address, val subtotal: Int, val deliveryFee: Int, val total: Int,
     val payable: Int, val paymentMethod: String, val paymentStatus: String, val paymentDueAt: String? = null, val etaMinutes: Int, val note: String = "",
-    val vendorOrders: List<ShopOrder>, val payment: Payment? = null, val upi: UpiDetails? = null, val supportPhone: String = "",
+    val vendorOrders: List<ShopOrder>, val payment: Payment? = null, val upi: UpiDetails? = null, val supportPhone: String = "", val supportWhatsapp: String = "",
+    val discount: Int = 0, val couponCode: String = "", val slotStart: String? = null, val slotEnd: String? = null,
 ) {
     /** True while the customer still has to send payment details. */
     val needsPayment get() = status == "awaiting_payment" && (paymentStatus == "awaiting" || paymentStatus == "rejected")
@@ -129,11 +159,27 @@ import kotlinx.serialization.Serializable
     val id: Int, val categoryId: Int, val name: String, val description: String = "", val unit: String, val mrp: Int, val price: Int, val stock: Int,
     val imageUrl: String? = null, val isActive: Boolean = true, val isBlocked: Boolean = false, val hsn: String = "", val gstBps: Int? = null,
     val manufacturer: String = "", val originCountry: String = "", val shelfLife: String = "", val foodType: String = "", val expiresOn: String? = null,
-)
+    val groupId: Int = 0, val color: String = "", val brand: String = "", val images: List<String> = emptyList(), val ratingAvg: Double? = null, val ratingCount: Int = 0,
+) { val label get() = listOf(color, unit).filter { it.isNotBlank() }.joinToString(", ") }
 @Serializable data class ProductInput(
     val categoryId: Int, val name: String, val description: String, val unit: String, val mrp: Int, val price: Int, val stock: Int,
     val imageUrl: String?, val isActive: Boolean, val hsn: String, val gstBps: Int?,
     val manufacturer: String, val originCountry: String, val shelfLife: String, val foodType: String, val expiresOn: String, // "" = no date
+    val color: String, val brand: String, val images: List<String>, val groupId: Int? = null, // of the product that this is another size of
+)
+@Serializable data class ImportProblem(val row: Int, val name: String = "", val message: String)
+@Serializable data class ImportResult(val added: Int, val changed: Int, val problems: List<ImportProblem> = emptyList())
+@Serializable data class Rider(val id: Int, val name: String, val phone: String, val isActive: Boolean, val cash: Int = 0, val openOrders: Int = 0, val delivered: Int = 0)
+@Serializable data class RiderInput(val name: String, val phone: String)
+@Serializable data class ActiveInput(val isActive: Boolean)
+@Serializable data class CashInput(val amount: Int)
+@Serializable data class AssignInput(val riderId: Int?)
+
+/* ---------- for delivery people ---------- */
+@Serializable data class RiderState(val isRider: Boolean = false, val cash: Int = 0)
+@Serializable data class RiderOrder(
+    val id: Int, val status: String, val code: String, val storeName: String, val storeAddress: String = "", val storeLat: Double? = null, val storeLng: Double? = null, val storePhone: String = "",
+    val address: Address? = null, val note: String = "", val slotStart: String? = null, val slotEnd: String? = null, val collectCash: Int = 0, val needsCode: Boolean = false, val items: String = "", val deliveredAt: String? = null,
 )
 @Serializable data class StockDelta(val delta: Int)
 @Serializable data class Uploaded(val url: String)
@@ -142,6 +188,7 @@ import kotlinx.serialization.Serializable
     val collectCash: Int, val subtotal: Int, val total: Int, val commissionBps: Int, val commission: Int, val vendorEarning: Int,
     val commissionGst: Int = 0, val refundedSubtotal: Int = 0, val buyerGstin: String = "", val buyerName: String = "",
     val cancelReason: String = "", val items: List<OrderItem>, val removals: List<Removal>? = null, val acceptBy: String? = null, val needsCode: Boolean = false, val complaints: List<Complaint>? = null,
+    val discount: Int = 0, val rider: RiderInfo? = null, val returns: List<ReturnInfo>? = null, val slotStart: String? = null, val slotEnd: String? = null,
 )
 /** A link to a bill PDF that works for a few minutes without logging in. */
 @Serializable data class BillLink(val path: String)
@@ -156,7 +203,7 @@ import kotlinx.serialization.Serializable
 @Serializable data class PushConfig(val projectId: String, val appId: String, val apiKey: String, val senderId: String)
 @Serializable data class PushSetup(val config: PushConfig? = null)
 @Serializable data class PhoneInput(val token: String)
-@Serializable data class AppConfig(val minVersion: Int = 0, val latestVersion: Int = 0)
+@Serializable data class AppConfig(val minVersion: Int = 0, val latestVersion: Int = 0, val supportWhatsapp: String = "", val supportPhone: String = "")
 @Serializable data class CrashReport(val app: String, val version: Int, val device: String, val android: String, val trace: String)
 @Serializable data class PhoneNumber(val phone: String)
 @Serializable data class PhoneCode(val phone: String, val code: String)

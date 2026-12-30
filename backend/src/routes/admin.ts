@@ -1,11 +1,13 @@
 import { Router } from "express";
 import { z } from "zod";
-import { db, tx } from "../db.js";
+import { db, tx, type Row } from "../db.js";
 import { isGstin, isTcsGstin, STATES, stateFromPincode } from "../lib/gst.js";
 import { badRequest, f, idParam, notFound } from "../lib/http.js";
 import { deleteAccount } from "../services/account.js";
 import { adminLogin, logout, requireAdmin, setLoginEmail } from "../services/auth.js";
+import { addBanner, bannerBody, bannerList, editBanner } from "../services/banners.js";
 import { closeComplaint, complaintList, complaintPhoto } from "../services/complaints.js";
+import { addCoupon, couponBody, couponList, editCoupon } from "../services/coupons.js";
 import { crashList, forgetCrash } from "../services/crashes.js";
 import { testEmail } from "../services/emails.js";
 import { gatewayStatus, refundOnline, saveGateway } from "../services/gateway.js";
@@ -20,6 +22,10 @@ import { pushStatus, savePush, testPush } from "../services/push.js";
 import { addStaff, changeOwnPassword, editStaff, logList, newStaff, recordChanges, requireRole, resetStaffPassword, staffList, updateStaff } from "../services/staff.js";
 import { legalBody, missing, saveLegal } from "../services/legal.js";
 import { deleteProduct, productBody, updateProduct } from "../services/products.js";
+import { declineBody, declineReturn, finishReplacement, moveReturn, refundReturn, returnList, returnPhoto } from "../services/returns.js";
+import { hideReview, reviewList } from "../services/reviews.js";
+import { addRider, assignBody, assignRider, cashBody, riderBody, riderChange, riderList, setRiderActive, takeCash } from "../services/riders.js";
+import { slotBody } from "../services/slots.js";
 import { imageUpload, savePublicImage, sendImage } from "../services/storage.js";
 import { adminAccountLimiter, adminLoginLimiter } from "./limits.js";
 
@@ -65,12 +71,14 @@ admin.get("/dashboard", async (_req, res) => {
     (SELECT coalesce(sum(vo.net_earning),0) FROM vendor_orders vo JOIN vendors v ON v.id=vo.vendor_id WHERE vo.status='delivered' AND NOT v.is_platform_store) AS vendor_earnings,
     (SELECT coalesce(sum(amount) FILTER (WHERE type LIKE 'commission%'),0) FROM platform_ledger) AS commission,
     (SELECT coalesce(sum(amount) FILTER (WHERE type LIKE 'delivery%'),0) FROM platform_ledger) AS delivery_fees,
+    (SELECT coalesce(-sum(amount) FILTER (WHERE type LIKE 'coupon%'),0) FROM platform_ledger) AS coupon_cost,
     (SELECT count(*) FROM orders WHERE (created_at AT TIME ZONE 'Asia/Kolkata')::date = (now() AT TIME ZONE 'Asia/Kolkata')::date) AS orders_today,
     (SELECT count(*) FROM vendor_orders WHERE status IN ('placed','accepted','packed','out_for_delivery')) AS open_orders,
     (SELECT count(*) FROM vendor_orders WHERE status='placed' AND late_at IS NOT NULL) AS late_orders,
     (SELECT count(*) FROM payments WHERE status='submitted') AS payments_to_verify,
     (SELECT count(*) FROM refunds WHERE status='pending') AS refunds_pending,
     (SELECT count(*) FROM complaints WHERE status='open') AS problems_open,
+    (SELECT count(*) FROM returns WHERE status IN ('requested','approved','collected')) AS returns_open,
     (SELECT count(*) FROM vendors WHERE status='pending') AS vendors_pending,
     (SELECT count(*) FROM range_requests WHERE status='pending') AS ranges_pending,
     (SELECT coalesce(-sum(amount),0) FROM vendor_ledger WHERE type='range_fee') AS range_fees,
@@ -80,7 +88,7 @@ admin.get("/dashboard", async (_req, res) => {
     LEFT JOIN vendor_orders vo ON vo.status='delivered' AND (vo.delivered_at AT TIME ZONE 'Asia/Kolkata')::date = d::date GROUP BY d ORDER BY d`);
   if (res.locals.admin.role === "orders") { // no business totals
     const t = totals as Record<string, unknown>;
-    return void res.json({ ordersToday: t.ordersToday, openOrders: t.openOrders, lateOrders: t.lateOrders, problemsOpen: t.problemsOpen });
+    return void res.json({ ordersToday: t.ordersToday, openOrders: t.openOrders, lateOrders: t.lateOrders, problemsOpen: t.problemsOpen, returnsOpen: t.returnsOpen });
   }
   res.json({ ...totals, daily });
 });
@@ -214,17 +222,17 @@ admin.post("/products/:id/block", async (req, res) => {
 });
 admin.delete("/products/:id", async (req, res) => { await deleteProduct(idParam(req), null); res.json({ ok: true }); });
 
-const categoryBody = z.object({ name: f.text("Name", 60), imageUrl: f.image, sortOrder: z.number().int().min(0).max(10_000).default(0), isActive: z.boolean().default(true), isFood: z.boolean().optional() });
+const categoryBody = z.object({ name: f.text("Name", 60), imageUrl: f.image, sortOrder: z.number().int().min(0).max(10_000).default(0), isActive: z.boolean().default(true), isFood: z.boolean().optional(), isReturnable: z.boolean().optional() });
 admin.get("/categories", async (_req, res) => {
   res.json(await db.many(`SELECT c.*, (SELECT count(*) FROM products p WHERE p.category_id=c.id AND NOT p.is_deleted) AS products FROM categories c ORDER BY sort_order, name`));
 });
 admin.post("/categories", async (req, res) => {
   const b = categoryBody.parse(req.body);
-  res.status(201).json(await db.one("INSERT INTO categories (name, image_url, sort_order, is_active, is_food) VALUES ($1,$2,$3,$4,$5) RETURNING *", [b.name, b.imageUrl ?? null, b.sortOrder, b.isActive, b.isFood ?? false]));
+  res.status(201).json(await db.one("INSERT INTO categories (name, image_url, sort_order, is_active, is_food, is_returnable) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *", [b.name, b.imageUrl ?? null, b.sortOrder, b.isActive, b.isFood ?? false, b.isReturnable ?? !b.isFood]));
 });
 admin.put("/categories/:id", async (req, res) => {
   const b = categoryBody.parse(req.body);
-  mustChange(await db.run("UPDATE categories SET name=$2, image_url=$3, sort_order=$4, is_active=$5, is_food=coalesce($6,is_food) WHERE id=$1", [idParam(req), b.name, b.imageUrl ?? null, b.sortOrder, b.isActive, b.isFood ?? null]), "Category");
+  mustChange(await db.run("UPDATE categories SET name=$2, image_url=$3, sort_order=$4, is_active=$5, is_food=coalesce($6,is_food), is_returnable=coalesce($7,is_returnable) WHERE id=$1", [idParam(req), b.name, b.imageUrl ?? null, b.sortOrder, b.isActive, b.isFood ?? null, b.isReturnable ?? null]), "Category");
   res.json({ ok: true });
 });
 admin.delete("/categories/:id", async (req, res) => {
@@ -330,6 +338,54 @@ admin.post("/problems/:id/close", async (req, res) => {
   res.json({ ok: true });
 });
 
+/* ---------- returns ---------- */
+admin.get("/returns", async (req, res) => {
+  const { status, page } = listQuery.parse(req.query);
+  res.json(paged(await returnList(status, LIMIT + 1, (page - 1) * LIMIT)));
+});
+admin.get("/returns/:id/photo", async (req, res) => { await sendImage(res, await returnPhoto(idParam(req)), false); });
+admin.post("/returns/:id/approve", async (req, res) => { await moveReturn(idParam(req), "approved"); res.json({ ok: true }); });
+admin.post("/returns/:id/collect", async (req, res) => { await moveReturn(idParam(req), "collected"); res.json({ ok: true }); });
+admin.post("/returns/:id/replace", async (req, res) => { await finishReplacement(idParam(req)); res.json({ ok: true }); });
+admin.post("/returns/:id/refund", async (req, res) => { await refundReturn(idParam(req)); res.json({ ok: true }); });
+admin.post("/returns/:id/decline", async (req, res) => { await declineReturn(idParam(req), declineBody.parse(req.body).reply); res.json({ ok: true }); });
+
+/* ---------- delivery people of Sukoon Mart ---------- */
+/** With a vendor also that shop's own, to choose from for one of its orders. */
+admin.get("/riders", async (req, res) => {
+  const vendorId = z.coerce.number().int().positive().optional().parse(req.query.vendorId || undefined), ours = await riderList(null);
+  if (!vendorId) return void res.json(ours);
+  const all: Row[] = [...ours, ...(await riderList(vendorId)).map((r) => ({ ...r, ofShop: true }))];
+  res.json(all.filter((r) => r.isActive));
+});
+admin.post("/riders", async (req, res) => { await addRider(null, riderBody.parse(req.body)); res.status(201).json({ ok: true }); });
+admin.post("/riders/:id/active", async (req, res) => { await setRiderActive(idParam(req), null, riderChange.parse(req.body).isActive); res.json({ ok: true }); });
+admin.post("/riders/:id/cash", async (req, res) => { await takeCash(idParam(req), null, cashBody.parse(req.body).amount); res.json({ ok: true }); });
+admin.post("/vendor-orders/:id/rider", async (req, res) => { await assignRider(idParam(req), assignBody.parse(req.body).riderId); res.json({ ok: true }); });
+
+/* ---------- coupons, banners, delivery times, reviews ---------- */
+admin.get("/coupons", async (_req, res) => { res.json(await couponList()); });
+admin.post("/coupons", async (req, res) => { res.status(201).json(await addCoupon(couponBody.parse(req.body))); });
+admin.put("/coupons/:id", async (req, res) => { mustChange(await editCoupon(idParam(req), couponBody.parse(req.body)), "Coupon"); res.json({ ok: true }); });
+admin.delete("/coupons/:id", async (req, res) => { mustChange(await db.run("DELETE FROM coupons WHERE id=$1", [idParam(req)]), "Coupon"); res.json({ ok: true }); });
+
+admin.get("/banners", async (_req, res) => { res.json(await bannerList()); });
+admin.post("/banners", async (req, res) => { res.status(201).json(await addBanner(bannerBody.parse(req.body))); });
+admin.put("/banners/:id", async (req, res) => { mustChange(await editBanner(idParam(req), bannerBody.parse(req.body)), "Banner"); res.json({ ok: true }); });
+admin.delete("/banners/:id", async (req, res) => { mustChange(await db.run("DELETE FROM banners WHERE id=$1", [idParam(req)]), "Banner"); res.json({ ok: true }); });
+
+admin.get("/slots", async (_req, res) => { res.json(await db.many("SELECT id, to_char(start_time,'HH24:MI') AS start_time, to_char(end_time,'HH24:MI') AS end_time, max_orders, is_active FROM delivery_slots ORDER BY start_time, id")); });
+admin.post("/slots", async (req, res) => { const b = slotBody.parse(req.body); res.status(201).json(await db.one("INSERT INTO delivery_slots (start_time, end_time, max_orders, is_active) VALUES ($1,$2,$3,$4) RETURNING id", [b.startTime, b.endTime, b.maxOrders, b.isActive])); });
+admin.put("/slots/:id", async (req, res) => {
+  const b = slotBody.parse(req.body);
+  mustChange(await db.run("UPDATE delivery_slots SET start_time=$2, end_time=$3, max_orders=$4, is_active=$5 WHERE id=$1", [idParam(req), b.startTime, b.endTime, b.maxOrders, b.isActive]), "Delivery time");
+  res.json({ ok: true });
+});
+admin.delete("/slots/:id", async (req, res) => { mustChange(await db.run("DELETE FROM delivery_slots WHERE id=$1", [idParam(req)]), "Delivery time"); res.json({ ok: true }); });
+
+admin.get("/reviews", async (req, res) => { const { q, status, page } = listQuery.parse(req.query); res.json(paged(await reviewList(like(q), status, LIMIT + 1, (page - 1) * LIMIT))); });
+admin.post("/reviews/:id/hide", async (req, res) => { await hideReview(idParam(req), z.object({ hidden: z.boolean() }).parse(req.body).hidden); res.json({ ok: true }); });
+
 /* ---------- crashes of the app ---------- */
 admin.get("/crashes", async (req, res) => { const { page } = listQuery.parse(req.query); res.json(paged(await crashList(LIMIT + 1, (page - 1) * LIMIT))); });
 admin.post("/crashes/forget", async (req, res) => {
@@ -379,7 +435,7 @@ admin.put("/settings", async (req, res) => {
     einvoice: z.boolean().optional(), maxRadiusKm: z.number().int().min(1).max(100, "The normal limit can be at most 100 km").nullish(),
     // Sent together, so that an empty "free above" or "my store" can mean "never" and "no limit".
     auto: z.object({ areas: z.boolean(), deliveryFee: f.paise, freeAbove: f.paise.nullable(), minOrder: f.paise, etaMinutes: z.number({ error: "Enter the delivery time" }).int().min(1).max(1440), ownRadiusKm: z.number().int().min(1).max(5000).nullable() }).optional(),
-    deliveryCode: z.boolean().optional(),
+    deliveryCode: z.boolean().optional(), returnDays: z.number({ error: "Enter the days, or 0" }).int().min(0).max(60, "At most 60 days").optional(), supportWhatsapp: z.union([z.literal(""), f.phone]).optional(),
     cod: z.object({ phoneCheck: z.enum(["off", "cod", "all"]), maxOpen: z.number().int().min(1).max(50).nullable(), maxAmount: f.paise.min(1, "The highest cash order must be more than 0").nullable() }).optional(),
     versions: z.object({ min: z.number().int().min(1).max(1_000_000).nullable(), latest: z.number().int().min(1).max(1_000_000).nullable() })
       .refine((v) => v.min == null || (v.latest != null && v.latest >= v.min), "The oldest version that still works cannot be newer than the version on Google Play").optional(),
@@ -404,6 +460,7 @@ admin.put("/settings", async (req, res) => {
   if (b.cod) await db.run("UPDATE settings SET phone_check=$1, cod_max_open=$2, cod_max_amount=$3", [b.cod.phoneCheck, b.cod.maxOpen, b.cod.maxAmount]);
   if (b.versions) await db.run("UPDATE settings SET min_app_version=$1, latest_app_version=$2", [b.versions.min, b.versions.latest]);
   if (b.deliveryCode != null) await db.run("UPDATE settings SET delivery_code_enabled=$1", [b.deliveryCode]);
+  if (b.returnDays != null || b.supportWhatsapp != null) await db.run("UPDATE settings SET return_days=coalesce($1,return_days), support_whatsapp=coalesce($2,support_whatsapp)", [b.returnDays ?? null, b.supportWhatsapp ?? null]);
   if (b.accept) await db.run("UPDATE settings SET accept_remind_minutes=$1, accept_cancel_minutes=$2", [b.accept.remindMinutes, b.accept.cancelMinutes]);
   res.json(await getSettings());
 });

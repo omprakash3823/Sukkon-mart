@@ -1,0 +1,92 @@
+import { z } from "zod";
+import { db, tx, type Db, type Row } from "../db.js";
+import { badRequest, conflict, f, notFound } from "../lib/http.js";
+import { codeOf } from "./orders.js";
+import { flushPush, notify } from "./push.js";
+
+/**
+ * Delivery people. A shop has its own, who only deliver its orders. Sukoon Mart's (vendor NULL) can deliver for every shop.
+ * They use the same app and login as customers. What cash they carry is kept in rider_cash.
+ */
+
+export const riderBody = z.object({ phone: f.phone, name: f.text("Name", 60) });
+export const riderChange = z.object({ isActive: z.boolean() });
+export const cashBody = z.object({ amount: f.paise.min(1, "Enter the amount") });
+export const assignBody = z.object({ riderId: z.number().int().positive().nullable() });
+const OPEN = "'accepted','packed','out_for_delivery'";
+const CASH = "(SELECT coalesce(sum(amount),0) FROM rider_cash WHERE rider_id=d.id)";
+
+export const riderList = (vendorId: number | null) => db.many(
+  `SELECT d.id, d.name, u.phone, d.is_active, ${CASH} AS cash, (SELECT count(*) FROM vendor_orders WHERE delivery_partner_id=d.id AND status IN (${OPEN})) AS open_orders,
+     (SELECT count(*) FROM vendor_orders WHERE delivery_partner_id=d.id AND status='delivered') AS delivered
+   FROM riders d JOIN users u ON u.id=d.user_id WHERE d.vendor_id IS NOT DISTINCT FROM $1 AND u.deleted_at IS NULL ORDER BY d.is_active DESC, d.name, d.id`, [vendorId]);
+
+export async function addRider(vendorId: number | null, b: z.infer<typeof riderBody>) {
+  const u = await db.one("SELECT id FROM users WHERE phone=$1 AND NOT is_blocked", [b.phone]);
+  if (!u) throw badRequest("no_user", "No account has this mobile number. Ask the person to sign up in the Sukoon Mart app first.");
+  await db.run("INSERT INTO riders (user_id, vendor_id, name) VALUES ($1,$2,$3) ON CONFLICT (user_id, coalesce(vendor_id, 0)) DO UPDATE SET name=$3, is_active=true", [u.id, vendorId, b.name]);
+}
+/** Locks one of this shop's (or Sukoon Mart's) own riders. */
+async function own(t: Db, id: number, vendorId: number | null): Promise<Row> {
+  const d = await t.one("SELECT d.* FROM riders d WHERE d.id=$1 AND d.vendor_id IS NOT DISTINCT FROM $2 FOR UPDATE", [id, vendorId]);
+  if (!d) throw notFound("Delivery person");
+  return d;
+}
+export const setRiderActive = (id: number, vendorId: number | null, on: boolean) => tx(async (t) => {
+  await own(t, id, vendorId);
+  if (!on && (await t.one(`SELECT 1 FROM vendor_orders WHERE delivery_partner_id=$1 AND status IN (${OPEN})`, [id]))) throw conflict("open_orders", "This person still has orders to deliver. Give those to someone else first.");
+  await t.run("UPDATE riders SET is_active=$2 WHERE id=$1", [id, on]);
+});
+/** The rider has handed over cash. */
+export const takeCash = (id: number, vendorId: number | null, amount: number) => tx(async (t) => {
+  await own(t, id, vendorId);
+  const { cash } = (await t.one("SELECT coalesce(sum(amount),0) AS cash FROM rider_cash WHERE rider_id=$1", [id]))!;
+  if (amount > cash) throw badRequest("too_much", `This person has only ₹${cash / 100} to hand over`);
+  await t.run("INSERT INTO rider_cash (rider_id, amount) VALUES ($1,$2)", [id, -amount]);
+});
+
+/** `vendorId` undefined means the admin, who may use Sukoon Mart's riders and those of the shop itself. */
+export async function assignRider(voId: number, riderId: number | null, vendorId?: number) {
+  await tx(async (t) => {
+    const ref = await t.one("SELECT order_id FROM vendor_orders WHERE id=$1 AND ($2::int IS NULL OR vendor_id=$2)", [voId, vendorId ?? null]);
+    if (!ref) throw notFound("Order");
+    const order = (await t.one("SELECT * FROM orders WHERE id=$1 FOR UPDATE", [ref.orderId]))!, vo = (await t.one("SELECT * FROM vendor_orders WHERE id=$1", [voId]))!;
+    if (!["accepted", "packed", "out_for_delivery"].includes(vo.status)) throw conflict("bad_status", "Choose a delivery person after the order is accepted and before it is delivered");
+    if (vo.deliveryPartnerId === riderId) return;
+    const before = vo.deliveryPartnerId && (await t.one("SELECT user_id, vendor_id FROM riders WHERE id=$1", [vo.deliveryPartnerId]));
+    if (vendorId !== undefined && before && before.vendorId == null) throw conflict("not_yours", "Sukoon Mart has chosen who delivers this order. Please contact support to change it.");
+    if (riderId != null) {
+      const d = await t.one("SELECT user_id, vendor_id FROM riders WHERE id=$1 AND is_active FOR SHARE", [riderId]);
+      if (!d || (d.vendorId !== vo.vendorId && !(vendorId === undefined && d.vendorId == null))) throw notFound("Delivery person");
+      const shop = (await t.one("SELECT store_name FROM vendors WHERE id=$1", [vo.vendorId]))!.storeName;
+      await notify(t, { userId: d.userId, side: "rider", orderId: order.id, tag: `ride-${voId}`, title: "New delivery for you", body: `${codeOf(order.id)} from ${shop}`, ring: true });
+    }
+    if (before) await notify(t, { userId: before.userId, side: "rider", orderId: order.id, tag: `ride-${voId}`, title: "Delivery taken back", body: `${codeOf(order.id)} is no longer yours to deliver` });
+    await t.run("UPDATE vendor_orders SET delivery_partner_id=$2 WHERE id=$1", [voId, riderId]);
+  });
+  void flushPush();
+}
+
+/* ---------- the rider's own side ---------- */
+export async function riderJobs(userId: number) {
+  const jobs = await db.many(`SELECT d.id, d.is_active, ${CASH} AS cash, coalesce(v.store_name,'Sukoon Mart') AS works_for FROM riders d LEFT JOIN vendors v ON v.id=d.vendor_id WHERE d.user_id=$1 ORDER BY d.id`, [userId]);
+  return { isRider: jobs.some((j) => j.isActive || j.cash !== 0), cash: jobs.reduce((a, j) => a + j.cash, 0), jobs };
+}
+const PAGE = 30;
+/** Only what is needed to bring the order. After delivery the customer's address and number are left out. */
+export async function riderOrders(userId: number, done: boolean, page: number) {
+  const rows = await db.many(
+    `SELECT vo.id, vo.status, vo.created_at, vo.delivered_at, 'SM' || (100000 + o.id) AS code, v.store_name, v.address || ', ' || v.pincode AS store_address, v.lat AS store_lat, v.lng AS store_lng, su.phone AS store_phone,
+       ${done ? "NULL" : "o.address"} AS address, ${done ? "''" : "o.note"} AS note, o.slot_start, o.slot_end, CASE WHEN o.payment_method='cod' THEN vo.total ELSE 0 END AS collect_cash,
+       (vo.delivery_code IS NOT NULL AND s.delivery_code_enabled) AS needs_code, (SELECT string_agg(i.qty || ' × ' || i.name || ' (' || i.unit || ')', E'\\n' ORDER BY i.id) FROM order_items i WHERE i.vendor_order_id=vo.id) AS items
+     FROM vendor_orders vo JOIN riders d ON d.id=vo.delivery_partner_id JOIN orders o ON o.id=vo.order_id JOIN vendors v ON v.id=vo.vendor_id JOIN users su ON su.id=v.owner_user_id CROSS JOIN settings s
+     WHERE d.user_id=$1 AND d.is_active AND vo.status IN (${done ? "'delivered','refunded'" : OPEN}) ORDER BY ${done ? "vo.delivered_at DESC" : "o.slot_start NULLS FIRST, vo.id"} LIMIT ${PAGE + 1} OFFSET $2`, [userId, (page - 1) * PAGE]);
+  return { items: rows.slice(0, PAGE), hasMore: rows.length > PAGE };
+}
+
+/** For account deletion: nobody leaves with cash or an order. */
+export async function endRiding(t: Db, userId: number) {
+  if (await t.one(`SELECT 1 FROM vendor_orders vo JOIN riders d ON d.id=vo.delivery_partner_id WHERE d.user_id=$1 AND vo.status IN (${OPEN})`, [userId])) throw conflict("open_orders", "You still have orders to deliver. Finish them first.");
+  if (await t.one(`SELECT 1 FROM riders d WHERE d.user_id=$1 AND ${CASH}<>0`, [userId])) throw conflict("rider_cash", "You still have cash from deliveries. Hand it over first.");
+  await t.run("UPDATE riders SET is_active=false, name='Deleted' WHERE user_id=$1", [userId]);
+}

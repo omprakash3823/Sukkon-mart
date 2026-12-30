@@ -41,7 +41,7 @@ class CustomerApp : SukoonApp() {
 }
 
 /** What a tapped notification asks to open. */
-data class Tapped(val side: String, val orderId: Int?)
+data class Tapped(val side: String, val orderId: Int?, val productId: Int? = null)
 
 /** Registers this phone while someone is logged in. The Firebase project comes from the server, so changing it needs no new app. */
 class Push(private val app: SukoonApp) {
@@ -101,7 +101,7 @@ private suspend fun <T> Task<T>.await(): T = suspendCancellableCoroutine { c ->
     addOnCompleteListener { t -> val e = t.exception; if (e != null) c.resumeWithException(e) else if (t.isCanceled) c.cancel() else c.resume(t.result) }
 }
 
-fun Intent.tapped(): Tapped? = getStringExtra("side")?.let { Tapped(it, getStringExtra("orderId")?.toIntOrNull()) }
+fun Intent.tapped(): Tapped? = getStringExtra("side")?.let { Tapped(it, getStringExtra("orderId")?.toIntOrNull(), getStringExtra("productId")?.toIntOrNull()) }
 
 /** Android shows notifications by itself while the app is closed. This shows them while it is open. */
 class PushService : FirebaseMessagingService() {

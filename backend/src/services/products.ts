@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { db, type Row } from "../db.js";
-import { badRequest, f, notFound } from "../lib/http.js";
+import { db, tx, type Db, type Row } from "../db.js";
+import { badRequest, conflict, f, notFound } from "../lib/http.js";
 import { chargesGst } from "./invoices.js";
 
 const base = z.object({
@@ -10,15 +10,20 @@ const base = z.object({
   // Left out by older apps, which then keep the saved values.
   hsn: z.string().trim().regex(/^(\d{4}|\d{6}|\d{8})?$/, "HSN code must have 4, 6 or 8 digits").optional(), gstBps: f.bps.nullish(),
   manufacturer: z.string().trim().max(300).optional(), originCountry: z.string().trim().max(60).optional(), shelfLife: z.string().trim().max(80).optional(), foodType: z.enum(["", "veg", "nonveg"]).optional(),
-  expiresOn: z.string().refine((s) => s === "" || (/^20\d\d-\d\d-\d\d$/.test(s) && !Number.isNaN(Date.parse(`${s}T00:00Z`)) && new Date(`${s}T00:00Z`).toISOString().startsWith(s)), "Enter a valid use-by date").optional(), // "" = none
+  expiresOn: z.union([z.literal(""), f.day], { error: "Enter a valid use-by date" }).optional(), // "" = none
+  color: z.string().trim().max(40).optional(), brand: z.string().trim().max(60).optional(), images: z.array(z.string().regex(/^\/(uploads|seed)\/[\w.\-]+$/, "Invalid image")).max(6, "Add at most 6 more photos").optional(),
 });
 export const productBody = base.refine((p) => p.price <= p.mrp, "Selling price cannot be more than MRP");
 
-const values = (p: z.infer<typeof productBody>) =>
+/** Another size or colour of a product that exists already. */
+export const newProductBody = base.extend({ groupId: z.number().int().positive().nullish() }).refine((p) => p.price <= p.mrp, "Selling price cannot be more than MRP");
+export type ProductBody = z.infer<typeof productBody>;
+
+const values = (p: ProductBody) =>
   [p.categoryId, p.name, p.description, p.unit, p.mrp, p.price, p.stock, p.imageUrl ?? null, p.isActive, p.hsn ?? null, p.gstBps ?? null,
-    p.manufacturer ?? null, p.originCountry ?? null, p.shelfLife ?? null, p.foodType ?? null, p.expiresOn ?? null];
+    p.manufacturer ?? null, p.originCountry ?? null, p.shelfLife ?? null, p.foodType ?? null, p.expiresOn ?? null, p.color ?? null, p.brand ?? null, p.images ?? null];
 export const VENDOR_PRODUCT = `id, vendor_id, category_id, name, description, unit, mrp, price, stock, image_url, is_active, is_blocked, hsn, gst_bps,
-  manufacturer, origin_country, shelf_life, food_type, to_char(expires_on, 'YYYY-MM-DD') AS expires_on`;
+  manufacturer, origin_country, shelf_life, food_type, to_char(expires_on, 'YYYY-MM-DD') AS expires_on, group_id, color, brand, images, rating_avg, rating_count`;
 /** Selling food without an FSSAI number is not allowed, so it is asked for when a food product is saved. */
 async function assertCategory(id: number, vendorId: number) {
   const c = await db.one("SELECT c.is_food, v.fssai FROM categories c CROSS JOIN vendors v WHERE c.id=$1 AND v.id=$2", [id, vendorId]);
@@ -33,26 +38,53 @@ async function assertTax(vendorId: number, p: z.infer<typeof productBody>, old?:
   if (chargesGst(v) && (!(p.hsn ?? old?.hsn) || (p.gstBps ?? old?.gstBps) == null)) throw badRequest("gst_details", "Your shop has a GSTIN, so each product needs its HSN code and GST rate");
 }
 
-export async function createProduct(vendorId: number, p: z.infer<typeof productBody>): Promise<Row> {
+/** The same size and colour twice in one product would be impossible to tell apart. */
+async function assertNewOption(t: Db, groupId: number, p: ProductBody, self: number) {
+  if (await t.one("SELECT 1 FROM products WHERE group_id=$1 AND id<>$2 AND NOT is_deleted AND lower(color)=lower($3) AND lower(unit)=lower($4)", [groupId, self, p.color ?? "", p.unit]))
+    throw conflict("option_exists", `${[p.color, p.unit].filter(Boolean).join(", ")} was already added to this product`);
+}
+/** What all sizes and colours have in common follows the one that was saved last. */
+const shareDetails = (t: Db, id: number, groupId: number) => t.run(
+  `UPDATE products p SET category_id=s.category_id, name=s.name, description=s.description, brand=s.brand, hsn=s.hsn, gst_bps=s.gst_bps, manufacturer=s.manufacturer,
+     origin_country=s.origin_country, food_type=s.food_type, updated_at=now() FROM products s WHERE s.id=$1 AND p.group_id=$2 AND p.id<>$1 AND NOT p.is_deleted`, [id, groupId]);
+
+export async function createProduct(vendorId: number, p: ProductBody & { groupId?: number | null }): Promise<Row> {
   await assertCategory(p.categoryId, vendorId);
   await assertTax(vendorId, p);
-  return (await db.one(
-    `INSERT INTO products (category_id, name, description, unit, mrp, price, stock, image_url, is_active, hsn, gst_bps, manufacturer, origin_country, shelf_life, food_type, expires_on, vendor_id)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,coalesce($10,''),$11,coalesce($12,''),coalesce($13,''),coalesce($14,''),coalesce($15,''),nullif($16,'')::date,$17) RETURNING ${VENDOR_PRODUCT}`, [...values(p), vendorId]))!;
+  return tx(async (t) => {
+    let first: Row | undefined;
+    if (p.groupId) {
+      first = await t.one("SELECT group_id, rating_avg, rating_count FROM products WHERE id=$1 AND vendor_id=$2 AND NOT is_deleted", [p.groupId, vendorId]);
+      if (!first) throw notFound("Product");
+      await t.run("SELECT id FROM products WHERE id=$1 FOR UPDATE", [first.groupId]);
+      await assertNewOption(t, first.groupId, p, 0);
+    }
+    const row = (await t.one(
+      `INSERT INTO products (category_id, name, description, unit, mrp, price, stock, image_url, is_active, hsn, gst_bps, manufacturer, origin_country, shelf_life, food_type, expires_on, color, brand, images, vendor_id, group_id, rating_avg, rating_count)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,coalesce($10,''),$11,coalesce($12,''),coalesce($13,''),coalesce($14,''),coalesce($15,''),nullif($16,'')::date,coalesce($17,''),coalesce($18,''),coalesce($19::text[],'{}'),$20,$21,$22,coalesce($23,0)) RETURNING ${VENDOR_PRODUCT}`,
+      [...values(p), vendorId, first?.groupId ?? null, first?.ratingAvg ?? null, first?.ratingCount ?? null]))!;
+    if (first) await shareDetails(t, row.id, row.groupId);
+    return row;
+  });
 }
 /** `vendorId` null means the admin is editing. */
-export async function updateProduct(id: number, vendorId: number | null, p: z.infer<typeof productBody>): Promise<Row> {
-  const old = await db.one("SELECT vendor_id, hsn, gst_bps FROM products WHERE id=$1 AND ($2::int IS NULL OR vendor_id=$2) AND NOT is_deleted", [id, vendorId]);
+export async function updateProduct(id: number, vendorId: number | null, p: ProductBody): Promise<Row> {
+  const old = await db.one("SELECT vendor_id, group_id, color, hsn, gst_bps FROM products WHERE id=$1 AND ($2::int IS NULL OR vendor_id=$2) AND NOT is_deleted", [id, vendorId]);
   if (!old) throw notFound("Product");
   await assertCategory(p.categoryId, old.vendorId);
   await assertTax(old.vendorId, p, old);
-  const row = await db.one(
-    `UPDATE products SET category_id=$1, name=$2, description=$3, unit=$4, mrp=$5, price=$6, stock=$7, image_url=$8, is_active=$9, hsn=coalesce($10,hsn), gst_bps=coalesce($11,gst_bps),
-       manufacturer=coalesce($12,manufacturer), origin_country=coalesce($13,origin_country), shelf_life=coalesce($14,shelf_life), food_type=coalesce($15,food_type),
-       expires_on=CASE WHEN $16::text IS NULL THEN expires_on ELSE nullif($16,'')::date END, updated_at=now()
-     WHERE id=$17 AND ($18::int IS NULL OR vendor_id=$18) AND NOT is_deleted RETURNING ${VENDOR_PRODUCT}`, [...values(p), id, vendorId]);
-  if (!row) throw notFound("Product");
-  return row;
+  return tx(async (t) => {
+    await t.many("SELECT id FROM products WHERE group_id=$1 ORDER BY id FOR UPDATE", [old.groupId]);
+    await assertNewOption(t, old.groupId, { ...p, color: p.color ?? old.color }, id);
+    const row = await t.one(
+      `UPDATE products SET category_id=$1, name=$2, description=$3, unit=$4, mrp=$5, price=$6, stock=$7, image_url=$8, is_active=$9, hsn=coalesce($10,hsn), gst_bps=coalesce($11,gst_bps),
+         manufacturer=coalesce($12,manufacturer), origin_country=coalesce($13,origin_country), shelf_life=coalesce($14,shelf_life), food_type=coalesce($15,food_type),
+         expires_on=CASE WHEN $16::text IS NULL THEN expires_on ELSE nullif($16,'')::date END, color=coalesce($17,color), brand=coalesce($18,brand), images=coalesce($19::text[],images), updated_at=now()
+       WHERE id=$20 AND ($21::int IS NULL OR vendor_id=$21) AND NOT is_deleted RETURNING ${VENDOR_PRODUCT}`, [...values(p), id, vendorId]);
+    if (!row) throw notFound("Product");
+    await shareDetails(t, id, old.groupId);
+    return row;
+  });
 }
 export async function deleteProduct(id: number, vendorId: number | null) {
   if (!(await db.run("UPDATE products SET is_deleted=true, updated_at=now() WHERE id=$1 AND ($2::int IS NULL OR vendor_id=$2) AND NOT is_deleted", [id, vendorId])))

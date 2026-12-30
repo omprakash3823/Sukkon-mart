@@ -46,6 +46,9 @@ fun CartScreen(nav: NavHostController, vm: CartVm = viewModel()) {
     val checkPhone by vm.checkPhone.collectAsStateWithLifecycle()
     val order = { vm.placeOrder { o -> nav.navigate("order/${o.id}") { popUpTo("home") }; if (o.needsPayment) nav.navigate("pay/${o.id}") } }
     if (checkPhone) PhoneCheckDialog({ vm.checkPhone.value = false }) { vm.checkPhone.value = false; order() }
+    val coupon by vm.coupon.collectAsStateWithLifecycle()
+    val slot by vm.slot.collectAsStateWithLifecycle()
+    val options by vm.options.state.collectAsStateWithLifecycle()
     val gstBill by vm.gstBill.collectAsStateWithLifecycle()
     val buyerGstin by vm.buyerGstin
     val buyerName by vm.buyerName
@@ -69,7 +72,7 @@ fun CartScreen(nav: NavHostController, vm: CartVm = viewModel()) {
                             Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 NetImage(p.imageUrl, null, Modifier.size(56.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text(p.name, fontWeight = FontWeight.SemiBold); Text(p.unit, style = MaterialTheme.typography.bodySmall, color = Brand.Muted); PriceRow(p.price, p.mrp)
+                                    Text(p.name, fontWeight = FontWeight.SemiBold); Text(p.label, style = MaterialTheme.typography.bodySmall, color = Brand.Muted); PriceRow(p.price, p.mrp)
                                     if (problem != null) Text(problem, color = Brand.Red, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
                                 }
                                 if (problem != null && !p.available || problem == "No longer available here") TextButton({ vm.store.setQty(p, 0) }) { Text("Remove") } else CartQty(p)
@@ -77,12 +80,14 @@ fun CartScreen(nav: NavHostController, vm: CartVm = viewModel()) {
                         }
                     }
                 }
+                item { CouponPanel(q, coupon, options.data?.coupons.orEmpty(), load.loading) { vm.coupon.value = it } }
                 item {
                     Panel {
                         Text("Bill", fontWeight = FontWeight.Bold)
                         AmountRow("Items", rupees(q.subtotal))
                         AmountRow("Delivery fee", if (q.deliveryFee == 0) "FREE" else rupees(q.deliveryFee))
                         q.freeAbove?.takeIf { q.deliveryFee > 0 }?.let { Text("Add ${rupees(it - q.subtotal)} more for free delivery", color = Brand.DeepOrange, style = MaterialTheme.typography.bodySmall) }
+                        if (q.discount > 0) AmountRow("Coupon ${q.coupon?.code.orEmpty()}", "-" + rupees(q.discount), color = Brand.DeepGreen)
                         HorizontalDivider(Modifier.padding(vertical = 6.dp))
                         AmountRow("To pay", rupees(q.total), strong = true)
                         if (q.savings > 0) Text("You save ${rupees(q.savings)} on this order", color = Brand.DeepGreen, fontWeight = FontWeight.SemiBold)
@@ -99,6 +104,7 @@ fun CartScreen(nav: NavHostController, vm: CartVm = viewModel()) {
                         }
                     }
                 }
+                options.data?.slots?.takeIf { it.isNotEmpty() }?.let { slots -> item { SlotPanel(slots, slot) { vm.slot.value = it } } }
                 item {
                     Panel {
                         Text("Pay with", fontWeight = FontWeight.Bold)
@@ -132,6 +138,48 @@ fun CartScreen(nav: NavHostController, vm: CartVm = viewModel()) {
                 else PrimaryButton(if (method != "cod") "Continue to pay ${rupees(q.total)}" else "Place order · ${rupees(q.total)}", { order() }, Modifier.fillMaxWidth(), q.canCheckout && method in methods && gstReady && !load.loading && load.error == null, busy || load.loading)
                 ErrorText(load.error)
             }
+        }
+    }
+}
+
+@Composable
+private fun CouponPanel(q: Quote, code: String, offers: List<Coupon>, loading: Boolean, onUse: (String) -> Unit) = Panel {
+    var typed by rememberSaveable { mutableStateOf("") }
+    Text("Coupon", fontWeight = FontWeight.Bold)
+    if (code.isNotEmpty()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(code, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+            TextButton({ typed = ""; onUse("") }) { Text("Remove") }
+        }
+        if (!loading) q.coupon?.let { c -> if (c.problem != null) ErrorText(c.problem) else Text("You save ${rupees(q.discount)} with this coupon", color = Brand.DeepGreen, fontWeight = FontWeight.SemiBold) }
+    } else {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Field(typed, { typed = it.filterNot(Char::isWhitespace) }, "Coupon code", Modifier.weight(1f), max = 20, capitals = true)
+            TextButton({ onUse(typed.uppercase()) }, enabled = typed.length >= 3) { Text("Use") }
+        }
+        offers.forEach { c ->
+            Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(c.code, fontWeight = FontWeight.SemiBold)
+                    if (c.title.isNotBlank()) Text(c.title, style = MaterialTheme.typography.bodySmall)
+                    val off = if (c.kind == "percent") "${plainRupees(c.value)}% off" else "${rupees(c.value)} off"
+                    Text(listOfNotNull(off, c.maxDiscount?.let { "at most ${rupees(it)}" }, c.minSubtotal.takeIf { it > 0 }?.let { "from ${rupees(it)}" }, "first order only".takeIf { c.firstOrderOnly }, c.endsOn?.let { "until ${dayLabel(it)}" }).joinToString(" · "), color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
+                }
+                TextButton({ onUse(c.code) }) { Text("Use") }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SlotPanel(slots: List<Slot>, chosen: Slot?, onChoose: (Slot?) -> Unit) = Panel {
+    Text("When should it come?", fontWeight = FontWeight.Bold)
+    FilterChip(chosen == null, { onChoose(null) }, { Text("As soon as possible") })
+    slots.groupBy { it.date }.forEach { (date, list) ->
+        Text(when (date) { java.time.LocalDate.now().toString() -> "Today"; java.time.LocalDate.now().plusDays(1).toString() -> "Tomorrow"; else -> dayLabel(date) }, color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            list.forEach { s -> FilterChip(chosen?.id == s.id && chosen.date == s.date, { onChoose(s) }, { Text(slotLabel(s.startsAt, s.endsAt).substringAfter(", ") + if (s.isFull) " (full)" else "") }, enabled = !s.isFull) }
         }
     }
 }

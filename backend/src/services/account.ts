@@ -5,6 +5,8 @@ import { deletedEmail } from "./emails.js";
 import { issueBills, TOO_OLD } from "./invoices.js";
 import { sendMail } from "./mailer.js";
 import { endActive } from "./range.js";
+import { removeReviewsOf } from "./reviews.js";
+import { endRiding } from "./riders.js";
 
 /** Deleting an account: everything personal goes; bills and money records stay, because tax law requires them. */
 
@@ -17,6 +19,8 @@ async function assertFinished(t: Db, userId: number, shop: Row | undefined) {
     throw conflict("open_orders", "You have an order that is not finished. Wait until it is delivered, or cancel it first.");
   if (await t.one("SELECT 1 FROM refunds r JOIN vendor_orders vo ON vo.id=r.vendor_order_id JOIN orders o ON o.id=vo.order_id WHERE o.user_id=$1 AND r.status='pending'", [userId]))
     throw conflict("refund_pending", "A refund is on its way to you. You can delete your account once you have received it.");
+  if (await t.one("SELECT 1 FROM returns r JOIN vendor_orders vo ON vo.id=r.vendor_order_id WHERE r.status IN ('requested','approved','collected') AND (r.user_id=$1 OR vo.vendor_id=$2)", [userId, shop?.id ?? null]))
+    throw conflict("return_open", "There is a return that is not finished. Wait until it is closed.");
   if (!shop) return;
   if (shop.isPlatformStore) throw conflict("own_store", "This login owns Sukoon Mart's own store, so it cannot be deleted.");
   if (await t.one(`SELECT 1 FROM vendor_orders WHERE vendor_id=$1 AND status IN (${OPEN})`, [shop.id])) throw conflict("open_orders", "Your shop has orders that are not finished. Deliver or cancel them first.");
@@ -57,14 +61,16 @@ export async function deleteAccount(userId: number) {
       await t.run("UPDATE products SET is_deleted=true, updated_at=now() WHERE vendor_id=$1 AND NOT is_deleted", [shop.id]);
       await t.run("UPDATE vendors SET status='suspended', status_note='Closed: the owner deleted the account', is_open=false, payout_upi='', lat=NULL, lng=NULL WHERE id=$1", [shop.id]);
     }
+    await endRiding(t, userId);
+    if (shop) await t.run("UPDATE riders SET is_active=false WHERE vendor_id=$1", [shop.id]);
     await emptyOrders(t, userId);
     const shots = await t.many("SELECT p.id, p.screenshot FROM payments p JOIN orders o ON o.id=p.order_id WHERE o.user_id=$1 AND p.screenshot IS NOT NULL", [userId]);
     await t.run("UPDATE payments SET screenshot=NULL WHERE id = ANY($1)", [shots.map((p) => p.id)]);
     await t.run("DELETE FROM files WHERE NOT is_public AND name = ANY($1)", [shots.map((p) => p.screenshot)]);
-    const photos = await t.many("SELECT photo FROM complaints WHERE user_id=$1 AND photo IS NOT NULL", [userId]);
+    const photos = await t.many("SELECT photo FROM complaints WHERE user_id=$1 AND photo IS NOT NULL UNION ALL SELECT photo FROM returns WHERE user_id=$1 AND photo IS NOT NULL", [userId]);
     await t.run("DELETE FROM files WHERE NOT is_public AND name = ANY($1)", [photos.map((p) => p.photo)]);
-    await t.run("DELETE FROM complaints WHERE user_id=$1", [userId]);
-    for (const table of ["addresses", "sessions", "notifications", "otp_codes"]) await t.run(`DELETE FROM ${table} WHERE user_id=$1`, [userId]);
+    await removeReviewsOf(t, userId);
+    for (const table of ["complaints", "returns", "wishlist", "stock_alerts", "addresses", "sessions", "notifications", "otp_codes"]) await t.run(`DELETE FROM ${table} WHERE user_id=$1`, [userId]);
     if (user.email) await t.run("DELETE FROM email_codes WHERE email=lower($1)", [user.email]);
     // The number and email become free, so the person can sign up again later as someone new.
     await t.run(`UPDATE users SET phone='deleted-' || id, name='Deleted account', email='', email_verified_at=NULL, password_hash=NULL, is_blocked=true, phone_verified_at=NULL,

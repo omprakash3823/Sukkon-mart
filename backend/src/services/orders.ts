@@ -4,13 +4,15 @@ import { z } from "zod";
 import { badRequest, conflict, f, notFound } from "../lib/http.js";
 import { addedTax, slice } from "../lib/gst.js";
 import { allocate, commissionOf } from "../lib/money.js";
-import { productsByIds } from "./catalog.js";
+import { optionLabel, productsByIds } from "./catalog.js";
+import { applyCoupon, type Applied } from "./coupons.js";
 import { serve, type Point } from "./range.js";
 import { bookTcs, creditBills, issueBills, returnTcs, TOO_OLD } from "./invoices.js";
 import { assertMayOrder } from "./phone.js";
 import { flushPush, notify } from "./push.js";
+import { slotText, takeSlot } from "./slots.js";
 
-export type Actor = "customer" | "vendor" | "admin" | "system";
+export type Actor = "customer" | "vendor" | "admin" | "system" | "rider";
 export type CartLine = { productId: number; qty: number };
 
 export const getSettings = async (t: Db = db): Promise<Row> => (await t.one("SELECT * FROM settings WHERE id=1"))!;
@@ -38,8 +40,8 @@ async function startWaiting(t: Db, voId: number) {
   const vo = (await t.one(
     `UPDATE vendor_orders vo SET remind_at = now() + make_interval(mins => s.accept_remind_minutes), accept_by = now() + make_interval(mins => s.accept_cancel_minutes)
      FROM settings s WHERE vo.id=$1 RETURNING vo.*`, [voId]))!;
-  const { n, method } = (await t.one("SELECT (SELECT sum(qty) FROM order_items WHERE vendor_order_id=$1) AS n, (SELECT payment_method FROM orders WHERE id=$2) AS method", [voId, vo.orderId]))!;
-  await tellShop(t, vo, "New order", `${n} item${n === 1 ? "" : "s"} · ${rs(vo.subtotal)} · ${method === "cod" ? "Cash on delivery" : method === "online" ? "Paid online" : "Paid by UPI"}`, true);
+  const { n, method, ...o } = (await t.one("SELECT (SELECT sum(qty) FROM order_items WHERE vendor_order_id=$1) AS n, payment_method AS method, slot_start, slot_end FROM orders WHERE id=$2", [voId, vo.orderId]))!;
+  await tellShop(t, vo, "New order", `${n} item${n === 1 ? "" : "s"} · ${rs(vo.subtotal)} · ${method === "cod" ? "Cash on delivery" : method === "online" ? "Paid online" : "Paid by UPI"}${o.slotStart ? ` · Deliver ${slotText(o)}` : ""}`, true);
 }
 const PROGRESS: Record<string, [string, string]> = {
   accepted: ["Order accepted", "The shop is getting it ready"], packed: ["Order packed", "It will leave soon"],
@@ -47,7 +49,7 @@ const PROGRESS: Record<string, [string, string]> = {
 };
 
 /** Prices a cart from the database. The app only ever sends product ids and quantities. */
-export async function quote(pincode: string, point: Point | null, lines: CartLine[], t: Db = db) {
+export async function quote(pincode: string, point: Point | null, lines: CartLine[], t: Db = db, coupon?: { code: string; userId: number | null; lock?: boolean }) {
   const { area, shops } = await serve(pincode, point, t);
   if (!area) throw badRequest("not_serviceable", "We do not deliver to this pincode yet");
   const found = new Map((await productsByIds(lines.map((l) => l.productId), shops, t)).map((p) => [p.id, p]));
@@ -63,9 +65,10 @@ export async function quote(pincode: string, point: Point | null, lines: CartLin
   const subtotal = ok.reduce((a, i) => a + i.lineTotal, 0);
   const savings = ok.reduce((a, i) => a + (i.product as Row).mrp * i.qty - i.lineTotal, 0);
   const deliveryFee = subtotal === 0 || (area.freeAbove != null && subtotal >= area.freeAbove) ? 0 : area.deliveryFee;
-  const settings = await getSettings(t), total = subtotal + deliveryFee, codTooMuch = settings.codEnabled && settings.codMaxAmount != null && total > settings.codMaxAmount;
+  const applied: Applied | null = coupon?.code && subtotal ? await applyCoupon(t, coupon.code, subtotal, coupon.userId, coupon.lock) : null, discount = applied?.discount ?? 0;
+  const settings = await getSettings(t), total = subtotal + deliveryFee - discount, codTooMuch = settings.codEnabled && settings.codMaxAmount != null && total > settings.codMaxAmount;
   return {
-    items, subtotal, savings, deliveryFee, total,
+    items, subtotal, savings: savings + discount, deliveryFee, discount, coupon: applied && { code: applied.code, problem: applied.problem }, couponId: applied?.id ?? null, total,
     minOrder: area.minOrder, freeAbove: area.freeAbove, etaMinutes: area.etaMinutes,
     codEnabled: settings.codEnabled && !codTooMuch, codLimit: codTooMuch ? settings.codMaxAmount : null, upiEnabled: settings.upiEnabled, onlineEnabled: settings.onlineEnabled,
     canCheckout: items.length > 0 && ok.length === items.length && subtotal >= area.minOrder,
@@ -80,7 +83,7 @@ function splitSale(subtotal: number, bps: number, gstBps: number | null) {
 }
 
 export async function placeOrder(userId: number, o: {
-  addressId: number; items: CartLine[]; paymentMethod: "cod" | "upi" | "online"; expectedTotal: number; idempotencyKey: string; note: string; buyerGstin: string; buyerName: string; buyerAddress: string;
+  addressId: number; items: CartLine[]; paymentMethod: "cod" | "upi" | "online"; expectedTotal: number; idempotencyKey: string; note: string; couponCode?: string; slot?: { id: number; date: string } | null; buyerGstin: string; buyerName: string; buyerAddress: string;
 }): Promise<number> {
   return tx(async (t) => {
     // A double tap or a network retry returns the first order instead of creating a second one.
@@ -100,19 +103,23 @@ export async function placeOrder(userId: number, o: {
     // Lock products in id order (no deadlocks), so price and stock cannot move under us.
     const ids = o.items.map((i) => i.productId).sort((a, b) => a - b);
     await t.many("SELECT id FROM products WHERE id = ANY($1) ORDER BY id FOR UPDATE", [ids]);
-    const q = await quote(address.pincode, address.lat != null && address.lng != null ? { lat: address.lat, lng: address.lng } : null, o.items, t);
+    const q = await quote(address.pincode, address.lat != null && address.lng != null ? { lat: address.lat, lng: address.lng } : null, o.items, t, o.couponCode ? { code: o.couponCode, userId, lock: true } : undefined);
     const bad = q.items.find((i) => i.problem);
     if (bad) throw conflict("cart_changed", `${bad.product ? (bad.product as Row).name : "An item"}: ${bad.problem}`);
     if (q.subtotal < q.minOrder) throw badRequest("min_order", `Minimum order is ₹${q.minOrder / 100}`);
+    if (q.coupon?.problem) throw conflict("coupon", q.coupon.problem);
     if (q.total !== o.expectedTotal) throw conflict("cart_changed", "Prices have changed. Please review your cart.");
     await assertMayOrder(t, userId, o.paymentMethod, q.total, settings);
 
+    const slot = await takeSlot(t, o.slot);
+
     const prepaid = o.paymentMethod !== "cod";
     const order = (await t.one(
-      `INSERT INTO orders (user_id, idempotency_key, address, subtotal, delivery_fee, total, payment_method, payment_status, payment_due_at, eta_minutes, note, buyer_gstin, buyer_name, buyer_address)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8, CASE WHEN $9::int IS NULL THEN NULL ELSE now() + make_interval(mins => $9::int) END, $10,$11,$12,$13,$14) RETURNING id`,
+      `INSERT INTO orders (user_id, idempotency_key, address, subtotal, delivery_fee, total, payment_method, payment_status, payment_due_at, eta_minutes, note, buyer_gstin, buyer_name, buyer_address, discount, coupon_id, coupon_code, slot_id, slot_start, slot_end)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8, CASE WHEN $9::int IS NULL THEN NULL ELSE now() + make_interval(mins => $9::int) END, $10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING id`,
       [userId, o.idempotencyKey, JSON.stringify(address), q.subtotal, q.deliveryFee, q.total, o.paymentMethod,
-       prepaid ? "awaiting" : "cod", prepaid ? settings.paymentWindowMinutes : null, q.etaMinutes, o.note, o.buyerGstin, o.buyerName, o.buyerAddress]))!;
+       prepaid ? "awaiting" : "cod", prepaid ? settings.paymentWindowMinutes : null, q.etaMinutes, o.note, o.buyerGstin, o.buyerName, o.buyerAddress,
+       q.discount, q.couponId, q.couponId ? q.coupon!.code : "", slot?.id ?? null, slot?.startsAt ?? null, slot?.endsAt ?? null]))!;
     if (o.buyerGstin) await t.run("UPDATE users SET business_gstin=$2, business_name=$3, business_address=$4 WHERE id=$1", [userId, o.buyerGstin, o.buyerName, o.buyerAddress]);
 
     const rates = new Map((await t.many("SELECT id, commission_bps FROM vendors WHERE id = ANY($1)", [q.items.map((i) => (i.product as Row).vendorId)])).map((v) => [v.id, v.commissionBps ?? settings.commissionBps]));
@@ -124,23 +131,23 @@ export async function placeOrder(userId: number, o: {
       groups.set(v, [...(groups.get(v) ?? []), i]);
     }
     const subtotals = [...groups.values()].map((g) => g.reduce((a, i) => a + i.lineTotal, 0));
-    const shares = allocate(q.deliveryFee, subtotals);
+    const shares = allocate(q.deliveryFee, subtotals), discounts = allocate(q.discount, subtotals);
     const status = prepaid ? "awaiting_payment" : "placed";
     let n = 0;
     for (const [vendorId, lines] of groups) {
-      const subtotal = subtotals[n]!, share = shares[n]!, bps = rates.get(vendorId)!;
+      const subtotal = subtotals[n]!, share = shares[n]!, discount = discounts[n]!, bps = rates.get(vendorId)!;
       n++;
       const gstBps = settings.businessGstin && commissionOf(subtotal, bps) && billed.has(vendorId) ? settings.commissionGstBps : null;
       const { commission, commissionGst, vendorEarning } = splitSale(subtotal, bps, gstBps);
       const vo = (await t.one(
-        `INSERT INTO vendor_orders (order_id, vendor_id, status, subtotal, delivery_share, total, commission_bps, commission, vendor_earning, commission_gst_bps, commission_gst)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
-        [order.id, vendorId, status, subtotal, share, subtotal + share, bps, commission, vendorEarning, gstBps, commissionGst]))!;
+        `INSERT INTO vendor_orders (order_id, vendor_id, status, subtotal, delivery_share, total, commission_bps, commission, vendor_earning, commission_gst_bps, commission_gst, discount)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
+        [order.id, vendorId, status, subtotal, share, subtotal + share - discount, bps, commission, vendorEarning, gstBps, commissionGst, discount]))!;
       for (const l of lines) {
         const p = l.product as Row;
         await t.run(
           `INSERT INTO order_items (vendor_order_id, product_id, name, unit, image_url, mrp, price, qty, line_total) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-          [vo.id, p.id, p.name, p.unit, p.imageUrl, p.mrp, p.price, l.qty, l.lineTotal]);
+          [vo.id, p.id, p.name, optionLabel(p), p.imageUrl, p.mrp, p.price, l.qty, l.lineTotal]);
         await t.run("UPDATE products SET stock = stock - $2 WHERE id=$1", [p.id, l.qty]);
       }
       await addEvent(t, vo.id, status, "customer");
@@ -170,15 +177,16 @@ async function lockByVendorOrder(t: Db, voId: number): Promise<{ order: Row; vo:
 const NEXT: Record<string, string> = { placed: "accepted", accepted: "packed", packed: "out_for_delivery", out_for_delivery: "delivered" };
 
 const CODE_TRIES = 5;
-/** Shops need the customer's code to finish a delivery. You can finish one without it, and that is written in the order's history. */
-export async function advance(voId: number, to: string, actor: Actor, vendorId?: number, code?: string | null) {
+/** Shops and riders need the customer's code to finish a delivery. You can finish one without it, and that is written in the order's history. */
+export async function advance(voId: number, to: string, actor: Actor, vendorId?: number, code?: string | null, riderUserId?: number) {
   const problem = await tx(async (t) => {
     const { order, vo } = await lockByVendorOrder(t, voId);
     if (vendorId !== undefined && vo.vendorId !== vendorId) throw notFound("Order");
+    if (riderUserId !== undefined && !(await t.one("SELECT 1 FROM riders WHERE id=$1 AND user_id=$2 AND is_active", [vo.deliveryPartnerId, riderUserId]))) throw notFound("Order");
     if (vo.status === to) return; // repeated tap
     if (NEXT[vo.status] !== to) throw conflict("bad_status", `Order is ${vo.status.replaceAll("_", " ")}; it cannot move to ${to.replaceAll("_", " ")}`);
     const { deliveryCodeEnabled } = await getSettings(t), needsCode = to === "delivered" && deliveryCodeEnabled && vo.deliveryCode;
-    if (needsCode && actor === "vendor") {
+    if (needsCode && actor !== "admin") {
       const locked = conflict("code_locked", "Too many wrong codes. Please contact support to finish this order.");
       if (vo.deliveryCodeTries >= CODE_TRIES) return locked;
       if (!code) return badRequest("code_needed", "Ask the customer for the 4-digit delivery code. If you cannot enter it, update the app.");
@@ -191,7 +199,7 @@ export async function advance(voId: number, to: string, actor: Actor, vendorId?:
     const newCode = to === "out_for_delivery" && deliveryCodeEnabled ? String(randomInt(1000, 10_000)) : null;
     if (newCode) await t.run("UPDATE vendor_orders SET delivery_code=$2, delivery_code_tries=0 WHERE id=$1", [voId, newCode]);
     await t.run("UPDATE vendor_orders SET status=$2, delivered_at = CASE WHEN $2='delivered' THEN now() END WHERE id=$1", [voId, to]);
-    await addEvent(t, voId, to, actor, needsCode ? (actor === "vendor" ? "Delivery code checked" : "Without the delivery code") : "");
+    await addEvent(t, voId, to, actor, needsCode ? (actor !== "admin" ? "Delivery code checked" : "Without the delivery code") : "");
     const [title, body] = PROGRESS[to]!;
     await tellCustomer(t, vo, title, newCode ? `Give the code ${newCode} only when you have received it` : body);
     if (to === "out_for_delivery") await issueBills(t, voId); // goods must leave with a bill; if details are missing it is made later
@@ -207,10 +215,16 @@ async function bookSale(t: Db, order: Row, vo: Row) {
   await vendorEntry("sale", vo.subtotal);
   if (vo.commission) await vendorEntry("commission", -vo.commission);
   if (vo.commissionGst) await vendorEntry("commission_gst", -vo.commissionGst); // tax you pass on to the government, so it is not in platform_ledger
-  if (order.paymentMethod === "cod" && (await getSettings(t)).codCollector === "vendor") await vendorEntry("cod_cash_held", -vo.total);
+  const rider = vo.deliveryPartnerId && (await t.one("SELECT id, vendor_id FROM riders WHERE id=$1", [vo.deliveryPartnerId]));
+  if (order.paymentMethod === "cod" && vo.total) {
+    // Cash that Sukoon Mart's own rider collects never reaches the shop.
+    if ((await getSettings(t)).codCollector === "vendor" && !(rider && rider.vendorId == null)) await vendorEntry("cod_cash_held", -vo.total);
+    if (rider) await t.run("INSERT INTO rider_cash (rider_id, vendor_order_id, amount) VALUES ($1,$2,$3)", [rider.id, vo.id, vo.total]);
+  }
   await bookTcs(t, vo.id);
   await platformEntry(t, vo.id, "commission", vo.commission);
   await platformEntry(t, vo.id, "delivery_fee", vo.deliveryShare);
+  await platformEntry(t, vo.id, "coupon", -vo.discount);
 }
 const platformEntry = async (t: Db, voId: number, type: string, amount: number, refundId: number | null = null) => {
   if (amount) await t.run("INSERT INTO platform_ledger (vendor_order_id, type, amount, refund_id) VALUES ($1,$2,$3,$4)", [voId, type, amount, refundId]);
@@ -263,12 +277,14 @@ export async function removeItems(voId: number, actor: "vendor" | "admin", b: z.
       await t.run("UPDATE products SET stock = CASE WHEN $2 THEN 0 ELSE stock + $3 END WHERE id=$1", [item.productId, b.outOfStock, qty]);
     }
     const s = splitSale(subtotal, vo.commissionBps, vo.commissionGstBps);
-    await t.run("UPDATE vendor_orders SET subtotal=$2, total=$2+delivery_share, commission=$3, commission_gst=$4, vendor_earning=$5 WHERE id=$1", [voId, subtotal, s.commission, s.commissionGst, s.vendorEarning]);
+    // The coupon shrinks with the order, so the customer gets back what they paid for these items.
+    const discount = Math.floor((vo.discount * subtotal) / vo.subtotal), back = amount - (vo.discount - discount);
+    await t.run("UPDATE vendor_orders SET subtotal=$2, discount=$6, total=$2+delivery_share-$6, commission=$3, commission_gst=$4, vendor_earning=$5 WHERE id=$1", [voId, subtotal, s.commission, s.commissionGst, s.vendorEarning, discount]);
     const detail = out.map((o) => `${o.qty} × ${o.item.name}`).join(", ");
     await addEvent(t, voId, "items_removed", actor, `${detail}: ${b.reason}`);
-    await tellCustomer(t, vo, "Some items are not available", `${detail} removed. ${order.paymentStatus === "verified" ? `Your refund of ${rs(amount)} is being processed` : `You now pay ${rs(subtotal + vo.deliveryShare)}`}`);
+    await tellCustomer(t, vo, "Some items are not available", `${detail} removed. ${order.paymentStatus === "verified" ? `Your refund of ${rs(back)} is being processed` : `You now pay ${rs(subtotal + vo.deliveryShare - discount)}`}`);
     if (actor === "admin") await tellShop(t, vo, "Order changed", `${detail} removed`);
-    if (order.paymentStatus === "verified" && amount) await t.run("INSERT INTO refunds (vendor_order_id, amount, reason, detail) VALUES ($1,$2,$3,$4)", [voId, amount, b.reason, detail]);
+    if (order.paymentStatus === "verified" && back > 0) await t.run("INSERT INTO refunds (vendor_order_id, amount, reason, detail) VALUES ($1,$2,$3,$4)", [voId, back, b.reason, detail]);
   });
 }
 
@@ -368,9 +384,9 @@ export async function reviewPayment(paymentId: number, adminId: number, approve:
 
 /**
  * Admin refunds a delivered order: all that is left of it, or only some items and/or the delivery fee.
- * Reverses that part of the sale, commission, GST and TCS. Stock is not returned to the shelf.
+ * Reverses that part of the sale, commission, GST, TCS and coupon. Stock is not returned to the shelf. `also` runs in the same transaction.
  */
-export async function refundDelivered(voId: number, reason: string, part?: { items: { id: number; qty: number }[]; delivery: boolean }) {
+export async function refundDelivered(voId: number, reason: string, part?: { items: { id: number; qty: number }[]; delivery: boolean }, also?: (t: Db) => Promise<void>) {
   await tx(async (t) => {
     let { vo } = await lockByVendorOrder(t, voId);
     if (vo.status !== "delivered") throw conflict("bad_status", "Only delivered orders can be refunded here");
@@ -389,9 +405,11 @@ export async function refundDelivered(voId: number, reason: string, part?: { ite
     if (problem && problem !== TOO_OLD) throw conflict("bill_incomplete", `The bill must be complete before a refund. ${problem}`);
 
     const share = (whole: number) => slice(whole, vo.refundedSubtotal, vo.refundedSubtotal + sale, vo.subtotal);
+    const coupon = share(vo.discount), paid = sale + fee - coupon; // the part that a coupon paid does not go back to the customer
+    if (paid <= 0) throw badRequest("nothing", "Choose what to refund");
     const commission = share(vo.commission), gst = 2 * share(vo.commissionGst / 2);
     const detail = [...back.filter((b) => b.qty).map((b) => `${b.qty} × ${b.item.name}`), fee && "Delivery fee"].filter(Boolean).join(", ");
-    const { id: refundId } = (await t.one("INSERT INTO refunds (vendor_order_id, amount, reason, detail) VALUES ($1,$2,$3,$4) RETURNING id", [voId, sale + fee, reason, detail]))!;
+    const { id: refundId } = (await t.one("INSERT INTO refunds (vendor_order_id, amount, reason, detail) VALUES ($1,$2,$3,$4) RETURNING id", [voId, paid, reason, detail]))!;
     for (const b of back) if (b.qty) await t.run("UPDATE order_items SET refunded_qty = refunded_qty + $2 WHERE id=$1", [b.item.id, b.qty]);
     vo = (await t.one(
       `UPDATE vendor_orders SET refunded_subtotal=refunded_subtotal+$2, refunded_delivery=refunded_delivery+$3, refunded_commission=refunded_commission+$4,
@@ -400,7 +418,7 @@ export async function refundDelivered(voId: number, reason: string, part?: { ite
       await t.run("UPDATE vendor_orders SET status='refunded', cancel_reason=$2 WHERE id=$1", [voId, reason]);
       await addEvent(t, voId, "refunded", "admin", reason);
     }
-    await tellCustomer(t, vo, "Refund started", `${rs(sale + fee)} is being processed`);
+    await tellCustomer(t, vo, "Refund started", `${rs(paid)} is being processed`);
     await creditBills(t, voId, reason, { refundId, items: back, delivery: fee > 0 });
     await returnTcs(t, voId, refundId);
     const entry = async (type: string, amount: number) => {
@@ -411,6 +429,8 @@ export async function refundDelivered(voId: number, reason: string, part?: { ite
     await entry("commission_gst_reversal", gst);
     await platformEntry(t, voId, "commission_reversal", -commission, refundId);
     await platformEntry(t, voId, "delivery_fee_reversal", -fee, refundId);
+    await platformEntry(t, voId, "coupon_reversal", coupon, refundId);
+    if (also) await also(t);
   });
 }
 
@@ -472,13 +492,19 @@ async function tellOwner(t: Db, vo: Row) {
   if (o) await notify(t, { userId: o.ownerUserId, side: "shop", orderId: vo.orderId, tag: `late-${vo.id}`, title: "A shop is not answering", body: `${o.storeName} has not accepted ${codeOf(vo.orderId)}. Call ${o.phone}` });
 }
 
+/** The returns of one shop's part `vo`, with their items. */
+export const RETURNS = `(SELECT json_agg(x ORDER BY x.id) FROM (SELECT r.id, r.kind, r.detail, r.status, r.reply, r.created_at, r.photo IS NOT NULL AS has_photo,
+  (SELECT string_agg(ri.qty || ' × ' || i.name, ', ' ORDER BY i.id) FROM return_items ri JOIN order_items i ON i.id=ri.order_item_id WHERE ri.return_id=r.id) AS items FROM returns r WHERE r.vendor_order_id=vo.id) x)`;
+
 /** Full order view. `where` is trusted SQL written in this codebase, never user input. */
 export async function loadOrders(where: string, params: unknown[], opts: { limit?: number; offset?: number; audience: "customer" | "admin" }) {
   const rows = await db.many(
-    `SELECT o.*, 'SM' || (100000 + o.id) AS code, u.phone AS customer_phone, u.name AS customer_name, (SELECT delivery_code_enabled FROM settings) AS code_enabled,
+    `SELECT o.*, 'SM' || (100000 + o.id) AS code, u.phone AS customer_phone, u.name AS customer_name, (SELECT delivery_code_enabled FROM settings) AS code_enabled, (SELECT return_days FROM settings) AS return_days,
        (SELECT json_agg(x ORDER BY x.id) FROM (
           SELECT vo.*, v.store_name, ow.phone AS store_phone,
-            (SELECT json_agg(i ORDER BY i.id) FROM order_items i WHERE i.vendor_order_id = vo.id) AS items,
+            (SELECT json_build_object('id', d.id, 'name', d.name, 'phone', du.phone, 'own', d.vendor_id IS NOT NULL) FROM riders d JOIN users du ON du.id=d.user_id WHERE d.id=vo.delivery_partner_id) AS rider,
+            ${RETURNS} AS returns,
+            (SELECT json_agg(i ORDER BY i.id) FROM (SELECT oi.*, c.is_returnable FROM order_items oi JOIN products p ON p.id=oi.product_id JOIN categories c ON c.id=p.category_id WHERE oi.vendor_order_id = vo.id) i) AS items,
             (SELECT json_agg(m ORDER BY m.id) FROM order_removals m WHERE m.vendor_order_id = vo.id) AS removals,
             (SELECT json_agg(e ORDER BY e.id) FROM order_events e WHERE e.vendor_order_id = vo.id) AS events,
             (SELECT json_agg(r ORDER BY r.id) FROM refunds r WHERE r.vendor_order_id = vo.id) AS refunds,
@@ -492,14 +518,22 @@ export async function loadOrders(where: string, params: unknown[], opts: { limit
           FROM payments WHERE order_id = o.id ORDER BY id DESC LIMIT 1) p) AS payment
      FROM orders o JOIN users u ON u.id = o.user_id WHERE ${where} ORDER BY o.id DESC LIMIT ${opts.limit ?? 30} OFFSET ${opts.offset ?? 0}`, params);
   return rows.map((o) => {
-    const { idempotencyKey: _k, codeEnabled: _c, ...order } = o;
+    const { idempotencyKey: _k, codeEnabled: _c, returnDays: _r, ...order } = o;
     const vos: Row[] = o.vendorOrders.map((vo: Row) => {
       if (opts.audience === "admin") return vo;
       const seen = Object.fromEntries(Object.entries(vo).filter(([k]) => !/commission|earning|^net|CodeTries/i.test(k))); // between you and the shop
-      return { ...seen, deliveryCode: vo.status === "out_for_delivery" && o.codeEnabled ? vo.deliveryCode : null };
+      if (vo.status !== "out_for_delivery") delete seen.rider; // the number is only for this delivery
+      return { ...seen, returnUntil: canReturnUntil(vo, o.returnDays), deliveryCode: vo.status === "out_for_delivery" && o.codeEnabled ? vo.deliveryCode : null };
     });
     return { ...order, vendorOrders: vos, status: overallStatus(vos), payable: vos.filter((v) => v.status !== "cancelled").reduce((a, v) => a + v.total, 0) };
   });
+}
+
+/** Until when something of this part can be returned, or null. */
+function canReturnUntil(vo: Row, days: number): string | null {
+  if (!days || vo.status !== "delivered" || !vo.items?.some((i: Row) => i.isReturnable && i.qty > i.refundedQty)) return null;
+  const until = new Date(new Date(vo.deliveredAt).getTime() + days * 86_400_000);
+  return until > new Date() ? until.toISOString() : null;
 }
 
 /** One headline status for a multi-shop order: the least advanced part that is still active. */

@@ -5,6 +5,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -30,6 +32,15 @@ fun CartQty(product: Product, modifier: Modifier = Modifier, height: androidx.co
     QtyButton(cart[product.id]?.qty ?: 0, if (product.available) min(product.stock, Store.MAX_QTY) else 0, { store.setQty(product, it) }, modifier, height, product.name)
 }
 
+@Composable
+fun WishButton(product: Product, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val store = remember { Store.get(context) }
+    val marks by store.marks.collectAsStateWithLifecycle()
+    val on = product.id in marks.wished
+    IconButton({ store.setWished(product.id, !on) }, modifier) { Icon(if (on) Icons.Default.Favorite else Icons.Default.FavoriteBorder, tr(if (on) "Remove from wish list" else "Add to wish list"), tint = if (on) Brand.Red else Brand.Muted) }
+}
+
 /** After "Order again": says what is not in the cart, then opens it. */
 @Composable
 fun MissingDialog(missing: List<String>, onClose: () -> Unit) = AlertDialog(onClose, { TextButton(onClose) { Text("View cart") } }, title = { Text("Some items are not available") }, text = {
@@ -46,12 +57,18 @@ fun ProductCard(product: Product, modifier: Modifier = Modifier, onClick: () -> 
                 "${product.discountPercent}% OFF", Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(topStart = 12.dp, bottomEnd = 10.dp)).background(Brand.DeepOrange).padding(horizontal = 7.dp, vertical = 2.dp),
                 Color.White, style = type.labelSmall, fontWeight = FontWeight.Bold,
             )
+            WishButton(product, Modifier.align(Alignment.TopEnd))
         }
         Text(product.name, Modifier.padding(top = 6.dp), style = type.bodyMedium, fontWeight = FontWeight.SemiBold, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Text(product.unit, style = type.bodySmall, color = Brand.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(product.label, style = type.bodySmall, color = Brand.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(if (product.vendorOpen) product.vendorName else "${product.vendorName} (closed)", style = type.labelSmall, color = Brand.Green, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Box(Modifier.padding(vertical = 4.dp)) { PriceRow(product.price, product.mrp) }
-        CartQty(product, Modifier.fillMaxWidth())
+        Rating(product.ratingAvg, product.ratingCount, Modifier.padding(bottom = 4.dp))
+        val context = LocalContext.current
+        val cart by remember { Store.get(context) }.cart.collectAsStateWithLifecycle()
+        // With more sizes the customer chooses first, on the product's page.
+        if (product.options > 1 && product.available && product.id !in cart) OutlinedButton(onClick, Modifier.fillMaxWidth().height(36.dp), contentPadding = PaddingValues(horizontal = 6.dp)) { Text("${product.options} options", style = type.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1) }
+        else CartQty(product, Modifier.fillMaxWidth())
     }
 }
 

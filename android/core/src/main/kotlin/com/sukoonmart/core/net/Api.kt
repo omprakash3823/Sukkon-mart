@@ -29,15 +29,27 @@ interface CustomerApi {
     @GET("home") suspend fun home(@Query("pincode") pincode: String, @Query("lat") lat: Double? = null, @Query("lng") lng: Double? = null): Home
     @GET("products") suspend fun products(
         @Query("pincode") pincode: String, @Query("categoryId") categoryId: Int? = null, @Query("q") q: String? = null, @Query("page") page: Int = 1,
-        @Query("lat") lat: Double? = null, @Query("lng") lng: Double? = null,
+        @Query("lat") lat: Double? = null, @Query("lng") lng: Double? = null, @Query("sort") sort: String? = null, @Query("brand") brand: String? = null,
+        @Query("minPrice") minPrice: Int? = null, @Query("maxPrice") maxPrice: Int? = null, @Query("minDiscount") minDiscount: Int? = null, @Query("inStock") inStock: Boolean? = null,
     ): Page<Product>
     @GET("products/{id}") suspend fun product(@Path("id") id: Int): Product
+    @GET("products/{id}/similar") suspend fun similar(@Path("id") id: Int, @Query("pincode") pincode: String, @Query("lat") lat: Double? = null, @Query("lng") lng: Double? = null): List<Product>
+    @GET("products/{id}/reviews") suspend fun reviews(@Path("id") id: Int, @Query("page") page: Int): Page<Review>
+    @GET("products/{id}/my-review") suspend fun myReview(@Path("id") id: Int): MyReview
+    @PUT("products/{id}/my-review") suspend fun saveReview(@Path("id") id: Int, @Body b: ReviewInput): MyReview
+
+    @GET("wishlist") suspend fun wishlist(@Query("pincode") pincode: String, @Query("lat") lat: Double? = null, @Query("lng") lng: Double? = null): List<Product>
+    @GET("me/marks") suspend fun marks(): Marks
+    /** [list] is "wishlist" or "stock-alerts". */
+    @PUT("{list}/{id}") suspend fun mark(@Path("list") list: String, @Path("id") id: Int): Marks
+    @DELETE("{list}/{id}") suspend fun unmark(@Path("list") list: String, @Path("id") id: Int): Marks
 
     @GET("addresses") suspend fun addresses(): List<Address>
     @POST("addresses") suspend fun addAddress(@Body b: AddressInput): Address
     @PUT("addresses/{id}") suspend fun updateAddress(@Path("id") id: Int, @Body b: AddressInput): Address
     @DELETE("addresses/{id}") suspend fun deleteAddress(@Path("id") id: Int): Ok
 
+    @GET("checkout/options") suspend fun checkoutOptions(): CheckoutOptions
     @POST("cart/quote") suspend fun quote(@Body b: QuoteRequest): Quote
     @POST("orders") suspend fun placeOrder(@Body b: PlaceOrder): Order
     @GET("orders") suspend fun orders(@Query("page") page: Int): Page<Order>
@@ -49,6 +61,13 @@ interface CustomerApi {
     @POST("orders/{id}/pay/check") suspend fun checkPaid(@Path("id") id: Int): Order
     @Multipart @POST("orders/{id}/problem")
     suspend fun reportProblem(@Path("id") id: Int, @Part("vendorOrderId") part: RequestBody, @Part("kind") kind: RequestBody, @Part("detail") detail: RequestBody, @Part image: MultipartBody.Part?): Order
+    @Multipart @POST("orders/{id}/return")
+    suspend fun requestReturn(@Path("id") id: Int, @Part("vendorOrderId") part: RequestBody, @Part("kind") kind: RequestBody, @Part("detail") detail: RequestBody, @Part("items") items: RequestBody, @Part image: MultipartBody.Part?): Order
+    @POST("orders/{id}/return/{returnId}/withdraw") suspend fun withdrawReturn(@Path("id") id: Int, @Path("returnId") returnId: Int): Order
+
+    @GET("rider") suspend fun rider(): RiderState
+    @GET("rider/orders") suspend fun riderOrders(@Query("tab") tab: String, @Query("page") page: Int): Page<RiderOrder>
+    @POST("rider/orders/{id}/status") suspend fun riderStatus(@Path("id") id: Int, @Body b: StatusInput): Ok
     @Multipart @POST("orders/{id}/payment")
     suspend fun submitPayment(@Path("id") id: Int, @Part("utr") utr: RequestBody, @Part image: MultipartBody.Part?): Order
 }
@@ -72,6 +91,13 @@ interface VendorApi {
     @PUT("vendor/products/{id}") suspend fun updateProduct(@Path("id") id: Int, @Body b: ProductInput): VendorProduct
     @POST("vendor/products/{id}/stock") suspend fun changeStock(@Path("id") id: Int, @Body b: StockDelta): VendorProduct
     @DELETE("vendor/products/{id}") suspend fun deleteProduct(@Path("id") id: Int): Ok
+    @Multipart @POST("vendor/products/import") suspend fun importProducts(@Query("check") check: Boolean, @Part file: MultipartBody.Part): ImportResult
+    @GET("vendor/riders") suspend fun riders(): List<Rider>
+    @POST("vendor/riders") suspend fun addRider(@Body b: RiderInput): List<Rider>
+    @POST("vendor/riders/{id}/active") suspend fun setRiderActive(@Path("id") id: Int, @Body b: ActiveInput): List<Rider>
+    @POST("vendor/riders/{id}/cash") suspend fun takeCash(@Path("id") id: Int, @Body b: CashInput): List<Rider>
+    @POST("vendor/orders/{id}/rider") suspend fun assignRider(@Path("id") id: Int, @Body b: AssignInput): VendorOrder
+    @POST("vendor/returns/{id}/status") suspend fun returnStatus(@Path("id") id: Int, @Body b: StatusInput): Ok
     @Multipart @POST("vendor/uploads") suspend fun upload(@Part image: MultipartBody.Part): Uploaded
     @GET("vendor/orders") suspend fun orders(@Query("tab") tab: String, @Query("page") page: Int): Page<VendorOrder>
     @POST("vendor/orders/{id}/status") suspend fun setStatus(@Path("id") id: Int, @Body b: StatusInput): VendorOrder

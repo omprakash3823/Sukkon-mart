@@ -2,6 +2,10 @@ package com.sukoonmart.customer.screens
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.*
@@ -20,6 +24,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -31,8 +36,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import com.sukoonmart.core.data.Pager
+import coil3.compose.AsyncImage
+import com.sukoonmart.core.net.Banner
 import com.sukoonmart.core.net.Category
 import com.sukoonmart.core.net.Product
+import com.sukoonmart.core.net.imageUrl
 import com.sukoonmart.core.ui.*
 import com.sukoonmart.core.ui.Text
 import com.sukoonmart.customer.*
@@ -65,6 +73,9 @@ fun HomeScreen(nav: NavHostController, vm: HomeVm = viewModel()) {
             PullToRefreshBox(load.loading, { vm.home.refresh() }, Modifier.fillMaxSize()) {
                 if (home.sections.isEmpty()) LazyColumn(Modifier.fillMaxSize()) { item { Message("No stores here yet", "We are adding shops in your area. Try another location.", Modifier.fillParentMaxSize(), "Change location") { nav.navigate("location") } } }
                 else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 20.dp)) {
+                    if (home.banners.isNotEmpty()) item { Banners(home.banners) { b ->
+                        when (b.linkType) { "category" -> nav.navigate("category/${b.linkValue}"); "product" -> nav.navigate("product/${b.linkValue}"); "search" -> nav.navigate("search?q=" + android.net.Uri.encode(b.linkValue)) }
+                    } }
                     item { Heading("Shop by category") }
                     items(home.categories.chunked(4)) { row ->
                         Row(Modifier.padding(horizontal = 12.dp)) {
@@ -85,13 +96,32 @@ fun HomeScreen(nav: NavHostController, vm: HomeVm = viewModel()) {
     }
 }
 
+/** Wide pictures from the admin. They move by themselves, until someone touches them. */
+@Composable
+private fun Banners(list: List<Banner>, onOpen: (Banner) -> Unit) {
+    val pages = rememberPagerState { list.size }
+    val touched by pages.interactionSource.collectIsDraggedAsState()
+    var still by remember { mutableStateOf(false) }
+    if (touched) still = true
+    LaunchedEffect(still, list.size) { while (!still && list.size > 1) { kotlinx.coroutines.delay(5000); pages.animateScrollToPage((pages.currentPage + 1) % list.size) } }
+    Column(Modifier.padding(top = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        HorizontalPager(pages, contentPadding = PaddingValues(horizontal = 16.dp), pageSpacing = 10.dp) { i ->
+            val b = list[i]
+            AsyncImage(imageUrl(b.imageUrl), b.title, Modifier.fillMaxWidth().aspectRatio(2.4f).clip(MaterialTheme.shapes.large).background(Brand.LeafTint).clickable(enabled = b.linkType != "none") { onOpen(b) }, contentScale = ContentScale.Crop)
+        }
+        if (list.size > 1) Dots(list.size, pages.currentPage)
+    }
+}
+@Composable
+internal fun Dots(count: Int, at: Int) = Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) { repeat(count) { Box(Modifier.size(if (it == at) 9.dp else 7.dp).clip(CircleShape).background(if (it == at) Brand.Green else Brand.Line)) } }
+
 @Composable
 private fun Heading(text: String, action: String? = null, onAction: () -> Unit = {}) = Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 8.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
     Text(text, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
     if (action != null) TextButton(onAction) { Text(action) }
 }
 @Composable
-private fun ProductRow(products: List<Product>, open: (Product) -> Unit) = LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+internal fun ProductRow(products: List<Product>, open: (Product) -> Unit) = LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
     items(products, key = { it.id }) { ProductCard(it, Modifier.width(138.dp)) { open(it) } }
 }
 @Composable
@@ -139,7 +169,10 @@ fun CategoryScreen(nav: NavHostController, vm: CategoryVm = viewModel()) {
                         }
                     }
                 }
-                ProductGrid(vm.products, "Nothing here yet", Modifier.weight(1f)) { nav.navigate("product/${it.id}") }
+                Column(Modifier.weight(1f)) {
+                    FilterBar(vm)
+                    ProductGrid(vm.products, "Nothing here yet") { nav.navigate("product/${it.id}") }
+                }
             }
         }
     }
@@ -155,44 +188,7 @@ fun SearchScreen(nav: NavHostController, vm: SearchVm = viewModel()) {
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), leadingIcon = { IconButton({ nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, tr("Back")) } },
             trailingIcon = { if (q.isNotEmpty()) IconButton({ vm.query.value = "" }) { Icon(Icons.Default.Close, tr("Clear")) } })
         if (q.isBlank()) Message("What do you need?", "Search by product, category or shop name")
-        else ProductGrid(vm.results, "No match for \"$q\"", columns = 3) { nav.navigate("product/${it.id}") }
-    }
-}
-
-@Composable
-fun ProductScreen(nav: NavHostController, vm: ProductVm = viewModel()) {
-    val load by vm.product.state.collectAsStateWithLifecycle()
-    Column(Modifier.fillMaxSize()) {
-        BackBar("", { nav.popBackStack() }) { IconButton({ nav.navigate("search") }) { Icon(Icons.Default.Search, tr("Search")) } }
-        LoadContent(load, { vm.product.refresh() }) { p ->
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                NetImage(p.imageUrl, p.name, Modifier.fillMaxWidth().aspectRatio(1.15f))
-                Text(p.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                Text(p.unit, color = Brand.Muted)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        PriceRow(p.price, p.mrp, big = true)
-                        if (p.discountPercent > 0) Text("${p.discountPercent}% off, you save ${rupees(p.mrp - p.price)}", color = Brand.DeepOrange, fontWeight = FontWeight.SemiBold)
-                        Text("Inclusive of all taxes", style = MaterialTheme.typography.bodySmall, color = Brand.Muted)
-                    }
-                    CartQty(p, Modifier.widthIn(min = 110.dp), 46.dp)
-                }
-                when {
-                    !p.vendorOpen -> StatusPill("rejected", p.opensAt?.let { "Store is closed, opens at $it" } ?: "Store is closed right now")
-                    p.stock == 0 -> StatusPill("rejected", "Out of stock")
-                    p.stock <= 5 -> StatusPill("placed", "Only ${p.stock} left")
-                    else -> StatusPill("delivered", "In stock")
-                }
-                Panel { Text("Sold by", color = Brand.Muted, style = MaterialTheme.typography.bodySmall); Text(p.vendorName, fontWeight = FontWeight.Bold); Text(p.categoryName, color = Brand.Muted); if (p.fssai.isNotBlank()) Text("FSSAI ${p.fssai}", color = Brand.Muted, style = MaterialTheme.typography.bodySmall) }
-                val details = listOfNotNull(
-                    when (p.foodType) { "veg" -> "Food type" to "Veg"; "nonveg" -> "Food type" to "Non-veg"; else -> null }, "Net quantity" to p.unit, "MRP (all taxes included)" to rupees(p.mrp),
-                    "Maker, packer or importer" to p.manufacturer, "Country of origin" to p.originCountry, "Best before" to p.shelfLife, "Use by" to p.expiresOn?.let(::dayLabel).orEmpty(),
-                ).filter { it.second.isNotBlank() }
-                Text("Product details", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Panel { details.forEach { (name, value) -> Column(Modifier.padding(vertical = 4.dp)) { Text(name, color = Brand.Muted, style = MaterialTheme.typography.bodySmall); Text(value) } } }
-                if (p.description.isNotBlank()) { Text("About this product", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold); Text(p.description) }
-            }
-        }
+        else { FilterBar(vm); ProductGrid(vm.products, "No match for \"$q\"", columns = 3) { nav.navigate("product/${it.id}") } }
     }
 }
 

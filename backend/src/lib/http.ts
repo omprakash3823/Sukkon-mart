@@ -18,8 +18,10 @@ export const idParam = (req: Request, name = "id"): number => {
   return n;
 };
 
+const isDay = (s: string) => /^20\d\d-\d\d-\d\d$/.test(s) && !Number.isNaN(Date.parse(`${s}T00:00Z`)) && new Date(`${s}T00:00Z`).toISOString().startsWith(s);
 /** Reusable field schemas. */
 export const f = {
+  day: z.string().refine(isDay, "Choose a valid date"),
   phone: z.string().trim().regex(/^[6-9]\d{9}$/, "Enter a valid 10-digit mobile number"),
   email: z.string().trim().toLowerCase().max(120).pipe(z.email("Enter a valid email")),
   password: z.string({ error: "Password is required" }).min(8, "Use at least 8 characters for your password").max(128, "Password is too long"),
