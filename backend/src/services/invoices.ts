@@ -51,7 +51,7 @@ export const TOO_OLD = "This order is from before bills were added, so it has no
  */
 export async function issueBills(t: Db, voId: number): Promise<string | null> {
   const vo = (await t.one(
-    `SELECT vo.*, o.address, o.buyer_gstin, o.buyer_name, o.buyer_address, o.created_at AS ordered_at, 'SM' || (100000 + o.id) AS code, o.created_at >= s.invoices_from AS billable
+    `SELECT vo.*, o.address, o.buyer_gstin, o.buyer_name, o.buyer_address, o.coupon_code, o.created_at AS ordered_at, 'SM' || (100000 + o.id) AS code, o.created_at >= s.invoices_from AS billable
      FROM vendor_orders vo JOIN orders o ON o.id=vo.order_id CROSS JOIN settings s WHERE vo.id=$1`, [voId]))!;
   if (!["out_for_delivery", "delivered"].includes(vo.status)) return null;
   const have = new Set((await t.many("SELECT seller FROM invoices WHERE vendor_order_id=$1 AND kind='invoice'", [voId])).map((i) => i.seller));
@@ -86,7 +86,7 @@ export async function issueBills(t: Db, voId: number): Promise<string | null> {
       await insert(t, voId, "shop", "invoice", `S${v.id}`, {
         ...base, codeLabel: "HSN", tax, lines, total: vo.subtotal,
         title: taxed ? titleOf(lines) : v.gstin ? "Bill of Supply" : "Bill",
-        note: taxed ? "" : v.gstin ? "Composition taxable person, not eligible to collect tax on supplies." : "The seller is not registered under GST, so no GST is charged.",
+        note: (vo.discount ? `Coupon ${vo.couponCode}: ₹${(vo.discount / 100).toFixed(2)} of this bill is paid by Sukoon Mart. ` : "") + (taxed ? "" : v.gstin ? "Composition taxable person, not eligible to collect tax on supplies." : "The seller is not registered under GST, so no GST is charged."),
         seller: { name: v.storeName, owner: v.ownerName, address: `${v.address}, ${v.pincode}`, gstin: v.gstin, fssai: v.fssai, state: state ?? "" },
       });
     }

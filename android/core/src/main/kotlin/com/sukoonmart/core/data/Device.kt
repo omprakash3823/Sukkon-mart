@@ -79,3 +79,9 @@ suspend fun imagePart(context: Context, uri: Uri): MultipartBody.Part? {
     }
     return MultipartBody.Part.createFormData("image", "photo.jpg", bytes.toRequestBody("image/jpeg".toMediaType()))
 }
+
+/** An Excel or CSV file the shop chose. Null when it can't be opened or is above the 5 MB the server takes. */
+suspend fun filePart(context: Context, uri: Uri): MultipartBody.Part? = withContext(Dispatchers.IO) {
+    val bytes = runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()?.takeIf { it.size <= 5 * 1024 * 1024 } ?: return@withContext null
+    MultipartBody.Part.createFormData("file", "products", bytes.toRequestBody("application/octet-stream".toMediaType()))
+}

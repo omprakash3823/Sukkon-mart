@@ -89,6 +89,8 @@ fun ShopTab(vm: ShopVm) {
     val load by vm.shop.state.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
+    var riding by remember { mutableStateOf(false) }
+    if (riding) { RidersScreen(vm, vm.shop.state.collectAsStateWithLifecycle().value.data?.vendor?.status == "approved") { riding = false }; return }
     var editing by remember { mutableStateOf(false) }
     val s = load.data?.vendor ?: return
     LaunchedEffect(Unit) { vm.shop.refresh(quiet = true) }
@@ -112,6 +114,11 @@ fun ShopTab(vm: ShopVm) {
                 AmountRow("Commission", "${s.effectiveCommissionBps / 100.0}%"); AmountRow("Payout UPI", s.payoutUpi.ifBlank { "Not added" })
                 if (s.gstin.isNotBlank()) AmountRow("GSTIN", s.gstin); if (s.gstEnrolment.isNotBlank()) AmountRow("GST enrolment", s.gstEnrolment); if (s.fssai.isNotBlank()) AmountRow("FSSAI", s.fssai)
                 TextButton({ vm.error.value = null; editing = true }) { Text("Edit shop details") }
+            }
+            Panel {
+                Text("Delivery people", fontWeight = FontWeight.Bold)
+                Text("People who deliver for your shop. Give them an order, and they see it in their app.", color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
+                TextButton({ vm.error.value = null; riding = true }) { Text("Manage delivery people") }
             }
             DistancePanel(vm, s, busy) { vm.error.value = null; editing = true }
             LanguageButton()

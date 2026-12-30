@@ -77,6 +77,10 @@ fun OrderScreen(nav: NavHostController, vm: OrderVm = viewModel()) {
     var problem by remember { mutableStateOf<ShopOrder?>(null) }
     var missing by remember { mutableStateOf(emptyList<String>()) }
     if (missing.isNotEmpty()) MissingDialog(missing) { missing = emptyList(); nav.navigate("cart") }
+    var returning by remember { mutableStateOf<ShopOrder?>(null) }
+    var rating by remember { mutableStateOf<OrderItem?>(null) }
+    returning?.let { ReturnDialog(it, vm, busy, error) { returning = null } }
+    rating?.let { i -> ReviewDialog(i.productId, i.name, { rating = null }) { rating = null } }
     problem?.let { ProblemDialog(it, vm, busy, error) { problem = null } }
     if (load.data?.isOpen == true) AskForNotifications()
     Poll(12) { if (load.data?.isOpen != false) vm.order.refresh(quiet = load.data != null) }
@@ -90,17 +94,18 @@ fun OrderScreen(nav: NavHostController, vm: OrderVm = viewModel()) {
                     Text(when {
                         o.needsPayment -> "Pay ${rupees(o.total)} to confirm your order"
                         o.status == "awaiting_payment" -> "We are confirming your payment. This page updates by itself."
+                        o.isOpen && o.slotStart != null && o.slotEnd != null -> "Arrives ${slotLabel(o.slotStart!!, o.slotEnd!!)}"
                         o.isOpen -> "Usually delivered within ${o.etaMinutes} minutes"
                         else -> "Ordered ${formatTime(o.createdAt)}"
                     }, color = Color.White)
                 }
                 if (o.needsPayment) PrimaryButton(if (o.paymentMethod == "online") "Pay ${rupees(o.total)} now" else "Pay ${rupees(o.total)} by UPI", { nav.navigate("pay/${o.id}") }, Modifier.fillMaxWidth())
-                if (problem == null) ErrorText(error)
-                o.vendorOrders.forEach { s -> ShopPart(s) { vm.error.value = null; problem = s } }
+                if (problem == null && returning == null) ErrorText(error)
+                o.vendorOrders.forEach { s -> ShopPart(s, busy, { vm.error.value = null; returning = s }, vm::withdrawReturn, { rating = it }) { vm.error.value = null; problem = s } }
                 if (!o.isOpen) PrimaryButton("Order again", { vm.orderAgain(o.id) { gone -> if (gone.isEmpty()) nav.navigate("cart") else missing = gone } }, Modifier.fillMaxWidth(), busy = busy)
                 Panel {
                     Text("Bill", fontWeight = FontWeight.Bold)
-                    AmountRow("Items", rupees(o.subtotal)); AmountRow("Delivery fee", if (o.deliveryFee == 0) "FREE" else rupees(o.deliveryFee)); AmountRow("Total", rupees(o.total), strong = true)
+                    AmountRow("Items", rupees(o.subtotal)); AmountRow("Delivery fee", if (o.deliveryFee == 0) "FREE" else rupees(o.deliveryFee)); if (o.discount > 0) AmountRow("Coupon ${o.couponCode}", "-" + rupees(o.discount), color = Brand.DeepGreen); AmountRow("Total", rupees(o.total), strong = true)
                     if (o.payable != o.total && o.payable > 0) AmountRow("After changes", rupees(o.payable), strong = true)
                     Text(when (o.paymentMethod) { "cod" -> "Cash on delivery"; "online" -> "Paid online" + (o.payment?.let { " · ${it.utr}" } ?: ""); else -> "UPI" + (o.payment?.let { " · UTR ${it.utr}" } ?: "") }, color = Brand.Muted)
                 }
@@ -108,6 +113,7 @@ fun OrderScreen(nav: NavHostController, vm: OrderVm = viewModel()) {
                     OutlinedButton({ vm.bill { path -> if (!openBill(context, path)) vm.error.value = "No app found to open the bill." } }, Modifier.fillMaxWidth(), enabled = !busy) { Text("Download bill (PDF)") }
                 Panel { Text("Delivery address", fontWeight = FontWeight.Bold); Text("${o.address.recipient}, ${o.address.phone}"); Text(o.address.oneLine, color = Brand.Muted) }
                 if (o.supportPhone.isNotBlank()) OutlinedButton({ context.startActivity(Intent(Intent.ACTION_DIAL, "tel:${o.supportPhone}".toUri())) }, Modifier.fillMaxWidth()) { Icon(Icons.Default.Call, null); Text(" Call support") }
+                if (o.supportWhatsapp.isNotBlank()) OutlinedButton({ if (!openWhatsApp(context, o.supportWhatsapp, "Order ${o.code}: ")) vm.error.value = "No app found to open WhatsApp." }, Modifier.fillMaxWidth()) { Text("WhatsApp support") }
                 val live = o.vendorOrders.filter { it.status != "cancelled" }
                 if (o.paymentStatus != "submitted" && live.isNotEmpty() && live.all { it.status == "placed" || it.status == "awaiting_payment" })
                     TextButton({ confirm = true }, Modifier.fillMaxWidth(), enabled = !busy) { Text("Cancel order", color = Brand.Red) }
@@ -119,7 +125,7 @@ fun OrderScreen(nav: NavHostController, vm: OrderVm = viewModel()) {
 private val steps = listOf("placed", "accepted", "packed", "out_for_delivery", "delivered")
 
 @Composable
-private fun ShopPart(s: ShopOrder, onProblem: () -> Unit) = Panel {
+private fun ShopPart(s: ShopOrder, busy: Boolean, onReturn: () -> Unit, onWithdraw: (Int) -> Unit, onRate: (OrderItem) -> Unit, onProblem: () -> Unit) = Panel {
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) { Text(s.storeName, Modifier.weight(1f), fontWeight = FontWeight.Bold); StatusPill(s.status) }
     if (s.cancelReason.isNotBlank()) Text("Reason: ${s.cancelReason}", color = Brand.Red)
     s.refunds.orEmpty().forEach { if (it.detail.isNotBlank()) Text("Refunded: ${it.detail}", color = Brand.Muted); Text(when (it.status) { "processed" -> "Refund of ${rupees(it.amount)} sent · ref ${it.reference}"; "pending" -> "Refund of ${rupees(it.amount)} is being processed"; else -> "Refund closed: ${it.reference}" }, color = Brand.DeepOrange, fontWeight = FontWeight.SemiBold) }
@@ -128,6 +134,13 @@ private fun ShopPart(s: ShopOrder, onProblem: () -> Unit) = Panel {
             Text("Delivery code", color = Brand.Muted)
             Text(code.toList().joinToString(" "), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
             Text("Tell it to the delivery person only after you have received your order.", style = MaterialTheme.typography.bodySmall)
+        }
+    }
+    s.rider?.let { r ->
+        val context = LocalContext.current
+        Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) { Text("Delivery person", color = Brand.Muted, style = MaterialTheme.typography.bodySmall); Text(r.name, fontWeight = FontWeight.SemiBold) }
+            IconButton({ dial(context, r.phone) }) { Icon(Icons.Default.Call, tr("Call ${r.name}"), tint = Brand.Green) }
         }
     }
     val at = steps.indexOf(s.status)
@@ -144,7 +157,10 @@ private fun ShopPart(s: ShopOrder, onProblem: () -> Unit) = Panel {
             }
         }
     }
-    s.items.forEach { AmountRow("${it.qty} × ${it.name} (${it.unit})", rupees(it.lineTotal)) }
+    s.items.forEach { i ->
+        AmountRow("${i.qty} × ${i.name} (${i.unit})", rupees(i.lineTotal))
+        if (s.status == "delivered" && i.productId > 0) TextButton({ onRate(i) }, contentPadding = PaddingValues(0.dp)) { Text("Rate this product") }
+    }
     s.removals.orEmpty().forEach { Text("Removed by the shop: ${it.qty} × ${it.name} (${rupees(it.amount)}). ${it.reason}", Modifier.padding(top = 4.dp), color = Brand.DeepOrange) }
     s.complaints.orEmpty().forEach { c ->
         Column(Modifier.padding(top = 10.dp).fillMaxWidth().clip(MaterialTheme.shapes.medium).background(Brand.PeachTint).padding(12.dp)) {
@@ -152,6 +168,15 @@ private fun ShopPart(s: ShopOrder, onProblem: () -> Unit) = Panel {
             Text(if (c.status == "open") "We are looking into it and will answer here." else "Answer: ${c.reply}", Modifier.padding(top = 4.dp), color = if (c.status == "open") Brand.Muted else Brand.DeepGreen, fontWeight = FontWeight.SemiBold)
         }
     }
+    s.returns.orEmpty().filter { it.status != "withdrawn" }.forEach { r ->
+        Column(Modifier.padding(top = 10.dp).fillMaxWidth().clip(MaterialTheme.shapes.medium).background(Brand.LeafTint).padding(12.dp)) {
+            Text(returnKind(r.kind), fontWeight = FontWeight.SemiBold); Text(r.items)
+            Text(returnLabel(r.status, r.kind), color = if (r.status == "declined") Brand.Red else Brand.DeepGreen, fontWeight = FontWeight.SemiBold)
+            if (r.reply.isNotBlank()) Text("Answer: ${r.reply}")
+            if (r.status in listOf("requested", "approved")) TextButton({ onWithdraw(r.id) }, enabled = !busy) { Text("I want to keep it") }
+        }
+    }
+    if (s.returnUntil != null && s.returns.orEmpty().none { it.isOpen }) TextButton(onReturn) { Text("Return or replace") }
     if (s.status in steps && s.complaints.orEmpty().none { it.status == "open" }) TextButton(onProblem) { Text("Report a problem") }
 }
 
@@ -168,6 +193,36 @@ private fun ProblemDialog(s: ShopOrder, vm: OrderVm, busy: Boolean, error: Strin
                     Row(Modifier.fillMaxWidth().selectable(kind == k, role = Role.RadioButton) { kind = k }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) { RadioButton(kind == k, null, Modifier.padding(end = 10.dp)); Text(problemLabel(k)) }
                 }
                 Field(detail, { detail = it }, "Tell us more: which product, and what is wrong?", singleLine = false, max = 1000)
+                photo?.let { AsyncImage(it, null, Modifier.height(120.dp).clip(MaterialTheme.shapes.medium)) }
+                OutlinedButton({ pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, Modifier.fillMaxWidth(), enabled = !busy) { Text(if (photo == null) "Add a photo (optional)" else "Change photo") }
+                ErrorText(error)
+            }
+        })
+}
+
+@Composable
+private fun ReturnDialog(s: ShopOrder, vm: OrderVm, busy: Boolean, error: String?, onClose: () -> Unit) {
+    val counts = remember { mutableStateMapOf<Int, Int>() }
+    var kind by remember { mutableStateOf("return") }
+    var detail by remember { mutableStateOf("") }
+    var photo by remember { mutableStateOf<Uri?>(null) }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { if (it != null) photo = it }
+    val chosen = counts.filterValues { it > 0 }.map { ItemQty(it.key, it.value) }
+    AlertDialog({ if (!busy) onClose() }, { TextButton({ vm.requestReturn(s.id, kind, detail.trim(), chosen, photo, onClose) }, enabled = !busy && chosen.isNotEmpty() && detail.isNotBlank()) { Text(if (busy) "Please wait…" else "Send") } },
+        dismissButton = { TextButton(onClose, enabled = !busy) { Text("Go back") } }, title = { Text("Return or replace") }, text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) {
+                s.returnUntil?.let { Text("Possible until ${formatTime(it)}. Keep the product unused, with its tags and packing.", color = Brand.Muted) }
+                listOf("return" to "I want my money back", "replace" to "I want a new one").forEach { (k, label) ->
+                    Row(Modifier.fillMaxWidth().selectable(kind == k, role = Role.RadioButton) { kind = k }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) { RadioButton(kind == k, null, Modifier.padding(end = 10.dp)); Text(label) }
+                }
+                s.items.forEach { i ->
+                    val n = counts[i.id] ?: 0; val left = i.qty - i.refundedQty
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) { Text(i.name); Text(if (!i.isReturnable) "Cannot be returned" else i.unit, color = Brand.Muted, style = MaterialTheme.typography.bodySmall) }
+                        if (i.isReturnable && left > 0) { TextButton({ counts[i.id] = n - 1 }, enabled = n > 0) { Text("−") }; Text("$n", fontWeight = FontWeight.Bold); TextButton({ counts[i.id] = n + 1 }, enabled = n < left) { Text("+") } }
+                    }
+                }
+                Field(detail, { detail = it }, "Why?", singleLine = false, max = 500)
                 photo?.let { AsyncImage(it, null, Modifier.height(120.dp).clip(MaterialTheme.shapes.medium)) }
                 OutlinedButton({ pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, Modifier.fillMaxWidth(), enabled = !busy) { Text(if (photo == null) "Add a photo (optional)" else "Change photo") }
                 ErrorText(error)
@@ -236,7 +291,10 @@ private fun AddressForm(vm: AddressVm, a: Address, pincode: String, onClose: () 
 }
 
 @Composable
-fun ProfileScreen(nav: NavHostController, vm: ProfileVm = viewModel()) {
+fun ProfileScreen(nav: NavHostController, onRide: () -> Unit, vm: ProfileVm = viewModel()) {
+    val rider by vm.store.rider.collectAsStateWithLifecycle()
+    val config by vm.config.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val load by vm.user.state.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
@@ -254,6 +312,10 @@ fun ProfileScreen(nav: NavHostController, vm: ProfileVm = viewModel()) {
                 HorizontalDivider(Modifier.padding(vertical = 6.dp))
                 TextButton({ nav.navigate("addresses") }) { Icon(Icons.Default.LocationOn, null); Text("  Delivery addresses") }
                 TextButton({ nav.openTab("orders") }) { Icon(Icons.Default.ShoppingCart, null); Text("  Your orders") }
+                TextButton({ nav.navigate("wishlist") }) { Icon(Icons.Default.Favorite, null); Text("  Wish list") }
+                if (rider) TextButton(onRide) { Icon(Icons.Default.Place, null); Text("  My deliveries") }
+                config.data?.supportWhatsapp?.takeIf { it.isNotBlank() }?.let { n -> TextButton({ if (!openWhatsApp(context, n, "")) vm.error.value = "No app found to open WhatsApp." }) { Icon(Icons.Default.Email, null); Text("  WhatsApp support") } }
+                config.data?.supportPhone?.takeIf { it.isNotBlank() }?.let { n -> TextButton({ dial(context, n) }) { Icon(Icons.Default.Call, null); Text("  Call support") } }
                 LanguageButton()
                 TextButton({ vm.logout() }) { Text("Log out", color = Brand.Red) }
                 DeleteAccountButton()

@@ -7,7 +7,7 @@ import { ApiError, badRequest } from "../lib/http.js";
 const APP = "com.sukoonmart.customer";
 const RETRY_MINUTES = 15; // later than this, "new order" is no longer news
 
-export interface Note { userId: number; side: "customer" | "shop"; orderId: number; tag: string; title: string; body: string; ring?: boolean }
+export interface Note { userId: number; side: "customer" | "shop" | "rider"; orderId: number; tag: string; title: string; body: string; ring?: boolean }
 /** Call inside the transaction that makes the change; call flushPush() after it. */
 export const notify = (t: Db, n: Note) =>
   t.run("INSERT INTO notifications (user_id, side, order_id, tag, title, body, ring) VALUES ($1,$2,$3,$4,$5,$6,$7)", [n.userId, n.side, n.orderId, n.tag, n.title, n.body, !!n.ring]);
@@ -44,7 +44,7 @@ async function sendTo(k: Keys, token: string, n: Row): Promise<Result> {
   try {
     const { status, text } = await post(k, { message: {
       token, notification: { title: n.title, body: n.body },
-      data: { side: n.side, ...(n.orderId && { orderId: String(n.orderId) }) },
+      data: { side: n.side, ...(n.orderId && { orderId: String(n.orderId) }), ...(n.productId && { productId: String(n.productId) }) },
       android: { priority: "HIGH", ttl: n.ring ? "900s" : "86400s", notification: { channel_id: n.ring ? "new_orders" : "orders", tag: n.tag } },
     } });
     if (status < 300) return "sent";

@@ -6,15 +6,21 @@ import { deleteWithCode, deleteWithPassword, requestDeleteCode } from "../servic
 import { areaList, serve } from "../services/range.js";
 import { STATES, stateFromPincode } from "../lib/gst.js";
 import { f, idParam, notFound } from "../lib/http.js";
-import { login, logout, requestReset, requestSignup, requireUser, resetPassword, sessionHash, signup, USER } from "../services/auth.js";
-import { home, NOT_EXPIRED, PRODUCT_COLUMNS, PRODUCT_DETAILS, productsByIds, searchProducts } from "../services/catalog.js";
+import { login, logout, requestReset, requestSignup, requireUser, resetPassword, sessionHash, signup, USER, userIdOf } from "../services/auth.js";
+import { home, productPage, productsByIds, searchProducts, similarProducts, SORTS } from "../services/catalog.js";
 import { assertMayComplain, complain, complaintBody, complaintPhoto } from "../services/complaints.js";
 import { crashBody, saveCrash } from "../services/crashes.js";
 import { checkPaid, payLink, webhook } from "../services/gateway.js";
+import { offers } from "../services/coupons.js";
 import { billLink } from "../services/invoices.js";
-import { cancelByCustomer, getSettings, loadOrders, placeOrder, quote, submitPayment } from "../services/orders.js";
+import { advance, cancelByCustomer, getSettings, loadOrders, placeOrder, quote, submitPayment } from "../services/orders.js";
 import { checkPhoneCode, sendPhoneCode } from "../services/phone.js";
 import { pushConfig, registerPhone } from "../services/push.js";
+import { assertMayReturn, requestReturn, returnBody, withdrawReturn } from "../services/returns.js";
+import { myReview, reviewBody, reviewsFor, saveReview } from "../services/reviews.js";
+import { riderJobs, riderOrders } from "../services/riders.js";
+import { openSlots, slotChoice } from "../services/slots.js";
+import { mark, marks, wishlist } from "../services/wishlist.js";
 import { imageUpload, savePrivateImage, sendImage } from "../services/storage.js";
 import { accountLimiter, authLimiter, crashLimiter } from "./limits.js";
 
@@ -78,7 +84,7 @@ customer.post("/account/delete", authLimiter, async (req, res) => {
 /** Asked at every start: is this version still good enough? */
 customer.get("/app/config", async (_req, res) => {
   const s = await getSettings();
-  res.json({ minVersion: s.minAppVersion ?? 0, latestVersion: s.latestAppVersion ?? 0 });
+  res.json({ minVersion: s.minAppVersion ?? 0, latestVersion: s.latestAppVersion ?? 0, supportWhatsapp: s.supportWhatsapp, supportPhone: s.supportPhone });
 });
 customer.post("/app/crash", crashLimiter, async (req, res) => { await saveCrash(crashBody.parse(req.body)); res.json({ ok: true }); });
 customer.get("/push/config", async (_req, res) => { res.json(await pushConfig()); });
@@ -103,20 +109,34 @@ customer.get("/categories", async (_req, res) => {
   res.json(await db.many("SELECT id, name, image_url, is_food FROM categories WHERE is_active ORDER BY sort_order, name"));
 });
 customer.get("/home", async (req, res) => { const q = placeQuery.parse(req.query); res.json(await home(q.pincode, pointIn(q))); });
+const price = z.coerce.number().int().min(0).max(100_000_000).optional(); // paise
 customer.get("/products", async (req, res) => {
   const q = placeQuery.extend({
     categoryId: z.coerce.number().int().positive().optional(), vendorId: z.coerce.number().int().positive().optional(),
     q: z.string().trim().max(60).optional(), page: f.page,
+    sort: z.enum(Object.keys(SORTS) as [keyof typeof SORTS]).optional().catch(undefined), brand: z.string().trim().max(60).optional(),
+    minPrice: price, maxPrice: price, minDiscount: z.coerce.number().int().min(0).max(100).optional(), inStock: z.enum(["true", "false"]).transform((v) => v === "true").optional(),
   }).parse(req.query);
   res.json(await searchProducts({ ...q, point: pointIn(q) }));
 });
 customer.get("/products/:id", async (req, res) => {
-  const p = await db.one(
-    `SELECT ${PRODUCT_COLUMNS}, ${PRODUCT_DETAILS} FROM products p JOIN vendors v ON v.id=p.vendor_id JOIN categories c ON c.id=p.category_id
-     WHERE p.id=$1 AND p.is_active AND NOT p.is_deleted AND NOT p.is_blocked AND v.status='approved' AND c.is_active AND ${NOT_EXPIRED}`, [idParam(req)]);
-  if (!p) throw notFound("Product");
-  res.json(p);
+  res.json(await productPage(idParam(req)));
 });
+customer.get("/products/:id/similar", async (req, res) => { const q = placeQuery.parse(req.query); res.json(await similarProducts(idParam(req), q.pincode, pointIn(q))); });
+customer.get("/products/:id/reviews", async (req, res) => { res.json(await reviewsFor(idParam(req), f.page.parse(req.query.page))); });
+customer.get("/products/:id/my-review", requireUser, async (req, res) => { res.json(await myReview(res.locals.user.id, idParam(req))); });
+customer.put("/products/:id/my-review", requireUser, async (req, res) => {
+  await saveReview(res.locals.user.id, idParam(req), reviewBody.parse(req.body));
+  res.json(await myReview(res.locals.user.id, idParam(req)));
+});
+
+/* ---------- wish list and "tell me when it is back" ---------- */
+customer.get("/wishlist", requireUser, async (req, res) => { const q = placeQuery.parse(req.query); res.json(await wishlist(res.locals.user.id, q.pincode, pointIn(q))); });
+customer.get("/me/marks", requireUser, async (_req, res) => { res.json(await marks(res.locals.user.id)); });
+for (const [path, table] of [["wishlist", "wishlist"], ["stock-alerts", "stock_alerts"]] as const) {
+  customer.put(`/${path}/:id`, requireUser, async (req, res) => { await mark(table, res.locals.user.id, idParam(req), true); res.json(await marks(res.locals.user.id)); });
+  customer.delete(`/${path}/:id`, requireUser, async (req, res) => { await mark(table, res.locals.user.id, idParam(req), false); res.json(await marks(res.locals.user.id)); });
+}
 
 /* ---------- addresses ---------- */
 const addressBody = z.object({
@@ -151,15 +171,18 @@ customer.delete("/addresses/:id", requireUser, async (req, res) => {
 const cartItems = z.array(z.object({ productId: z.number().int().positive().max(2147483647), qty: z.number().int().min(1).max(50) }))
   .min(1, "Your cart is empty").max(60)
   .refine((a) => new Set(a.map((i) => i.productId)).size === a.length, "Duplicate items in cart");
+const couponCode = z.string().trim().toUpperCase().max(20).optional();
 customer.post("/cart/quote", async (req, res) => {
-  const b = z.object({ pincode: f.pincode, lat: f.lat, lng: f.lng, items: cartItems }).parse(req.body);
-  res.json(await quote(b.pincode, pointIn(b), b.items));
+  const b = z.object({ pincode: f.pincode, lat: f.lat, lng: f.lng, items: cartItems, couponCode }).parse(req.body);
+  res.json(await quote(b.pincode, pointIn(b), b.items, db, b.couponCode ? { code: b.couponCode, userId: await userIdOf(req) } : undefined));
 });
+/** What can be chosen at checkout besides the address. */
+customer.get("/checkout/options", async (_req, res) => { const [coupons, slots] = await Promise.all([offers(), openSlots()]); res.json({ coupons, slots }); });
 
 async function withUpi(order: Row) {
   const s = await getSettings();
   return {
-    ...order, supportPhone: s.supportPhone,
+    ...order, supportPhone: s.supportPhone, supportWhatsapp: s.supportWhatsapp,
     upi: order.paymentMethod === "upi" && order.status === "awaiting_payment"
       ? { id: s.upiId, name: s.upiName, uri: upiUri(s, order), qrUrl: s.upiQrUrl } : null,
   };
@@ -175,7 +198,7 @@ async function ownOrder(id: number, userId: number): Promise<Row> {
 customer.post("/orders", requireUser, async (req, res) => {
   const b = z.object({
     addressId: z.number().int().positive(), items: cartItems, paymentMethod: z.enum(["cod", "upi", "online"]),
-    expectedTotal: f.paise, idempotencyKey: z.string().min(8).max(64), note: f.optText(200),
+    expectedTotal: f.paise, idempotencyKey: z.string().min(8).max(64), note: f.optText(200), couponCode, slot: slotChoice,
     buyerGstin: f.gstin.default(""), buyerName: f.optText(120), buyerAddress: f.optText(250),
   }).refine((x) => !x.buyerGstin || x.buyerName.length >= 3, "Enter the business name for the GST bill")
     .superRefine((x, c) => {
@@ -249,3 +272,29 @@ customer.post("/orders/:id/problem", requireUser, imageUpload, async (req, res) 
   res.status(201).json(await ownOrder(id, uid));
 });
 customer.get("/problems/:id/photo", requireUser, async (req, res) => { await sendImage(res, await complaintPhoto(idParam(req), { userId: res.locals.user.id }), false); });
+
+
+/* ---------- returning something ---------- */
+customer.post("/orders/:id/return", requireUser, imageUpload, async (req, res) => {
+  const id = idParam(req), uid = res.locals.user.id, b = returnBody.parse(req.body);
+  await assertMayReturn(id, uid, b); // before writing a file
+  await requestReturn(id, uid, b, req.file ? await savePrivateImage(req.file) : null);
+  res.status(201).json(await ownOrder(id, uid));
+});
+customer.post("/orders/:id/return/:returnId/withdraw", requireUser, async (req, res) => {
+  const id = idParam(req), uid = res.locals.user.id;
+  await withdrawReturn(z.coerce.number().int().positive().max(2147483647).parse(req.params.returnId), id, uid);
+  res.json(await ownOrder(id, uid));
+});
+
+/* ---------- delivery people ---------- */
+customer.get("/rider", requireUser, async (_req, res) => { res.json(await riderJobs(res.locals.user.id)); });
+customer.get("/rider/orders", requireUser, async (req, res) => {
+  const q = z.object({ tab: z.enum(["open", "done"]).default("open"), page: f.page }).parse(req.query);
+  res.json(await riderOrders(res.locals.user.id, q.tab === "done", q.page));
+});
+customer.post("/rider/orders/:id/status", requireUser, async (req, res) => {
+  const b = z.object({ status: z.enum(["out_for_delivery", "delivered"]), code: z.string().trim().max(10).nullish() }).parse(req.body);
+  await advance(idParam(req), b.status, "rider", undefined, b.code, res.locals.user.id);
+  res.json({ ok: true });
+});

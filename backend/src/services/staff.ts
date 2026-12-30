@@ -14,11 +14,14 @@ const ALLOWED: Record<Exclude<Role, "owner">, RegExp[]> = {
     /^GET \/(orders|customers|products|categories|settings)$/, /^POST \/orders\/\d+\/invoice$/, /^POST \/vendor-orders\/\d+\/(status|cancel|remove-items)$/,
     /^GET \/problems$/, /^GET \/problems\/\d+\/photo$/, /^POST \/problems\/\d+\/close$/,
     /^(PUT|DELETE) \/products\/\d+$/, /^POST \/products\/\d+\/block$/, /^POST \/(categories|uploads)$/, /^(PUT|DELETE) \/categories\/\d+$/,
+    /^GET \/(riders|returns|reviews|banners)$/, /^GET \/returns\/\d+\/photo$/, /^POST \/returns\/\d+\/(approve|collect|replace|decline)$/, /^POST \/vendor-orders\/\d+\/rider$/,
+    /^POST \/reviews\/\d+\/hide$/, /^POST \/banners$/, /^(PUT|DELETE) \/banners\/\d+$/,
   ],
   accounts: [
     /^GET \/(orders|payments|refunds|vendors|gst|einvoices|commission-bills)$/, /^POST \/orders\/\d+\/invoice$/, /^POST \/vendor-orders\/\d+\/refund$/,
     /^GET \/payments\/\d+\/screenshot$/, /^POST \/payments\/\d+\/review$/, /^POST \/refunds\/\d+\/(resolve|online)$/, /^GET \/problems$/, /^GET \/problems\/\d+\/photo$/, /^POST \/problems\/\d+\/close$/,
     /^GET \/vendors\/\d+\/ledger$/, /^POST \/vendors\/\d+\/settle$/, /^POST \/(gst\/export|einvoices\/file|einvoices\/numbers)$/, /^POST \/commission-bills\/\d+\/link$/,
+    /^GET \/(riders|returns)$/, /^POST \/riders\/\d+\/cash$/, /^GET \/returns\/\d+\/photo$/, /^POST \/returns\/\d+\/(refund|decline)$/,
   ],
 };
 const EVERYONE = /^(GET \/me|POST \/password|POST \/logout)$/;
@@ -44,7 +47,7 @@ export function changes(old: Row, now: Row): Row {
   return Object.fromEntries(Object.keys(now).filter((k) => k !== "updatedAt" && k !== "legalChangedAt" && k in old && !same(old[k], now[k])).map((k) => [k, [old[k] ?? null, now[k] ?? null]]));
 }
 /** The rows whose old and new values are compared by themselves. */
-const EDITED: Record<string, string> = { vendors: "vendors", products: "products", categories: "categories", areas: "delivery_areas", settings: "settings", legal: "settings", staff: "admins" };
+const EDITED: Record<string, string> = { vendors: "vendors", products: "products", categories: "categories", areas: "delivery_areas", settings: "settings", legal: "settings", staff: "admins", coupons: "coupons", banners: "banners", slots: "delivery_slots" };
 const rowOf = async (kind: string, id: number): Promise<Row | null> => {
   const row = EDITED[kind] && await db.one(`SELECT * FROM ${EDITED[kind]} WHERE id=$1`, [id]);
   if (!row) return null;
@@ -59,6 +62,9 @@ const NAME: Record<string, string> = {
   vendors: "SELECT store_name AS n FROM vendors WHERE id=$1", products: "SELECT name AS n FROM products WHERE id=$1", categories: "SELECT name AS n FROM categories WHERE id=$1",
   areas: "SELECT name || ' ' || pincode AS n FROM delivery_areas WHERE id=$1", staff: "SELECT username AS n FROM admins WHERE id=$1",
   problems: "SELECT 'SM' || (100000 + vo.order_id) || ' ' || v.store_name AS n FROM complaints c JOIN vendor_orders vo ON vo.id=c.vendor_order_id JOIN vendors v ON v.id=vo.vendor_id WHERE c.id=$1",
+  coupons: "SELECT code AS n FROM coupons WHERE id=$1", banners: "SELECT title AS n FROM banners WHERE id=$1", slots: "SELECT to_char(start_time,'HH24:MI') || '-' || to_char(end_time,'HH24:MI') AS n FROM delivery_slots WHERE id=$1",
+  reviews: "SELECT p.name AS n FROM reviews r JOIN products p ON p.id=r.group_id WHERE r.id=$1", riders: "SELECT 'Delivery person #' || id AS n FROM riders WHERE id=$1",
+  returns: "SELECT 'SM' || (100000 + vo.order_id) || ' ' || v.store_name AS n FROM returns r JOIN vendor_orders vo ON vo.id=r.vendor_order_id JOIN vendors v ON v.id=vo.vendor_id WHERE r.id=$1",
   ranges: "SELECT v.store_name AS n FROM range_requests r JOIN vendors v ON v.id=r.vendor_id WHERE r.id=$1",
 };
 export const record = (adminId: number, action: string, target = "", detail: Row = {}) =>

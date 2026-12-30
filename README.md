@@ -131,6 +131,17 @@ Order states: `awaiting_payment > placed > accepted > packed > out_for_delivery 
 - When a shop sends an order out, the customer gets a 4-digit code in the app and in the notification. The shop must enter it to mark the order delivered. Each shop in an order has its own code, and the shop's app is never sent it.
 - After 5 wrong codes the shop cannot finish the order. You see the code under **Orders**, and can mark the order delivered without it; the order's history says so.
 
+## Shop features
+
+- **Sizes and colours**: each size or colour is its own product with its own price and stock. In the app: open a product, then **Add another size or colour**. Customers see them together on one page.
+- **Coupons** (admin): Sukoon Mart pays the discount. The shop's bill, commission and earnings stay the same.
+- **Delivery times** (admin): customers choose one for today, tomorrow or the day after. Without any, everything comes as soon as possible. The shop must still accept in time.
+- **Delivery people**: a shop adds its own in the app (My shop), you add yours in the admin panel. The person needs a customer account first; then **My deliveries** appears in their app. Cash on delivery is counted until it is marked as received.
+- **Returns**: off until you set the days in **Settings**. Untick "can be returned" for a category such as food. The shop approves and collects; only the admin can decline or refund.
+- **Reviews**: only after delivery. The admin can hide one.
+- **Banners** (admin), **WhatsApp support** (number in Settings), **wish list** and **"tell me when it is back"** (needs Firebase for the message).
+- **Excel upload** (app, Products): `.xlsx` or `.csv`, checked before anything is saved. The category names must exist already.
+
 ## Online payment, SMS codes and cash limits
 
 - **Online payment**: enter your Razorpay keys under **Online payment & SMS**. The customer pays on Razorpay's page in the browser. The server asks Razorpay itself whether the money came, so a faked message changes nothing; the webhook only makes it faster. An order paid after it was cancelled goes to **Refunds**, where **Refund online** sends the money back.

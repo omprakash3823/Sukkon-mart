@@ -5,10 +5,13 @@ import { badRequest, conflict, f, idParam, notFound } from "../lib/http.js";
 import { requireApprovedVendor, requireUser, requireVendor } from "../services/auth.js";
 import { complaintPhoto } from "../services/complaints.js";
 import { billLink, chargesGst, commissionBillLink, commissionBills } from "../services/invoices.js";
-import { advance, cancelVendorOrder, getSettings, removeBody, removeItems } from "../services/orders.js";
+import { advance, cancelVendorOrder, getSettings, removeBody, removeItems, RETURNS } from "../services/orders.js";
 import { acceptRange, applyForRange, rangeOf, setDeliveryKm, stopRange, withReach } from "../services/range.js";
-import { createProduct, deleteProduct, productBody, updateProduct, VENDOR_PRODUCT } from "../services/products.js";
-import { imageUpload, savePublicImage, sendImage } from "../services/storage.js";
+import { importProducts } from "../services/productImport.js";
+import { createProduct, deleteProduct, newProductBody, productBody, updateProduct, VENDOR_PRODUCT } from "../services/products.js";
+import { finishReplacement, moveReturn, returnPhoto } from "../services/returns.js";
+import { addRider, assignBody, assignRider, cashBody, riderBody, riderChange, riderList, setRiderActive, takeCash } from "../services/riders.js";
+import { imageUpload, savePublicImage, sendImage, sheetUpload } from "../services/storage.js";
 
 export const vendor = Router();
 vendor.use(requireUser);
@@ -134,10 +137,15 @@ vendor.get("/products", async (_req, res) => {
   res.json(await db.many(`SELECT ${VENDOR_PRODUCT} FROM products WHERE vendor_id=$1 AND NOT is_deleted ORDER BY name, id`, [res.locals.vendor.id]));
 });
 vendor.post("/products", requireApprovedVendor, async (req, res) => {
-  res.status(201).json(await createProduct(res.locals.vendor.id, productBody.parse(req.body)));
+  res.status(201).json(await createProduct(res.locals.vendor.id, newProductBody.parse(req.body)));
 });
 vendor.put("/products/:id", requireApprovedVendor, async (req, res) => {
   res.json(await updateProduct(idParam(req), res.locals.vendor.id, productBody.parse(req.body)));
+});
+/** The file is sent twice: first with check=true to see what would happen, then to save it. */
+vendor.post("/products/import", requireApprovedVendor, sheetUpload, async (req, res) => {
+  if (!req.file) throw badRequest("no_file", "Please choose a file");
+  res.json(await importProducts(res.locals.vendor.id, req.file.buffer, req.query.check === "true"));
 });
 /** Adjusts by a delta so a sale that happens meanwhile is not overwritten. */
 vendor.post("/products/:id/stock", requireApprovedVendor, async (req, res) => {
@@ -159,7 +167,8 @@ vendor.post("/uploads", requireApprovedVendor, imageUpload, async (req, res) => 
 /* ---------- orders: unpaid UPI orders stay hidden until the admin verifies payment ---------- */
 const ORDER_SQL = `SELECT vo.*, 'SM' || (100000 + o.id) AS code, o.address, o.note, o.buyer_gstin, o.buyer_name, o.payment_method, o.payment_status,
     CASE WHEN o.payment_method='cod' THEN vo.total ELSE 0 END AS collect_cash,
-    (vo.delivery_code IS NOT NULL AND (SELECT delivery_code_enabled FROM settings)) AS needs_code,
+    (vo.delivery_code IS NOT NULL AND (SELECT delivery_code_enabled FROM settings)) AS needs_code, o.slot_start, o.slot_end, o.coupon_code, ${RETURNS} AS returns,
+    (SELECT json_build_object('id', d.id, 'name', d.name, 'phone', du.phone, 'own', d.vendor_id IS NOT NULL) FROM riders d JOIN users du ON du.id=d.user_id WHERE d.id=vo.delivery_partner_id) AS rider,
     (SELECT json_agg(i ORDER BY i.id) FROM order_items i WHERE i.vendor_order_id = vo.id) AS items,
     (SELECT json_agg(m ORDER BY m.id) FROM order_removals m WHERE m.vendor_order_id = vo.id) AS removals,
     (SELECT json_agg(c ORDER BY c.id) FROM (SELECT id, kind, detail, status, reply, created_at, photo IS NOT NULL AS has_photo FROM complaints WHERE vendor_order_id = vo.id) c) AS complaints
@@ -200,4 +209,24 @@ vendor.post("/orders/:id/cancel", async (req, res) => {
   const { reason } = z.object({ reason: f.text("Reason", 200) }).parse(req.body);
   await cancelVendorOrder(idParam(req), "vendor", reason, res.locals.vendor.id);
   res.json(await oneOrder(res.locals.vendor.id, idParam(req)));
+});
+
+
+/* ---------- the shop's own delivery people ---------- */
+const riders = async (res: Response) => { res.json(await riderList(res.locals.vendor.id)); };
+vendor.get("/riders", async (_req, res) => { await riders(res); });
+vendor.post("/riders", requireApprovedVendor, async (req, res) => { await addRider(res.locals.vendor.id, riderBody.parse(req.body)); await riders(res); });
+vendor.post("/riders/:id/active", async (req, res) => { await setRiderActive(idParam(req), res.locals.vendor.id, riderChange.parse(req.body).isActive); await riders(res); });
+vendor.post("/riders/:id/cash", async (req, res) => { await takeCash(idParam(req), res.locals.vendor.id, cashBody.parse(req.body).amount); await riders(res); });
+vendor.post("/orders/:id/rider", async (req, res) => {
+  await assignRider(idParam(req), assignBody.parse(req.body).riderId, res.locals.vendor.id);
+  res.json(await oneOrder(res.locals.vendor.id, idParam(req)));
+});
+
+/* ---------- returns ---------- */
+vendor.get("/returns/:id/photo", async (req, res) => { await sendImage(res, await returnPhoto(idParam(req), res.locals.vendor.id), false); });
+vendor.post("/returns/:id/status", async (req, res) => {
+  const { status } = z.object({ status: z.enum(["approved", "collected", "done"]) }).parse(req.body), id = idParam(req);
+  if (status === "done") await finishReplacement(id, res.locals.vendor.id); else await moveReturn(id, status, res.locals.vendor.id);
+  res.json({ ok: true });
 });

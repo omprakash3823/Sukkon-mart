@@ -45,7 +45,9 @@ export const PAGES: Record<string, Page> = {
     "<b>Delivery details:</b> the names, phone numbers and addresses you save, and notes you add to an order.",
     "<b>Location:</b> only when you press the location button and allow it. We use it to fill in your address and to find shops near enough to deliver. It is saved together with an address you save. We never follow your location in the background.",
     "<b>Orders and payments:</b> what you ordered, the amounts and refunds. For UPI also the transaction number (UTR) and the payment screenshot, if you add one. When you pay online, Razorpay takes the payment and tells us its number and whether it succeeded. We never see your UPI PIN, card or bank login.",
-    "<b>Problems you report:</b> what you write and the photo you add, if any.",
+    "<b>Problems and returns:</b> what you write and the photo you add, if any.",
+    "<b>Reviews, wish list and stock alerts:</b> the stars and text you give a product, and the products you save or want to hear about.",
+    "<b>Delivery people:</b> name, mobile number, the orders delivered and the cash collected and handed over.",
     "<b>Business purchases:</b> your GSTIN, business name and address, if you ask for a GST bill.",
     "<b>Notifications:</b> a number that identifies the app on your phone, so that we can send order updates.",
     "<b>Shops:</b> the shop's and owner's name, address, location, GST and FSSAI numbers, the UPI ID for payouts, products, and records of sales, charges and settlements.",
@@ -55,6 +57,8 @@ export const PAGES: Record<string, Page> = {
 <h2>Why we use it</h2>${ul("To run your account and send login codes by email.", "To deliver your orders, take payments and make refunds.", "To send order updates and answer your questions.", "To make bills and keep the accounts that tax law requires.", "To prevent misuse and keep accounts safe.")}
 <h2>Who sees it</h2>${ul(
     "<b>The shops you order from</b> see the name, phone number, address, items and note of that order, so they can deliver it, and a problem you report about it with its photo. The bill shows your name, phone number and address, and your GSTIN if you gave one.",
+    "<b>The delivery person</b> sees the name, phone number, address, items and note of the order while they deliver it. You see their name and phone number while your order is on its way.",
+    "<b>Everyone</b> can read a review, with your first name.",
     "<b>Customers</b> see a shop's name. For food they also see its FSSAI number. Its bills also show the owner's name, address and GST number.",
     "<b>Companies that work for us</b>: the hosting company that runs our server and database, the company that sends our emails, Google (Firebase) for notifications, Razorpay for online payments and refunds, and MSG91 for SMS codes. Your phone's own address service, usually Google's, turns your location into an address. They may process data outside India.",
     "<b>Your UPI app and bank</b>, when you pay by UPI. Their own privacy policies apply.",
@@ -62,7 +66,7 @@ export const PAGES: Record<string, Page> = {
 <h2>How long we keep it</h2>${ul(
     "Your account, addresses and order details: until you delete your account.",
     "Bills and records of orders and payments: as long as tax law requires. For GST that is at least 72 months after the due date of the annual return for that year. Bills keep the name, phone number and address printed on them, even after you delete your account.",
-    "Problems you report and their photos: until you delete your account. SMS codes: 2 days. Crash reports: 90 days after the last time.",
+    "Problems, returns and their photos, reviews, wish list and stock alerts: until you delete your account. SMS codes: 2 days. Crash reports: 90 days after the last time.",
     "Notifications waiting to be sent: 7 days. A login on a phone: at most 60 days, or until you log out.",
     "Backup copies of our database may still contain deleted data until they are replaced.")}
 <h2>How we protect it</h2>
@@ -86,6 +90,8 @@ export const PAGES: Record<string, Page> = {
     "Your order is a request to buy. The sale is agreed when the shop accepts it.",
     "A shop can decline an order or remove an item that is not available. You then pay less, or get that money back.",
     "Product pictures are examples. Check the label on the pack for ingredients, allergens and the use-by date.",
+    "A coupon works only within the conditions shown with it. If part of the order is cancelled or returned, the coupon counts for what is left.",
+    "Reviews must be honest and about the product. We may hide a review that is insulting, false or advertising.",
     "If a price is clearly a mistake, the shop may cancel the order and you get all your money back.")}
 <h2>Payment</h2>${ul(c.s.codEnabled && "<b>Cash on delivery:</b> pay the exact amount when the order arrives.",
     c.s.upiEnabled && `<b>UPI:</b> pay the amount shown and enter the transaction number (UTR). The shop gets your order after we have checked the payment. An order that is not paid within ${plural(esc(c.s.paymentWindowMinutes), "minute")} is cancelled.`,
@@ -116,11 +122,12 @@ export const PAGES: Record<string, Page> = {
     (c.s.upiEnabled || c.s.onlineEnabled) && `A UPI or online order that is not paid within ${plural(esc(c.s.paymentWindowMinutes), "minute")} is cancelled by itself.`)}
 <h2>When you get money back</h2>${ul(
     "The order was cancelled after you paid: the full amount, including the delivery fee.",
-    "An item was not available and you had already paid: the price of that item.",
+    "An item was not available and you had already paid: what you paid for that item, after any coupon.",
     "Something arrived wrong, damaged, spoiled, past its use-by date or not as described, or did not arrive: the price of those items. If the whole order is refunded, also the delivery fee.")}
 <h2>Reporting a problem</h2>
 <p>Check your order when it arrives. Open the order in the app and press <b>Report a problem</b>, or contact ${c.support}, within ${plural(c.v("reportProblemHours"), "hour")} of delivery. Add a photo if you can. We answer in the app. Keep the product until we have answered. This time helps us check quickly; it does not limit your rights by law.</p>
-<p>Because most products are food and daily goods, we can't take back something that is in order because you changed your mind.</p>
+${c.s.returnDays ? `<h2>Returns and replacements</h2><p>You can ask to return or replace a product within ${plural(esc(c.s.returnDays), "day")} of delivery. Open the order in the app and press <b>Return or replace</b>. The product must be unused, with its tags and packing. The shop collects it. After that you get your money back or a new one. The delivery fee is not refunded. Food and other products that the app shows as not returnable can only be reported as a problem.</p>`
+    : "<p>Because most products are food and daily goods, we can't take back something that is in order because you changed your mind.</p>"}
 <h2>How refunds are paid</h2>${ul(
     `We pay within ${plural(c.v("refundDays"), "working day")} after the refund is approved. Your bank may need extra time to show it.`,
     "If you paid by UPI, we send the money to the account you paid from, or another UPI ID that you confirm. If you paid in cash, we ask for your UPI ID.",
@@ -132,6 +139,7 @@ export const PAGES: Record<string, Page> = {
     "We deliver in the areas you can choose in the app. Enter your pincode to see if we reach you and which shops do.",
     "The delivery fee, minimum order and expected time depend on your area. The app shows them before you order.",
     "The time is an estimate, not a promise. Weather, traffic or a busy shop can delay an order. The app shows each step.",
+    "If the app offers delivery times, you can choose one. We do our best to arrive within it.",
     "Each shop delivers its own part, so an order from two shops can arrive in two deliveries.",
     c.s.deliveryCodeEnabled && "The app shows a 4-digit code for your order. Give it to the delivery person only when you have received your order.",
     "Make sure someone can receive the order and answer the phone. If nobody can be reached, the shop may cancel the order.",

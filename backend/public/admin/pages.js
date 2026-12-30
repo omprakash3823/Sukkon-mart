@@ -43,11 +43,11 @@ function salesChart(daily) {
 }
 async function dashboard() {
   const d = await api.get("/dashboard"), stat = (t, v, c = "") => h("div", { className: `stat ${c}` }, h("span", {}, t), h("b", {}, v));
-  if (me.role === "orders") return [head("Dashboard"), h("div", { className: "stats" }, stat("Orders today", d.ordersToday), stat("Open orders", d.openOrders), stat("Not accepted in time", d.lateOrders), stat("Problems to answer", d.problemsOpen))];
+  if (me.role === "orders") return [head("Dashboard"), h("div", { className: "stats" }, stat("Orders today", d.ordersToday), stat("Open orders", d.openOrders), stat("Not accepted in time", d.lateOrders), stat("Problems to answer", d.problemsOpen), stat("Returns open", d.returnsOpen))];
   return [head("Dashboard"),
-    h("div", { className: "stats" }, stat("My commission", inr(d.commission), "hero"), stat("Total sales (delivered)", inr(d.totalSales)), stat("My store sales", inr(d.ownStoreSales)), stat("Vendor earnings", inr(d.vendorEarnings)), stat("Delivery fees", inr(d.deliveryFees)), stat("Long-distance charges", inr(d.rangeFees))),
+    h("div", { className: "stats" }, stat("My commission", inr(d.commission), "hero"), stat("Total sales (delivered)", inr(d.totalSales)), stat("My store sales", inr(d.ownStoreSales)), stat("Vendor earnings", inr(d.vendorEarnings)), stat("Delivery fees", inr(d.deliveryFees)), stat("Long-distance charges", inr(d.rangeFees)), stat("Paid for coupons", inr(d.couponCost))),
     h("div", { className: "card" }, h("h2", {}, "Delivered sales, last 14 days"), salesChart(d.daily)),
-    h("div", { className: "stats" }, stat("Orders today", d.ordersToday), stat("Open orders", d.openOrders), stat("Not accepted in time", d.lateOrders), stat("Payments to verify", d.paymentsToVerify), stat("Refunds pending", d.refundsPending), stat("Problems to answer", d.problemsOpen), stat("Vendors to approve", d.vendorsPending), stat("Long-distance requests", d.rangesPending), stat("Customers", d.customers))];
+    h("div", { className: "stats" }, stat("Orders today", d.ordersToday), stat("Open orders", d.openOrders), stat("Not accepted in time", d.lateOrders), stat("Payments to verify", d.paymentsToVerify), stat("Refunds pending", d.refundsPending), stat("Problems to answer", d.problemsOpen), stat("Returns open", d.returnsOpen), stat("Vendors to approve", d.vendorsPending), stat("Long-distance requests", d.rangesPending), stat("Customers", d.customers))];
 }
 
 /** Refund everything that is left, or only some items. The bill, commission, GST and TCS are corrected by the server. */
@@ -77,6 +77,14 @@ function removeDialog(v, draw) {
   });
 }
 
+/** Gives an order to a delivery person of Sukoon Mart, or of the shop itself. */
+async function riderDialog(v, draw) {
+  const people = await api.get(`/riders?vendorId=${v.vendorId}`);
+  if (!people.length) throw new Error("Nobody to choose from. Add someone under Delivery people first.");
+  formDialog(`Who delivers for ${v.storeName}?`, [{ name: "riderId", label: "Delivery person", type: "select", value: v.rider?.id ?? "", options: [["", "Nobody chosen"], ...people.map((p) => [p.id, `${p.name} (${p.ofShop ? "the shop's own" : "Sukoon Mart"}, ${p.openOrders} open)`])] }],
+    "Save", (b) => api.post(`/vendor-orders/${v.id}/rider`, { riderId: b.riderId ? Number(b.riderId) : null }).then(done("Saved. They see it in the app.", draw)));
+}
+
 /* ---------- orders ---------- */
 const NEXT = { placed: "accepted", accepted: "packed", packed: "out_for_delivery", out_for_delivery: "delivered" };
 const PAID = { cod: "Cash on delivery", online: "Online", upi: "UPI" }, howPaid = (o) => o.paymentMethod === "cod" ? PAID.cod : `${PAID[o.paymentMethod]} ${o.paymentStatus}`;
@@ -86,13 +94,14 @@ const reason = (title, yes, fn) => formDialog(title, [{ name: "reason", label: "
 const orders = list({
   title: "Orders", path: "/orders", search: "Order no. or full mobile", statuses: ["late", "awaiting_payment", "placed", "accepted", "packed", "out_for_delivery", "delivered", "cancelled", "refunded"],
   render: (rows, draw) => rows.length ? h("div", {}, rows.map((o) => h("article", { className: "order" },
-    h("header", {}, h("div", {}, h("b", {}, o.code), " ", pill(o.status), h("div", { className: "muted" }, `${when(o.createdAt)} · ${o.address.recipient}, ${o.address.phone}`), h("div", { className: "muted" }, `${o.address.line1}, ${o.address.landmark ? o.address.landmark + ", " : ""}${o.address.city} ${o.address.pincode} `, o.address.line1 && mapLink(o.address)), o.buyerGstin && h("div", { className: "muted" }, `GST bill for ${o.buyerName}, ${o.buyerGstin}`), o.note && h("div", {}, `Note: ${o.note}`)),
-      h("div", {}, h("b", {}, inr(o.total)), " ", pill(o.paymentStatus, howPaid(o)), h("div", { className: "muted" }, `Items ${inr(o.subtotal)} + delivery ${inr(o.deliveryFee)}`),
+    h("header", {}, h("div", {}, h("b", {}, o.code), " ", pill(o.status), h("div", { className: "muted" }, `${when(o.createdAt)} · ${o.address.recipient}, ${o.address.phone}`), h("div", { className: "muted" }, `${o.address.line1}, ${o.address.landmark ? o.address.landmark + ", " : ""}${o.address.city} ${o.address.pincode} `, o.address.line1 && mapLink(o.address)), o.buyerGstin && h("div", { className: "muted" }, `GST bill for ${o.buyerName}, ${o.buyerGstin}`), o.slotStart && h("div", {}, h("b", {}, `Deliver ${when(o.slotStart)} to ${new Date(o.slotEnd).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}`)), o.note && h("div", {}, `Note: ${o.note}`)),
+      h("div", {}, h("b", {}, inr(o.total)), " ", pill(o.paymentStatus, howPaid(o)), h("div", { className: "muted" }, `Items ${inr(o.subtotal)} + delivery ${inr(o.deliveryFee)}${o.discount ? ` − coupon ${o.couponCode} ${inr(o.discount)}` : ""}`),
         o.vendorOrders.some((v) => ["out_for_delivery", "delivered"].includes(v.status) || v.bills.length) && button("Bill PDF", async () => openFile((await api.post(`/orders/${o.id}/invoice`)).path)))),
     o.vendorOrders.map((v) => h("section", { className: "part" },
-      h("div", {}, h("b", {}, v.storeName), " ", pill(v.status), v.status === "placed" && v.lateAt && [" ", pill("late", "Not accepted yet"), h("div", { className: "muted" }, `Call the shop: ${v.storePhone}${v.acceptBy ? ` · cancels by itself at ${when(v.acceptBy)}` : ""}`)], h("ul", {}, v.items.map((i) => h("li", {}, `${i.name} (${i.unit}) × ${i.qty} = ${inr(i.lineTotal)}${i.refundedQty ? ` · ${i.refundedQty} refunded` : ""}`))), v.removals?.length > 0 && h("div", { className: "muted" }, `Removed: ${v.removals.map((m) => `${m.qty} × ${m.name}`).join(", ")}`), v.status === "out_for_delivery" && v.deliveryCode && h("div", { className: "muted" }, `Delivery code: ${v.deliveryCode}${v.deliveryCodeTries ? ` · ${v.deliveryCodeTries} wrong ${v.deliveryCodeTries === 1 ? "try" : "tries"}` : ""}`), v.cancelReason && h("div", { className: "muted" }, `Reason: ${v.cancelReason}`), v.complaints?.map((c) => h("div", { className: c.status === "open" ? "error" : "muted" }, `Problem (${label(c.status).toLowerCase()}): ${PROBLEM[c.kind]}. ${c.detail}`)), v.bills.length > 0 && h("div", { className: "muted" }, `Bills: ${v.bills.join(", ")}`)),
+      h("div", {}, h("b", {}, v.storeName), " ", pill(v.status), v.status === "placed" && v.lateAt && [" ", pill("late", "Not accepted yet"), h("div", { className: "muted" }, `Call the shop: ${v.storePhone}${v.acceptBy ? ` · cancels by itself at ${when(v.acceptBy)}` : ""}`)], h("ul", {}, v.items.map((i) => h("li", {}, `${i.name} (${i.unit}) × ${i.qty} = ${inr(i.lineTotal)}${i.refundedQty ? ` · ${i.refundedQty} refunded` : ""}`))), v.removals?.length > 0 && h("div", { className: "muted" }, `Removed: ${v.removals.map((m) => `${m.qty} × ${m.name}`).join(", ")}`), v.status === "out_for_delivery" && v.deliveryCode && h("div", { className: "muted" }, `Delivery code: ${v.deliveryCode}${v.deliveryCodeTries ? ` · ${v.deliveryCodeTries} wrong ${v.deliveryCodeTries === 1 ? "try" : "tries"}` : ""}`), v.rider && h("div", { className: "muted" }, `Delivery: ${v.rider.name}, ${v.rider.phone}`), v.returns?.map((x) => h("div", { className: "muted" }, `${x.kind === "replace" ? "Replacement" : "Return"} (${label(x.status)}): ${x.items}`)), v.cancelReason && h("div", { className: "muted" }, `Reason: ${v.cancelReason}`), v.complaints?.map((c) => h("div", { className: c.status === "open" ? "error" : "muted" }, `Problem (${label(c.status).toLowerCase()}): ${PROBLEM[c.kind]}. ${c.detail}`)), v.bills.length > 0 && h("div", { className: "muted" }, `Bills: ${v.bills.join(", ")}`)),
       h("div", {}, h("div", { className: "muted" }, `Commission ${pct(v.commissionBps)}: ${inr(v.commission)}${v.commissionGst ? ` + GST ${inr(v.commissionGst)}` : ""} · Vendor earns ${inr(v.vendorEarning)}`), actions(
         may("orders") && NEXT[v.status] && button(`Mark ${label(NEXT[v.status]).toLowerCase()}`, () => api.post(`/vendor-orders/${v.id}/status`, { status: NEXT[v.status] }).then(done("Order updated", draw))),
+        may("orders") && ["accepted", "packed", "out_for_delivery"].includes(v.status) && button(v.rider ? "Change delivery person" : "Delivery person", () => riderDialog(v, draw)),
         may("orders") && (NEXT[v.status] || v.status === "awaiting_payment") && button("Cancel", () => reason(v.status === "awaiting_payment" ? "Cancel the whole order" : `Cancel ${v.storeName} part`, "Cancel order", (b) => api.post(`/vendor-orders/${v.id}/cancel`, b).then(done("Order cancelled", draw))), "small danger"),
         may("orders") && ["placed", "accepted", "packed"].includes(v.status) && button("Remove item", () => removeDialog(v, draw)),
         may("accounts") && v.status === "delivered" && button("Refund", () => refundDialog(v, draw), "small danger")))))))) : h("div", { className: "scroll empty" }, "No orders found"),
@@ -130,6 +139,42 @@ const problems = list({
         c.status === "open" && button("Solved", close(c, "solved", "Solved", ""), "small primary"), c.status === "open" && button("Decline", close(c, "declined", "Decline", ""), "small danger"))],
     ], rows, "No problems reported");
   },
+});
+
+/* ---------- returns ---------- */
+const returns = list({
+  title: "Returns", path: "/returns", statuses: ["requested", "approved", "collected", "done", "declined", "withdrawn"],
+  render: (rows, draw) => {
+    const go = (r, path, msg) => () => api.post(`/returns/${r.id}/${path}`).then(done(msg, draw));
+    return table([
+      ["Order", (r) => [h("b", {}, r.orderCode), h("small", {}, when(r.createdAt))]], ["Customer", (r) => [r.name || "No name", h("small", {}, r.phone)]], ["Shop", (r) => [r.storeName, h("small", {}, r.storePhone)]],
+      ["What", (r) => [h("b", {}, r.kind === "replace" ? "Wants a new one" : "Wants money back"), h("small", {}, r.items), h("small", {}, r.detail)]],
+      ["Status", (r) => [pill({ requested: "pending", approved: "submitted", collected: "submitted", done: "solved", declined: "declined", withdrawn: "" }[r.status], label(r.status)), r.reply && h("small", {}, r.reply)]],
+      ["", (r) => actions(r.hasPhoto && button("Photo", async () => { const url = await api.blobUrl(`/returns/${r.id}/photo`); dialog(r.orderCode, h("img", { src: url, className: "shot", alt: "Photo from the customer" })).addEventListener("close", () => URL.revokeObjectURL(url)); }),
+        may("orders") && r.status === "requested" && button("Approve", go(r, "approve", "Approved. The shop collects it."), "small primary"),
+        may("orders") && r.status === "approved" && button("Collected", go(r, "collect", "Saved"), "small primary"),
+        may("orders") && r.status === "collected" && r.kind === "replace" && button("New one given", go(r, "replace", "Finished"), "small primary"),
+        may("accounts") && r.status === "collected" && r.kind === "return" && button("Create refund", () => confirmDialog("Give the money back?", `For ${r.items}. The refund is then waiting under Refunds.`, "Create refund", go(r, "refund", "Added to Refunds. Now send the money there.")), "small primary"),
+        ["requested", "approved", "collected"].includes(r.status) && button("Decline", () => formDialog(`Decline: ${r.orderCode}`, [{ name: "reply", label: "Reason (shown to the customer)", required: true }], "Decline", (b) => api.post(`/returns/${r.id}/decline`, b).then(done("Answer sent", draw))), "small danger"))],
+    ], rows, "No returns. Customers can ask for one when you fill in Days to return under Settings.");
+  },
+});
+
+/* ---------- delivery people ---------- */
+async function riders(reload) {
+  const rows = await api.get("/riders");
+  return [head("Delivery people", may() && button("Add person", () => formDialog("Add delivery person", [{ name: "name", label: "Name (customers see it)", required: true }, { name: "phone", label: "Mobile number", required: true, help: "They first sign up in the Sukoon Mart app with this number. Deliveries then appear in their app." }], "Add", (b) => api.post("/riders", b).then(done("Added", reload))), "primary")),
+    h("p", { className: "muted" }, "These people work for you and can deliver for every shop. Shops add their own people in the app. Choose who delivers under Orders. Cash that your people collect on delivery is money you hold, so the shop's share is added to what you owe it."),
+    table([["Name", (r) => [h("b", {}, r.name), h("small", {}, r.phone)]], ["Status", (r) => pill(r.isActive ? "active" : "blocked", r.isActive ? "Active" : "Switched off")], ["Open orders", (r) => r.openOrders, true], ["Delivered", (r) => r.delivered, true], ["Cash with them", (r) => inr(r.cash), true],
+      ["", (r) => actions(may("accounts") && r.cash > 0 && button("Cash received", () => formDialog(`Cash from ${r.name}`, [{ name: "amount", label: "Amount (₹)", type: "money", value: r.cash, required: true }], "Save", (b) => api.post(`/riders/${r.id}/cash`, b).then(done("Saved", reload))), "small primary"),
+        may() && button(r.isActive ? "Switch off" : "Switch on", () => api.post(`/riders/${r.id}/active`, { isActive: !r.isActive }).then(done("Saved", reload))))]], rows, "Nobody yet")];
+}
+
+/* ---------- reviews ---------- */
+const reviews = list({
+  title: "Reviews", path: "/reviews", search: "Product or shop", statuses: ["shown", "hidden"],
+  render: (rows, draw) => table([["Product", (r) => [h("b", {}, r.product), h("small", {}, r.storeName)]], ["Customer", (r) => [r.name || "No name", h("small", {}, r.phone)]], ["Review", (r) => [h("b", {}, `${r.rating} of 5`), r.body && h("small", {}, r.body)]], ["When", (r) => when(r.updatedAt)], ["Status", (r) => pill(r.isHidden ? "hidden" : "active", r.isHidden ? "Hidden" : "Shown")],
+    ["", (r) => actions(button(r.isHidden ? "Show" : "Hide", () => api.post(`/reviews/${r.id}/hide`, { hidden: !r.isHidden }).then(done("Saved", draw))))]], rows, "No reviews yet"),
 });
 
 /* ---------- vendors ---------- */
@@ -205,11 +250,11 @@ const ranges = list({
 const products = list({
   title: "Products", path: "/products", search: "Product or shop",
   render: (rows, draw) => table([
-    ["", (p) => p.imageUrl && h("img", { src: p.imageUrl, alt: "" })], ["Product", (p) => [h("b", {}, p.name), h("small", {}, `${p.unit} · ${p.categoryName}`)]], ["Shop", (p) => p.storeName],
+    ["", (p) => p.imageUrl && h("img", { src: p.imageUrl, alt: "" })], ["Product", (p) => [h("b", {}, p.name), h("small", {}, `${[p.brand, p.color, p.unit, p.categoryName].filter(Boolean).join(" · ")} · #${p.id}`)]], ["Shop", (p) => p.storeName],
     ["Status", (p) => p.isBlocked ? pill("blocked") : p.expiresOn && p.expiresOn < new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10) ? pill("hidden", "Expired") : p.isActive ? pill("active") : pill("hidden")], ["Price", (p) => [inr(p.price), p.price < p.mrp && h("small", {}, `MRP ${inr(p.mrp)}`)], true], ["GST", (p) => p.gstBps == null ? "Not set" : [pct(p.gstBps), h("small", {}, p.hsn && `HSN ${p.hsn}`)], true], ["Stock", (p) => p.stock, true],
     ["", (p) => actions(
       button("Edit", async () => { const cats = await api.get("/categories"), { gstRates } = await api.get("/settings"); formDialog(`Edit ${p.name}`, [
-        { name: "name", label: "Name", value: p.name, required: true }, { name: "categoryId", label: "Category", type: "select", numeric: true, value: p.categoryId, options: cats.map((c) => [c.id, c.name]) }, { name: "unit", label: "Unit / size", value: p.unit, required: true },
+        { name: "name", label: "Name", value: p.name, required: true }, { name: "categoryId", label: "Category", type: "select", numeric: true, value: p.categoryId, options: cats.map((c) => [c.id, c.name]) }, { name: "unit", label: "Unit / size", value: p.unit, required: true }, { name: "color", label: "Colour", value: p.color }, { name: "brand", label: "Brand", value: p.brand, help: "Name, category, brand, description and GST are changed on all sizes of this product." },
         { name: "mrp", label: "MRP (₹)", type: "money", value: p.mrp, required: true }, { name: "price", label: "Selling price (₹)", type: "money", value: p.price, required: true }, { name: "stock", label: "Stock", type: "number", value: p.stock, required: true },
         { name: "hsn", label: "HSN code", value: p.hsn, help: "4, 6 or 8 digits" }, { name: "gstBps", label: "GST rate (the price includes it)", type: "select", value: p.gstBps ?? "", options: [["", "Not set"], ...[...new Set([...gstRates, ...(p.gstBps == null ? [] : [p.gstBps])])].map((r) => [r, pct(r)])] },
         { name: "description", label: "Description", type: "textarea", value: p.description },
@@ -220,16 +265,16 @@ const products = list({
       button("Delete", () => confirmDialog("Delete product?", `${p.name} will be removed from ${p.storeName}. Past orders are kept.`, "Delete", () => api.del(`/products/${p.id}`).then(done("Product deleted", draw))), "small danger"))],
   ], rows, "No products found"),
 });
-const simple = ({ title, path, one, fields, columns, intro, send = (b) => b }) => async (reload) => {
+const simple = ({ title, path, one, fields, columns, intro, send = (b) => b, name = (r) => r.name }) => async (reload) => {
   const rows = await api.get(path);
-  const edit = async (r) => formDialog(r ? `Edit ${r.name}` : `Add ${one}`, await fields(r ?? {}), "Save", async (x) => { const b = send(x); return (r ? api.put(`${path}/${r.id}`, b) : api.post(path, b)).then(done("Saved", reload)); });
-  return [head(title, button(`Add ${one}`, () => edit(), "primary")), intro && h("p", { className: "muted" }, intro), table([...columns, ["", (r) => actions(button("Edit", () => edit(r)),
-    button("Delete", () => confirmDialog(`Delete ${r.name}?`, "This cannot be undone.", "Delete", () => api.del(`${path}/${r.id}`).then(done("Deleted", reload))), "small danger"))]], rows, `No ${title.toLowerCase()} yet`)];
+  const edit = async (r) => formDialog(r ? `Edit ${name(r)}` : `Add ${one}`, await fields(r ?? {}), "Save", async (x) => { const b = send(x); return (r ? api.put(`${path}/${r.id}`, b) : api.post(path, b)).then(done("Saved", reload)); });
+  return [head(title, button(`Add ${one}`, () => edit(), "primary")), intro ? h("p", { className: "muted" }, intro) : "", table([...columns, ["", (r) => actions(button("Edit", () => edit(r)),
+    button("Delete", () => confirmDialog(`Delete ${name(r)}?`, "This cannot be undone.", "Delete", () => api.del(`${path}/${r.id}`).then(done("Deleted", reload))), "small danger"))]], rows, `No ${title.toLowerCase()} yet`)];
 };
 const active = { name: "isActive", label: "Active", type: "check" };
 const categories = simple({
   title: "Categories", path: "/categories", one: "category",
-  fields: (c) => [{ name: "name", label: "Name", value: c.name, required: true }, { name: "imageUrl", label: "Image", type: "image", value: c.imageUrl }, { name: "sortOrder", label: "Position", type: "number", value: c.sortOrder ?? 0, required: true, help: "Lower numbers come first" }, { name: "isFood", label: "Food or drink: shops need an FSSAI number to sell here", type: "check", value: c.isFood ?? true }, { ...active, value: c.isActive ?? true }],
+  fields: (c) => [{ name: "name", label: "Name", value: c.name, required: true }, { name: "imageUrl", label: "Image", type: "image", value: c.imageUrl }, { name: "sortOrder", label: "Position", type: "number", value: c.sortOrder ?? 0, required: true, help: "Lower numbers come first" }, { name: "isFood", label: "Food or drink: shops need an FSSAI number to sell here", type: "check", value: c.isFood ?? true }, { name: "isReturnable", label: "Customers may return these products (if returns are allowed under Settings)", type: "check", value: c.isReturnable ?? false }, { ...active, value: c.isActive ?? true }],
   columns: [["", (c) => c.imageUrl && h("img", { src: c.imageUrl, alt: "" })], ["Category", (c) => [h("b", {}, c.name), c.isFood && h("small", {}, "Food")]], ["Status", (c) => pill(c.isActive ? "active" : "hidden")], ["Products", (c) => c.products, true], ["Position", (c) => c.sortOrder, true]],
 });
 const areas = simple({
@@ -238,6 +283,36 @@ const areas = simple({
   fields: async (a) => [{ name: "name", label: "Area name", value: a.name, required: true }, { name: "city", label: "City", value: a.city, required: true }, { name: "pincode", label: "Pincode", value: a.pincode, required: true }, await stateField(a.stateCode, "From the pincode"), placeField(a, "Optional. If empty, the middle of the pincode is used."), { name: "deliveryFee", label: "Delivery fee (₹)", type: "money", value: a.deliveryFee ?? 2500, required: true },
     { name: "freeAbove", label: "Free delivery above (₹)", type: "money", value: a.freeAbove, help: "Leave empty to always charge" }, { name: "minOrder", label: "Minimum order (₹)", type: "money", value: a.minOrder ?? 0, required: true }, { name: "etaMinutes", label: "Delivery time (minutes)", type: "number", value: a.etaMinutes ?? 20, required: true }, { ...active, value: a.isActive ?? true }],
   columns: [["Area", (a) => [h("b", {}, a.name), h("small", {}, `${a.city} ${a.pincode}`)]], ["Status", (a) => pill(a.isActive ? "active" : "hidden")], ["Shops", (a) => a.vendors, true], ["Fee", (a) => inr(a.deliveryFee), true], ["Free above", (a) => a.freeAbove == null ? "Never" : inr(a.freeAbove), true], ["Min order", (a) => inr(a.minOrder), true], ["Time", (a) => `${a.etaMinutes} min`, true]],
+});
+
+const dates = (r) => [{ name: "startsOn", label: "First day", type: "date", value: r.startsOn, help: "Leave empty to start now" }, { name: "endsOn", label: "Last day", type: "date", value: r.endsOn, help: "Leave empty for no end" }];
+const day = (d) => new Date(`${d}T00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+const period = (r) => [r.startsOn && `from ${day(r.startsOn)}`, r.endsOn && `until ${day(r.endsOn)}`].filter(Boolean).join(" ") || "Always";
+const coupons = simple({
+  title: "Coupons", path: "/coupons", one: "coupon", name: (c) => c.code,
+  intro: "You pay for the discount: shops still earn their full price. A used coupon cannot be deleted; untick Active instead.",
+  fields: (c) => [{ name: "code", label: "Code", value: c.code, required: true, placeholder: "WELCOME50" }, { name: "title", label: "Text for customers", value: c.title, placeholder: "₹50 off your first order" },
+    { name: "kind", label: "Discount", type: "select", value: c.kind ?? "flat", options: [["flat", "A fixed amount (₹)"], ["percent", "A percentage (%)"]] }, { name: "value", label: "How much (₹ or %)", type: "money", value: c.value, required: true, help: "Never more than 90% of the items" },
+    { name: "maxDiscount", label: "At most (₹)", type: "money", value: c.maxDiscount, help: "Important with a percentage. Leave empty for no limit." }, { name: "minSubtotal", label: "Only when the items cost at least (₹)", type: "money", value: c.minSubtotal ?? 0, required: true }, ...dates(c),
+    { name: "totalLimit", label: "How many orders may use it in total", type: "number", value: c.totalLimit, help: "Leave empty for no limit" }, { name: "perUserLimit", label: "How often one customer may use it", type: "number", value: c.id ? c.perUserLimit : 1, help: "Leave empty for no limit" },
+    { name: "firstOrderOnly", label: "Only for a customer's first order", type: "check", value: c.firstOrderOnly }, { name: "isListed", label: "Show it in the cart. Without this, customers must know the code.", type: "check", value: c.isListed ?? true }, { ...active, value: c.isActive ?? true }],
+  columns: [["Coupon", (c) => [h("b", {}, c.code), h("small", {}, c.title)]], ["Discount", (c) => [c.kind === "flat" ? inr(c.value) : pct(c.value), h("small", {}, [c.maxDiscount && `at most ${inr(c.maxDiscount)}`, c.minSubtotal > 0 && `from ${inr(c.minSubtotal)}`, c.firstOrderOnly && "first order"].filter(Boolean).join(", "))]],
+    ["When", period], ["Status", (c) => pill(c.isActive ? "active" : "hidden")], ["Used", (c) => c.totalLimit ? `${c.used} of ${c.totalLimit}` : c.used, true], ["Cost you", (c) => inr(c.cost), true]],
+});
+const banners = simple({
+  title: "Banners", path: "/banners", one: "banner", name: (b) => b.title, intro: "Pictures at the top of the app's home page. Wide pictures work best, for example 1200 × 500.",
+  fields: async (b) => [{ name: "title", label: "Title (read aloud to blind customers)", value: b.title, required: true }, { name: "imageUrl", label: "Picture", type: "image", value: b.imageUrl },
+    { name: "opens", label: "Opens when pressed", type: "select", value: b.linkType === "category" ? `category:${b.linkValue}` : b.linkType ?? "none", options: [["none", "Nothing"], ["search", "A search"], ["product", "One product"], ...(await api.get("/categories")).map((c) => [`category:${c.id}`, `Category: ${c.name}`])] },
+    { name: "linkValue", label: "Search words, or product number", value: ["search", "product"].includes(b.linkType) ? b.linkValue : "", help: "Only for a search or one product. The number is in the Products list, after #." },
+    { name: "pincodes", label: "Only in these pincodes", value: b.pincodes?.join(", "), help: "Separate with commas. Leave empty for everywhere." }, ...dates(b), { name: "sortOrder", label: "Position", type: "number", value: b.sortOrder ?? 0, required: true, help: "Lower numbers come first" }, { ...active, value: b.isActive ?? true }],
+  send: ({ opens, pincodes, linkValue, ...b }) => { const [linkType, id] = opens.split(":"); return { ...b, linkType, linkValue: id ?? linkValue.replace(linkType === "product" ? /^#/ : /^$/, ""), pincodes: pincodes.split(/[\s,]+/).filter(Boolean) }; },
+  columns: [["", (b) => h("img", { src: b.imageUrl, alt: "" })], ["Banner", (b) => [h("b", {}, b.title), h("small", {}, b.pincodes.length ? b.pincodes.join(", ") : "Everywhere")]], ["When", period], ["Status", (b) => pill(b.isActive ? "active" : "hidden")], ["Position", (b) => b.sortOrder, true]],
+});
+const slots = simple({
+  title: "Delivery times", path: "/slots", one: "delivery time", name: (s) => `${s.startTime} to ${s.endTime}`,
+  intro: "Customers can choose one of these times for today, tomorrow or the day after. Without any, orders come as soon as possible. A shop must still accept the order in time, also when it is for later.",
+  fields: (s) => [{ name: "startTime", label: "From", type: "time", value: s.startTime, required: true }, { name: "endTime", label: "Until", type: "time", value: s.endTime, required: true }, { name: "maxOrders", label: "Orders per day at most", type: "number", value: s.maxOrders, help: "Leave empty for no limit" }, { ...active, value: s.isActive ?? true }],
+  columns: [["Time", (s) => h("b", {}, `${s.startTime} to ${s.endTime}`)], ["Status", (s) => pill(s.isActive ? "active" : "hidden")], ["Orders per day", (s) => s.maxOrders ?? "No limit", true]],
 });
 
 const customers = list({
@@ -264,6 +339,8 @@ async function settings(reload) {
     { name: "phoneCheck", label: "Check the customer's mobile number with an SMS code", type: "select", value: s.phoneCheck, options: [["off", "No"], ["cod", "Before the first cash order"], ["all", "Before the first order"]], help: "Set up Online payment & SMS first. Turn this on when customers have app 1.0.0 or newer." },
     { name: "codCollector", label: "Who keeps the cash on COD orders?", type: "select", value: s.codCollector, options: [["vendor", "The shop delivers and keeps the cash (owes you commission + delivery fee)"], ["platform", "You collect the cash (you owe the shop its earning)"]] },
     { name: "paymentWindowMinutes", label: "Minutes to pay before a UPI or online order is cancelled", type: "number", value: s.paymentWindowMinutes, required: true }, { name: "supportPhone", label: "Support mobile (shown to customers)", value: s.supportPhone },
+    { name: "supportWhatsapp", label: "WhatsApp number for support", value: s.supportWhatsapp, help: "10 digits. The app then shows a WhatsApp button. Leave empty for no button." },
+    { name: "returnDays", label: "Days to return or replace a product", type: "number", value: s.returnDays, max: 60, required: true, help: "0 = no returns. Which products can be returned is set per category. The refunds page changes along with this." },
     { name: "acceptRemindMinutes", label: "Remind a shop that has not accepted an order every (minutes)", type: "number", value: s.acceptRemindMinutes, max: 240, required: true, help: "You are told too, the first time. The order then shows under Orders > Late." },
     { name: "acceptCancelMinutes", label: "Cancel the order if the shop has not accepted it after (minutes)", type: "number", value: s.acceptCancelMinutes, max: 1440, help: "Must be more than the reminder. Leave empty to never cancel by itself. A UPI payment then waits under Refunds. New orders only." },
     { name: "deliveryCode", label: "Shops need the customer's 4-digit code to mark an order delivered", type: "check", value: s.deliveryCodeEnabled, help: "Turn this on when all shops have app 0.8.0 or newer: older apps cannot enter the code. The customer sees it in the app once the order is on its way." },
@@ -483,11 +560,15 @@ const DID = {
   "POST /ranges/:id/approve": "Approved long distance", "POST /ranges/:id/reject": "Rejected long distance", "POST /ranges/:id/stop": "Stopped long distance",
   "PUT /products/:id": "Edited product", "POST /products/:id/block": "Blocked or unblocked product", "DELETE /products/:id": "Deleted product", "POST /categories": "Added category", "PUT /categories/:id": "Edited category", "DELETE /categories/:id": "Deleted category",
   "POST /areas": "Added area", "PUT /areas/:id": "Edited area", "DELETE /areas/:id": "Deleted area", "POST /customers/:id/block": "Blocked or unblocked customer", "POST /customers/:id/email": "Changed login email of customer", "POST /customers/:id/delete": "Deleted account of customer",
+  "POST /returns/:id/approve": "Approved return", "POST /returns/:id/collect": "Marked return as collected", "POST /returns/:id/replace": "Finished replacement", "POST /returns/:id/refund": "Refunded return", "POST /returns/:id/decline": "Declined return",
+  "POST /riders": "Added delivery person", "POST /riders/:id/active": "Switched delivery person on or off", "POST /riders/:id/cash": "Received cash from", "POST /vendor-orders/:id/rider": "Chose delivery person for", "POST /reviews/:id/hide": "Hid or showed review of",
+  "POST /coupons": "Added coupon", "PUT /coupons/:id": "Edited coupon", "DELETE /coupons/:id": "Deleted coupon", "POST /banners": "Added banner", "PUT /banners/:id": "Edited banner", "DELETE /banners/:id": "Deleted banner",
+  "POST /slots": "Added delivery time", "PUT /slots/:id": "Edited delivery time", "DELETE /slots/:id": "Deleted delivery time",
   "PUT /settings": "Changed settings", "PUT /legal": "Changed legal pages", "PUT /mail": "Changed email settings", "POST /mail/test": "Sent a test email", "PUT /push": "Changed notification settings", "POST /push/test": "Sent a test notification",
   "POST /problems/:id/close": "Answered problem", "POST /refunds/:id/online": "Refunded through Razorpay", "POST /customers/:id/cod": "Changed cash orders of customer", "PUT /gateway": "Changed online payment", "PUT /sms": "Changed SMS settings", "POST /sms/test": "Sent a test SMS", "POST /crashes/forget": "Removed a crash",
   "POST /staff": "Added login", "PUT /staff/:id": "Edited login", "POST /staff/:id/password": "Gave a new password", "POST /gst/export": "Downloaded GST report", "POST /einvoices/file": "Downloaded e-invoice file", "POST /einvoices/numbers": "Added e-invoice numbers",
 };
-const MONEY = /price|mrp|fee|amount|minOrder|freeAbove|subtotal/i, words = (k) => label(k.replace(/Bps$/, "").replace(/([A-Z])/g, " $1").toLowerCase());
+const MONEY = /price|mrp|fee|amount|minOrder|freeAbove|subtotal|maxDiscount/i, words = (k) => label(k.replace(/Bps$/, "").replace(/([A-Z])/g, " $1").toLowerCase());
 const shown = (k, v) => v == null || v === "" ? "empty" : v === true ? "yes" : v === false ? "no" : typeof v === "number" && /bps/i.test(k) ? pct(v) : typeof v === "number" && MONEY.test(k) ? inr(v) : typeof v === "object" ? JSON.stringify(v) : String(v);
 const log = async (reload) => {
   const people = await api.get("/staff");
@@ -499,6 +580,6 @@ const log = async (reload) => {
   })(reload);
 };
 
-export const pages = { dashboard: ["Dashboard", dashboard], orders: ["Orders", orders, "lateOrders"], payments: ["Payments", payments, "paymentsToVerify"], refunds: ["Refunds", refunds, "refundsPending"], problems: ["Problems", problems, "problemsOpen"], vendors: ["Vendors", vendors, "vendorsPending"], ranges: ["Long distance", ranges, "rangesPending"], products: ["Products", products], categories: ["Categories", categories], areas: ["Delivery areas", areas], gst: ["GST reports", gst], customers: ["Customers", customers], email: ["Email", email], push: ["Notifications", push], connect: ["Online payment & SMS", connect], crashes: ["App crashes", crashes], settings: ["Settings", settings], staff: ["Staff", staff], log: ["Change record", log], password: ["My password", myPassword] };
-const FOR = { orders: ["dashboard", "orders", "problems", "products", "categories", "customers", "password"], accounts: ["dashboard", "orders", "payments", "refunds", "problems", "vendors", "gst", "password"] };
+export const pages = { dashboard: ["Dashboard", dashboard], orders: ["Orders", orders, "lateOrders"], payments: ["Payments", payments, "paymentsToVerify"], refunds: ["Refunds", refunds, "refundsPending"], problems: ["Problems", problems, "problemsOpen"], returns: ["Returns", returns, "returnsOpen"], riders: ["Delivery people", riders], vendors: ["Vendors", vendors, "vendorsPending"], ranges: ["Long distance", ranges, "rangesPending"], products: ["Products", products], categories: ["Categories", categories], areas: ["Delivery areas", areas], slots: ["Delivery times", slots], coupons: ["Coupons", coupons], banners: ["Banners", banners], reviews: ["Reviews", reviews], gst: ["GST reports", gst], customers: ["Customers", customers], email: ["Email", email], push: ["Notifications", push], connect: ["Online payment & SMS", connect], crashes: ["App crashes", crashes], settings: ["Settings", settings], staff: ["Staff", staff], log: ["Change record", log], password: ["My password", myPassword] };
+const FOR = { orders: ["dashboard", "orders", "problems", "returns", "riders", "banners", "reviews", "products", "categories", "customers", "password"], accounts: ["dashboard", "orders", "payments", "refunds", "problems", "returns", "riders", "vendors", "gst", "password"] };
 export const myPages = () => Object.fromEntries(Object.entries(pages).filter(([k]) => me.role === "owner" || FOR[me.role]?.includes(k)));

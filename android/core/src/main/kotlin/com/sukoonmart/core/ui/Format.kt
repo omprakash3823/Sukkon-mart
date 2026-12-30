@@ -45,3 +45,11 @@ fun statusLabel(status: String): String = when (status) {
     "refunded" -> "Refunded"
     else -> status.replace('_', ' ').replaceFirstChar { it.uppercase() }
 }
+
+/** "31 Dec, 7:00 AM – 9:00 AM" */
+fun slotLabel(start: String, end: String): String = "${formatTime(start)} – ${formatTime(end).substringAfter(", ")}"
+fun returnLabel(status: String, kind: String): String = when (status) {
+    "requested" -> "Waiting for an answer"; "approved" -> "Approved, will be collected"; "collected" -> "Collected"; "declined" -> "Not accepted"; "withdrawn" -> "Taken back"
+    else -> if (kind == "replace") "Replaced" else "Refund started"
+}
+fun returnKind(kind: String): String = if (kind == "replace") "Replacement" else "Return"
