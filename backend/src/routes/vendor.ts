@@ -3,11 +3,12 @@ import { z } from "zod";
 import { db, type Row } from "../db.js";
 import { badRequest, conflict, f, idParam, notFound } from "../lib/http.js";
 import { requireApprovedVendor, requireUser, requireVendor } from "../services/auth.js";
+import { complaintPhoto } from "../services/complaints.js";
 import { billLink, chargesGst, commissionBillLink, commissionBills } from "../services/invoices.js";
 import { advance, cancelVendorOrder, getSettings, removeBody, removeItems } from "../services/orders.js";
 import { acceptRange, applyForRange, rangeOf, setDeliveryKm, stopRange, withReach } from "../services/range.js";
 import { createProduct, deleteProduct, productBody, updateProduct, VENDOR_PRODUCT } from "../services/products.js";
-import { imageUpload, savePublicImage } from "../services/storage.js";
+import { imageUpload, savePublicImage, sendImage } from "../services/storage.js";
 
 export const vendor = Router();
 vendor.use(requireUser);
@@ -24,9 +25,14 @@ function checkNumbers(b: z.infer<typeof shopBody>, old?: Row) {
   if (b.gstin.toUpperCase() !== old?.gstin) f.gstin.parse(b.gstin);
   if (b.fssai && b.fssai !== old?.fssai && !/^\d{14}$/.test(b.fssai)) throw badRequest("fssai", "An FSSAI licence number has 14 digits");
 }
+/** A shop that sells food may correct its number, but not remove it. */
+async function keepFssai(b: { fssai: string }, old: Row) {
+  if (!b.fssai && old.fssai && (await db.one("SELECT 1 FROM products p JOIN categories c ON c.id=p.category_id WHERE p.vendor_id=$1 AND NOT p.is_deleted AND c.is_food LIMIT 1", [old.id])))
+    throw badRequest("fssai_missing", "You sell food, so the FSSAI number cannot be empty");
+}
 
 async function shopOf(userId: number) {
-  const row = await db.one("SELECT * FROM vendors WHERE owner_user_id=$1", [userId]);
+  const row = await db.one("SELECT v.*, shop_open(v) AS open_now, to_char(open_time,'HH24:MI') AS open_time, to_char(close_time,'HH24:MI') AS close_time FROM vendors v WHERE owner_user_id=$1", [userId]);
   if (!row) return null;
   const v = (await withReach([row]))[0]!;
   const s = await getSettings();
@@ -51,6 +57,7 @@ vendor.use(requireVendor);
 vendor.put("/me", async (req, res) => {
   const b = shopBody.parse(req.body), old: Row = res.locals.vendor;
   checkNumbers(b, old);
+  await keepFssai(b, old);
   // The admin checked these before approving the shop, and they decide the tax on every bill.
   if (["approved", "suspended"].includes(old.status) && (b.gstin.toUpperCase() !== old.gstin || (b.gstEnrolment ?? old.gstEnrolment) !== old.gstEnrolment))
     throw conflict("gst_locked", "Only Sukoon Mart can change GST numbers after approval. Please contact support.");
@@ -62,6 +69,15 @@ vendor.put("/me", async (req, res) => {
 vendor.post("/me/open", async (req, res) => {
   await db.run("UPDATE vendors SET is_open=$2 WHERE id=$1", [res.locals.vendor.id, z.object({ isOpen: z.boolean() }).parse(req.body).isOpen]);
   res.json({ vendor: await shopOf(res.locals.user.id) });
+});
+
+const clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Choose a time");
+/** With hours the shop opens and closes by itself. Without them only the switch counts. */
+vendor.post("/me/hours", async (req, res) => {
+  const b = z.object({ opens: clock.nullable(), closes: clock.nullable() }).refine((x) => (x.opens == null) === (x.closes == null), "Choose both times")
+    .refine((x) => x.opens == null || x.opens !== x.closes, "Opening and closing time cannot be the same").parse(req.body);
+  await db.run("UPDATE vendors SET open_time=$2::time, close_time=$3::time WHERE id=$1", [res.locals.vendor.id, b.opens, b.closes]);
+  await answer(res);
 });
 
 /* ---------- how far the shop delivers ---------- */
@@ -145,7 +161,8 @@ const ORDER_SQL = `SELECT vo.*, 'SM' || (100000 + o.id) AS code, o.address, o.no
     CASE WHEN o.payment_method='cod' THEN vo.total ELSE 0 END AS collect_cash,
     (vo.delivery_code IS NOT NULL AND (SELECT delivery_code_enabled FROM settings)) AS needs_code,
     (SELECT json_agg(i ORDER BY i.id) FROM order_items i WHERE i.vendor_order_id = vo.id) AS items,
-    (SELECT json_agg(m ORDER BY m.id) FROM order_removals m WHERE m.vendor_order_id = vo.id) AS removals
+    (SELECT json_agg(m ORDER BY m.id) FROM order_removals m WHERE m.vendor_order_id = vo.id) AS removals,
+    (SELECT json_agg(c ORDER BY c.id) FROM (SELECT id, kind, detail, status, reply, created_at, photo IS NOT NULL AS has_photo FROM complaints WHERE vendor_order_id = vo.id) c) AS complaints
   FROM vendor_orders vo JOIN orders o ON o.id = vo.order_id WHERE vo.vendor_id=$1
     AND (vo.status <> 'awaiting_payment') AND (o.payment_method = 'cod' OR o.payment_status = 'verified')`;
 /** The shop must get the code from the customer, never from us. */
@@ -163,6 +180,7 @@ vendor.get("/orders", async (req, res) => {
   const rows = await db.many(`${ORDER_SQL} AND vo.status IN (${TABS[q.tab]}) ORDER BY vo.id DESC LIMIT 31 OFFSET $2`, [res.locals.vendor.id, (q.page - 1) * 30]);
   res.json({ items: rows.slice(0, 30).map(withoutCode), hasMore: rows.length > 30 });
 });
+vendor.get("/problems/:id/photo", async (req, res) => { await sendImage(res, await complaintPhoto(idParam(req), { vendorId: res.locals.vendor.id }), false); });
 vendor.get("/orders/:id", async (req, res) => { res.json(await oneOrder(res.locals.vendor.id, idParam(req))); });
 /** The shop's own bill only. The delivery bill is the platform's. */
 vendor.post("/orders/:id/invoice", async (req, res) => {

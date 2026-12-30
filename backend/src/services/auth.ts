@@ -63,7 +63,7 @@ export async function useCode(email: string, purpose: Purpose, code: string) {
 }
 
 /* ---------- customers and vendors ---------- */
-const USER = "id, phone, name, email, business_gstin, business_name, business_address";
+export const USER = "id, phone, name, email, business_gstin, business_name, business_address, phone_verified_at IS NOT NULL AS phone_verified";
 const blocked = () => new ApiError(403, "blocked", "This account is blocked. Please contact support.");
 
 async function assertNew(phone: string, email: string) {
@@ -105,7 +105,7 @@ export async function login(name: string, password: string) {
     [email ? name.toLowerCase() : name.replace(/^\+91/, "").replace(/\s/g, "")]);
   if (!passwordMatches(password, u?.passwordHash)) throw badRequest("bad_login", "Wrong mobile number, email or password");
   if (u!.isBlocked) throw blocked();
-  return { token: await createSession("user_id", u!.id, 60), user: { id: u!.id, phone: u!.phone, name: u!.name, email: u!.email, businessGstin: u!.businessGstin, businessName: u!.businessName, businessAddress: u!.businessAddress } };
+  return { token: await createSession("user_id", u!.id, 60), user: { id: u!.id, phone: u!.phone, name: u!.name, email: u!.email, businessGstin: u!.businessGstin, businessName: u!.businessName, businessAddress: u!.businessAddress, phoneVerified: u!.phoneVerified } };
 }
 
 /** Answers the same way whether or not the account exists. */
@@ -159,7 +159,7 @@ export async function logout(req: Request) {
 export async function requireUser(req: Request, res: Response, next: NextFunction) {
   const token = bearer(req);
   const user = token && (await db.one(
-    `SELECT u.id, u.phone, u.name, u.email, u.business_gstin, u.business_name, u.business_address FROM sessions s JOIN users u ON u.id = s.user_id
+    `SELECT u.id, u.phone, u.name, u.email, u.business_gstin, u.business_name, u.business_address, u.phone_verified_at IS NOT NULL AS phone_verified FROM sessions s JOIN users u ON u.id = s.user_id
      WHERE s.token_hash=$1 AND s.expires_at > now() AND NOT u.is_blocked`, [sha(token)]));
   if (!user) throw unauthorized();
   res.locals.user = user;

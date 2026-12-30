@@ -110,6 +110,13 @@ Order states: `awaiting_payment > placed > accepted > packed > out_for_delivery 
 - Name, mobile, email, password, addresses, payment screenshots and the delivery details on past orders are removed. Bills keep what is printed on them, and money records stay. If a bill is still missing a tax detail, the order keeps the name and address for it until the bill is made.
 - Database backups made before the deletion still contain the details, so do not keep them longer than you need.
 
+## Legal pages
+
+- The server shows `/privacy`, `/terms`, `/refunds`, `/delivery` and `/contact`. The app links to them at sign-up, under **Profile** and under **My shop**.
+- Fill in the blanks under **Settings > Legal pages**. Until then the blanks are marked, the page says *Draft* and search engines are asked to skip it.
+- The text is in `services/legal.ts` and describes what the app does today. Payment times and the delivery code follow Settings by themselves. When you collect or share something new (SMS, a payment gateway, analytics), change the text and its date.
+- It is a careful draft, not legal advice: have a lawyer check it.
+
 ## Notifications and late orders
 
 - **Set up**: open **Notifications** in the admin panel and follow the steps there. You need a free Firebase project and two files from it. The app gets the project from the server, so it does not have to be built again. Then press **Send test**.
@@ -123,6 +130,25 @@ Order states: `awaiting_payment > placed > accepted > packed > out_for_delivery 
 - Turn it on in **Settings** once all shops have app 0.8.0 or newer; older apps cannot enter a code. It applies to orders sent out after that.
 - When a shop sends an order out, the customer gets a 4-digit code in the app and in the notification. The shop must enter it to mark the order delivered. Each shop in an order has its own code, and the shop's app is never sent it.
 - After 5 wrong codes the shop cannot finish the order. You see the code under **Orders**, and can mark the order delivered without it; the order's history says so.
+
+## Online payment, SMS codes and cash limits
+
+- **Online payment**: enter your Razorpay keys under **Online payment & SMS**. The customer pays on Razorpay's page in the browser. The server asks Razorpay itself whether the money came, so a faked message changes nothing; the webhook only makes it faster. An order paid after it was cancelled goes to **Refunds**, where **Refund online** sends the money back.
+- **SMS codes**: enter your MSG91 key and template there, send a test, then choose in **Settings** who must confirm a mobile number. Needs DLT registration.
+- **Cash orders**: a customer may have 3 open ones at first (**Settings**). You can also set a highest amount, or stop cash orders for one person under **Customers**.
+
+## App versions, crashes and language
+
+- After each release, enter its version code in **Settings** as the version on Google Play: older apps show a note. Only raise the *oldest version that may still be used* when an old app really no longer works; those apps are blocked until they are updated.
+- **App crashes** lists each crash once with a count. Traces of a release build are shortened by R8; use the `mapping.txt` saved with that build to read them.
+- The app is in English and Hindi. The texts stay English in the code and `core/ui/Hindi.kt` has the translations; a text that is missing there simply shows in English. Notifications, emails, bills and the admin panel are in English.
+
+## Food, shop hours and problems
+
+- Tick **Food or drink** on a category under **Categories**: shops then need an FSSAI number to add or change products in it, and customers see it. Check the ticks once after installing this version; they were guessed from the names. **Vendors** warns about shops that sell food without a number.
+- Products can have the maker, country of origin, best before, veg/non-veg and a use-by date. After the use-by date nobody can buy the product.
+- Shops can set opening hours in the app (My shop). They then open and close by themselves; the switch still closes them at any time.
+- Customers report a problem on the order, with a photo. The shop sees it, and you answer it under **Problems**. A refund is made on the order as before.
 
 ## How far shops deliver
 
@@ -162,7 +188,7 @@ Not covered yet: sending returns or e-invoices to the portals without a manual u
 backend/
   migrations/          SQL, applied in order at startup
   src/routes/          customer.ts, vendor.ts, admin.ts: validation and HTTP only
-  src/services/        orders.ts (orders, stock, commission, ledgers), invoices.ts (GST bills, TCS), invoicePdf.ts, gstReports.ts, gstFiling.ts (portal files, e-invoices), push.ts (notifications), catalog, products, auth, storage, mailer, emails
+  src/services/        orders.ts (orders, stock, commission, ledgers), invoices.ts (GST bills, TCS), invoicePdf.ts, gstReports.ts, gstFiling.ts (portal files, e-invoices), push.ts (notifications), gateway.ts (Razorpay), phone.ts (SMS codes, cash limits), complaints.ts, crashes.ts, catalog, products, auth, storage, mailer, emails
   src/lib/             money and HTTP helpers
   public/admin/        admin panel (plain ES modules, no build step)
   test/                integration tests against a real database
@@ -192,12 +218,11 @@ The free server sleeps after 15 quiet minutes and then takes about a minute to w
 1. **Email**: send from your own domain with SPF and DKIM set up at your mail provider, so codes don't land in spam.
 2. **Hosting**: see "Host it free" below, or run the backend behind HTTPS (`npm run build && npm start`), set `TRUST_PROXY=1` behind nginx, and use a strong `ADMIN_PASSWORD`. Release builds of the apps only talk to `https://`.
 3. **Backups** of PostgreSQL (photos are stored in it too).
-4. **Play Store**: a signing key, a privacy policy and an account-deletion option, which Google requires and this MVP does not have yet.
+4. **Play Store**: a signing key, and the links `https://<your server>/privacy` and `/delete-account`, which Google asks for. Fill in the blanks of the legal pages first (see below).
 5. Replace the demo product pictures (Noto emoji art).
 
 ## Where future features plug in
 
 - **Delivery partners**: `vendor_orders.delivery_partner_id` is reserved. Add a partners table, a `/api/v1/partner` router that calls the same `advance()` function, and a new app on `core`.
 - **More notifications**: call `notify()` from `services/push.ts` inside the transaction that makes the change.
-- **Payment gateway**: do what `reviewPayment()` does from the gateway's webhook.
 - **More servers**: move images to S3/R2 in `services/storage.ts` and rate limits to a shared store.

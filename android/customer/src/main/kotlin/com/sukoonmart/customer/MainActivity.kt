@@ -24,6 +24,8 @@ import androidx.navigation.navArgument
 import com.sukoonmart.core.sukoon
 import com.sukoonmart.core.ui.LoginScreen
 import com.sukoonmart.core.ui.SukoonTheme
+import com.sukoonmart.core.ui.Text
+import com.sukoonmart.core.ui.UpdateGate
 import com.sukoonmart.customer.screens.*
 import com.sukoonmart.vendor.VendorHome
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,7 +37,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) tapped.value = intent.tapped()
         enableEdgeToEdge()
-        setContent { SukoonTheme { Surface { Root(tapped) } } }
+        setContent { SukoonTheme { Surface { UpdateGate { Root(tapped) } } } }
     }
 }
 

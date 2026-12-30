@@ -24,6 +24,7 @@ import coil3.compose.AsyncImage
 import com.sukoonmart.core.net.ProductInput
 import com.sukoonmart.core.net.VendorProduct
 import com.sukoonmart.core.ui.*
+import com.sukoonmart.core.ui.Text
 
 @Composable
 fun ProductsTab(vm: ShopVm) {
@@ -53,14 +54,14 @@ fun ProductsTab(vm: ShopVm) {
                                 NetImage(p.imageUrl, null, Modifier.size(60.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(p.name, fontWeight = FontWeight.Bold); Text(p.unit, color = Brand.Muted, style = MaterialTheme.typography.bodySmall); PriceRow(p.price, p.mrp)
-                                    if (p.isBlocked) StatusPill("rejected", "Blocked by admin") else if (!p.isActive) StatusPill("hidden", "Hidden")
+                                    if (p.isBlocked) StatusPill("rejected", "Blocked by admin") else if (p.expiresOn != null && p.expiresOn!! < java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).toString()) StatusPill("rejected", "Past its use-by date") else if (!p.isActive) StatusPill("hidden", "Hidden")
                                 }
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     Text(if (p.stock == 0) "Out of stock" else "Stock", style = MaterialTheme.typography.labelSmall, color = if (p.stock <= 5) Brand.Red else Brand.Muted)
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         TextButton({ vm.changeStock(p, -1) }, Modifier.width(44.dp), enabled = !busy && canSell && p.stock > 0, contentPadding = PaddingValues(0.dp)) { Text("−", style = MaterialTheme.typography.titleLarge) }
                                         Text("${p.stock}", fontWeight = FontWeight.Bold, color = if (p.stock <= 5) Brand.Red else Brand.Ink)
-                                        IconButton({ vm.changeStock(p, 1) }, Modifier.width(44.dp), enabled = !busy && canSell) { Icon(Icons.Default.Add, "Add one ${p.name} to stock") }
+                                        IconButton({ vm.changeStock(p, 1) }, Modifier.width(44.dp), enabled = !busy && canSell) { Icon(Icons.Default.Add, tr("Add one ${p.name} to stock")) }
                                     }
                                 }
                             }
@@ -89,6 +90,14 @@ private fun ProductForm(vm: ShopVm, p: VendorProduct?, onClose: () -> Unit) {
     val needsGst = shop?.chargesGst == true
     var hsn by remember { mutableStateOf(p?.hsn.orEmpty()) }
     var gst by remember { mutableStateOf(p?.gstBps) }
+    var maker by remember { mutableStateOf(p?.manufacturer.orEmpty()) }
+    var origin by remember { mutableStateOf(p?.originCountry.orEmpty()) }
+    var shelfLife by remember { mutableStateOf(p?.shelfLife.orEmpty()) }
+    var foodType by remember { mutableStateOf(p?.foodType.orEmpty()) }
+    var expires by remember { mutableStateOf(p?.expiresOn.orEmpty()) }
+    var pickDay by remember { mutableStateOf(false) }
+    val isFood = cats.data?.firstOrNull { it.id == category }?.isFood == true
+    val noLicence = isFood && shop?.fssai.isNullOrBlank()
     var visible by remember { mutableStateOf(p?.isActive ?: true) }
     var photo by remember { mutableStateOf<Uri?>(null) }
     var menu by remember { mutableStateOf(false) }
@@ -96,10 +105,14 @@ private fun ProductForm(vm: ShopVm, p: VendorProduct?, onClose: () -> Unit) {
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { if (it != null) photo = it }
     BackHandler(onBack = onClose)
     if (deleting && p != null) ConfirmDialog("Delete ${p.name}?", "Customers will no longer see it. Past orders are kept.", "Delete", { deleting = false }) { vm.deleteProduct(p, onClose) }
+    if (pickDay) {
+        val day = rememberDatePickerState(if (expires.isEmpty()) null else java.time.LocalDate.parse(expires).toEpochDay() * 86_400_000L)
+        DatePickerDialog({ pickDay = false }, { TextButton({ day.selectedDateMillis?.let { expires = java.time.LocalDate.ofEpochDay(it / 86_400_000L).toString() }; pickDay = false }) { Text("OK") } }, dismissButton = { TextButton({ pickDay = false }) { Text("Go back") } }) { DatePicker(day) }
+    }
     val mrpP = parseRupees(mrp); val priceP = parseRupees(price)
     val priceError = if (mrpP != null && priceP != null && priceP > mrpP) "Selling price can't be more than MRP" else null
     Column(Modifier.fillMaxSize().imePadding()) {
-        BackBar(if (p == null) "Add product" else "Edit product", onClose) { if (p != null) IconButton({ deleting = true }) { Icon(Icons.Default.Delete, "Delete product", tint = Brand.Red) } }
+        BackBar(if (p == null) "Add product" else "Edit product", onClose) { if (p != null) IconButton({ deleting = true }) { Icon(Icons.Default.Delete, tr("Delete product"), tint = Brand.Red) } }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 if (photo != null) AsyncImage(photo, "Product photo", Modifier.size(96.dp).clip(MaterialTheme.shapes.medium)) else NetImage(p?.imageUrl, null, Modifier.size(96.dp))
@@ -110,6 +123,7 @@ private fun ProductForm(vm: ShopVm, p: VendorProduct?, onClose: () -> Unit) {
                 OutlinedTextField(cats.data?.firstOrNull { it.id == category }?.name.orEmpty(), {}, Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable), readOnly = true, label = { Text("Category") }, shape = MaterialTheme.shapes.medium, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(menu) })
                 ExposedDropdownMenu(menu, { menu = false }) { cats.data.orEmpty().forEach { c -> DropdownMenuItem({ Text(c.name) }, { category = c.id; menu = false }) } }
             }
+            if (noLicence) Text("To sell food, first add your 14-digit FSSAI number under My shop > Edit shop details.", color = Brand.Red, fontWeight = FontWeight.SemiBold)
             Field(unit, { unit = it }, "Unit / size, e.g. 500 g", max = 40)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Field(mrp, { mrp = it }, "MRP", Modifier.weight(1f), KeyboardType.Decimal, 9, prefix = "₹")
@@ -126,12 +140,23 @@ private fun ProductForm(vm: ShopVm, p: VendorProduct?, onClose: () -> Unit) {
             }
             Field(stock, { stock = it }, "Stock available", keyboard = KeyboardType.Number, max = 6, digitsOnly = true)
             Field(about, { about = it }, "Description (optional)", singleLine = false, max = 2000)
+            Text("Details from the pack", Modifier.padding(top = 8.dp), fontWeight = FontWeight.Bold)
+            Text("Customers must be able to read these before they buy. Leave out what is not on the pack.", color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
+            if (isFood) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf("veg" to "Veg", "nonveg" to "Non-veg").forEach { (k, label) -> FilterChip(foodType == k, { foodType = if (foodType == k) "" else k }, { Text(label) }) } }
+            Field(maker, { maker = it }, "Maker, packer or importer, with address", singleLine = false, max = 300)
+            Field(origin, { origin = it }, "Country of origin", max = 60)
+            Field(shelfLife, { shelfLife = it }, "Best before, e.g. 6 months from packing", max = 80)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) { Text(if (expires.isEmpty()) "No use-by date" else "Use by ${dayLabel(expires)}"); Text("After this day customers can't buy it any more", color = Brand.Muted, style = MaterialTheme.typography.bodySmall) }
+                if (expires.isNotEmpty()) TextButton({ expires = "" }) { Text("Remove") }
+                TextButton({ pickDay = true }) { Text("Choose") }
+            }
             Row(verticalAlignment = Alignment.CenterVertically) { Text("Show to customers", Modifier.weight(1f)); Switch(visible, { visible = it }) }
         }
         Column(Modifier.padding(16.dp)) {
             ErrorText(error ?: cats.error)
-            PrimaryButton("Save product", { vm.saveProduct(p, ProductInput(category!!, name.trim(), about.trim(), unit.trim(), mrpP!!, priceP!!, stock.toInt(), p?.imageUrl, visible, hsn, gst), photo, onClose) }, Modifier.fillMaxWidth(),
-                name.isNotBlank() && unit.isNotBlank() && category != null && mrpP != null && priceP != null && priceError == null && stock.isNotEmpty() && (!needsGst || (hsn.length in listOf(4, 6, 8) && gst != null)), busy)
+            PrimaryButton("Save product", { vm.saveProduct(p, ProductInput(category!!, name.trim(), about.trim(), unit.trim(), mrpP!!, priceP!!, stock.toInt(), p?.imageUrl, visible, hsn, gst, maker.trim(), origin.trim(), shelfLife.trim(), if (isFood) foodType else "", expires), photo, onClose) }, Modifier.fillMaxWidth(),
+                name.isNotBlank() && unit.isNotBlank() && category != null && mrpP != null && priceP != null && priceError == null && stock.isNotEmpty() && (!needsGst || (hsn.length in listOf(4, 6, 8) && gst != null)) && !noLicence, busy)
         }
     }
 }

@@ -43,11 +43,11 @@ function salesChart(daily) {
 }
 async function dashboard() {
   const d = await api.get("/dashboard"), stat = (t, v, c = "") => h("div", { className: `stat ${c}` }, h("span", {}, t), h("b", {}, v));
-  if (me.role === "orders") return [head("Dashboard"), h("div", { className: "stats" }, stat("Orders today", d.ordersToday), stat("Open orders", d.openOrders), stat("Not accepted in time", d.lateOrders))];
+  if (me.role === "orders") return [head("Dashboard"), h("div", { className: "stats" }, stat("Orders today", d.ordersToday), stat("Open orders", d.openOrders), stat("Not accepted in time", d.lateOrders), stat("Problems to answer", d.problemsOpen))];
   return [head("Dashboard"),
     h("div", { className: "stats" }, stat("My commission", inr(d.commission), "hero"), stat("Total sales (delivered)", inr(d.totalSales)), stat("My store sales", inr(d.ownStoreSales)), stat("Vendor earnings", inr(d.vendorEarnings)), stat("Delivery fees", inr(d.deliveryFees)), stat("Long-distance charges", inr(d.rangeFees))),
     h("div", { className: "card" }, h("h2", {}, "Delivered sales, last 14 days"), salesChart(d.daily)),
-    h("div", { className: "stats" }, stat("Orders today", d.ordersToday), stat("Open orders", d.openOrders), stat("Not accepted in time", d.lateOrders), stat("Payments to verify", d.paymentsToVerify), stat("Refunds pending", d.refundsPending), stat("Vendors to approve", d.vendorsPending), stat("Long-distance requests", d.rangesPending), stat("Customers", d.customers))];
+    h("div", { className: "stats" }, stat("Orders today", d.ordersToday), stat("Open orders", d.openOrders), stat("Not accepted in time", d.lateOrders), stat("Payments to verify", d.paymentsToVerify), stat("Refunds pending", d.refundsPending), stat("Problems to answer", d.problemsOpen), stat("Vendors to approve", d.vendorsPending), stat("Long-distance requests", d.rangesPending), stat("Customers", d.customers))];
 }
 
 /** Refund everything that is left, or only some items. The bill, commission, GST and TCS are corrected by the server. */
@@ -79,15 +79,18 @@ function removeDialog(v, draw) {
 
 /* ---------- orders ---------- */
 const NEXT = { placed: "accepted", accepted: "packed", packed: "out_for_delivery", out_for_delivery: "delivered" };
+const PAID = { cod: "Cash on delivery", online: "Online", upi: "UPI" }, howPaid = (o) => o.paymentMethod === "cod" ? PAID.cod : `${PAID[o.paymentMethod]} ${o.paymentStatus}`;
+const mapLink = (a) => h("a", { href: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(a.lat != null ? `${a.lat},${a.lng}` : `${a.line1}, ${a.city} ${a.pincode}`)}`, target: "_blank", rel: "noopener" }, "Open in Maps");
+const PROBLEM = { missing: "Something is missing", wrong: "Wrong product", damaged: "Damaged or spoiled", expired: "Past its use-by date", late: "Late or not delivered", other: "Something else" };
 const reason = (title, yes, fn) => formDialog(title, [{ name: "reason", label: "Reason", required: true }], yes, fn);
 const orders = list({
   title: "Orders", path: "/orders", search: "Order no. or full mobile", statuses: ["late", "awaiting_payment", "placed", "accepted", "packed", "out_for_delivery", "delivered", "cancelled", "refunded"],
   render: (rows, draw) => rows.length ? h("div", {}, rows.map((o) => h("article", { className: "order" },
-    h("header", {}, h("div", {}, h("b", {}, o.code), " ", pill(o.status), h("div", { className: "muted" }, `${when(o.createdAt)} · ${o.address.recipient}, ${o.address.phone}`), h("div", { className: "muted" }, `${o.address.line1}, ${o.address.landmark ? o.address.landmark + ", " : ""}${o.address.city} ${o.address.pincode}`), o.buyerGstin && h("div", { className: "muted" }, `GST bill for ${o.buyerName}, ${o.buyerGstin}`), o.note && h("div", {}, `Note: ${o.note}`)),
-      h("div", {}, h("b", {}, inr(o.total)), " ", pill(o.paymentStatus, o.paymentMethod === "cod" ? "Cash on delivery" : `UPI ${o.paymentStatus}`), h("div", { className: "muted" }, `Items ${inr(o.subtotal)} + delivery ${inr(o.deliveryFee)}`),
+    h("header", {}, h("div", {}, h("b", {}, o.code), " ", pill(o.status), h("div", { className: "muted" }, `${when(o.createdAt)} · ${o.address.recipient}, ${o.address.phone}`), h("div", { className: "muted" }, `${o.address.line1}, ${o.address.landmark ? o.address.landmark + ", " : ""}${o.address.city} ${o.address.pincode} `, o.address.line1 && mapLink(o.address)), o.buyerGstin && h("div", { className: "muted" }, `GST bill for ${o.buyerName}, ${o.buyerGstin}`), o.note && h("div", {}, `Note: ${o.note}`)),
+      h("div", {}, h("b", {}, inr(o.total)), " ", pill(o.paymentStatus, howPaid(o)), h("div", { className: "muted" }, `Items ${inr(o.subtotal)} + delivery ${inr(o.deliveryFee)}`),
         o.vendorOrders.some((v) => ["out_for_delivery", "delivered"].includes(v.status) || v.bills.length) && button("Bill PDF", async () => openFile((await api.post(`/orders/${o.id}/invoice`)).path)))),
     o.vendorOrders.map((v) => h("section", { className: "part" },
-      h("div", {}, h("b", {}, v.storeName), " ", pill(v.status), v.status === "placed" && v.lateAt && [" ", pill("late", "Not accepted yet"), h("div", { className: "muted" }, `Call the shop: ${v.storePhone}${v.acceptBy ? ` · cancels by itself at ${when(v.acceptBy)}` : ""}`)], h("ul", {}, v.items.map((i) => h("li", {}, `${i.name} (${i.unit}) × ${i.qty} = ${inr(i.lineTotal)}${i.refundedQty ? ` · ${i.refundedQty} refunded` : ""}`))), v.removals?.length > 0 && h("div", { className: "muted" }, `Removed: ${v.removals.map((m) => `${m.qty} × ${m.name}`).join(", ")}`), v.status === "out_for_delivery" && v.deliveryCode && h("div", { className: "muted" }, `Delivery code: ${v.deliveryCode}${v.deliveryCodeTries ? ` · ${v.deliveryCodeTries} wrong ${v.deliveryCodeTries === 1 ? "try" : "tries"}` : ""}`), v.cancelReason && h("div", { className: "muted" }, `Reason: ${v.cancelReason}`), v.bills.length > 0 && h("div", { className: "muted" }, `Bills: ${v.bills.join(", ")}`)),
+      h("div", {}, h("b", {}, v.storeName), " ", pill(v.status), v.status === "placed" && v.lateAt && [" ", pill("late", "Not accepted yet"), h("div", { className: "muted" }, `Call the shop: ${v.storePhone}${v.acceptBy ? ` · cancels by itself at ${when(v.acceptBy)}` : ""}`)], h("ul", {}, v.items.map((i) => h("li", {}, `${i.name} (${i.unit}) × ${i.qty} = ${inr(i.lineTotal)}${i.refundedQty ? ` · ${i.refundedQty} refunded` : ""}`))), v.removals?.length > 0 && h("div", { className: "muted" }, `Removed: ${v.removals.map((m) => `${m.qty} × ${m.name}`).join(", ")}`), v.status === "out_for_delivery" && v.deliveryCode && h("div", { className: "muted" }, `Delivery code: ${v.deliveryCode}${v.deliveryCodeTries ? ` · ${v.deliveryCodeTries} wrong ${v.deliveryCodeTries === 1 ? "try" : "tries"}` : ""}`), v.cancelReason && h("div", { className: "muted" }, `Reason: ${v.cancelReason}`), v.complaints?.map((c) => h("div", { className: c.status === "open" ? "error" : "muted" }, `Problem (${label(c.status).toLowerCase()}): ${PROBLEM[c.kind]}. ${c.detail}`)), v.bills.length > 0 && h("div", { className: "muted" }, `Bills: ${v.bills.join(", ")}`)),
       h("div", {}, h("div", { className: "muted" }, `Commission ${pct(v.commissionBps)}: ${inr(v.commission)}${v.commissionGst ? ` + GST ${inr(v.commissionGst)}` : ""} · Vendor earns ${inr(v.vendorEarning)}`), actions(
         may("orders") && NEXT[v.status] && button(`Mark ${label(NEXT[v.status]).toLowerCase()}`, () => api.post(`/vendor-orders/${v.id}/status`, { status: NEXT[v.status] }).then(done("Order updated", draw))),
         may("orders") && (NEXT[v.status] || v.status === "awaiting_payment") && button("Cancel", () => reason(v.status === "awaiting_payment" ? "Cancel the whole order" : `Cancel ${v.storeName} part`, "Cancel order", (b) => api.post(`/vendor-orders/${v.id}/cancel`, b).then(done("Order cancelled", draw))), "small danger"),
@@ -97,10 +100,10 @@ const orders = list({
 
 /* ---------- payments & refunds ---------- */
 const payments = list({
-  title: "UPI payments", path: "/payments", statuses: ["submitted", "verified", "rejected"],
+  title: "Payments", path: "/payments", statuses: ["submitted", "verified", "rejected"],
   render: (rows, draw) => table([
     ["Order", (p) => [h("b", {}, p.orderCode), h("small", {}, when(p.createdAt))]], ["Customer", (p) => [p.name || "No name", h("small", {}, p.phone)]],
-    ["UTR", (p) => p.utr], ["Status", (p) => [pill(p.status), p.note && h("small", {}, p.note)]], ["Amount", (p) => inr(p.amount), true],
+    ["UTR / payment ID", (p) => p.utr], ["Status", (p) => [pill(p.status), p.note && h("small", {}, p.note)]], ["Amount", (p) => inr(p.amount), true],
     ["", (p) => actions(p.hasScreenshot ? button("Screenshot", async () => { const url = await api.blobUrl(`/payments/${p.id}/screenshot`); dialog(`${p.orderCode} · ${inr(p.amount)} · UTR ${p.utr}`, h("img", { src: url, className: "shot", alt: "Payment screenshot" })).addEventListener("close", () => URL.revokeObjectURL(url)); }) : h("small", { className: "muted" }, "No screenshot"),
       p.status === "submitted" && button("Approve", () => confirmDialog("Approve payment?", `Check that ${inr(p.amount)} with UTR ${p.utr} has reached your bank account. The order goes to the shop straight away.`, "Money received", () => api.post(`/payments/${p.id}/review`, { approve: true }).then(done("Payment verified", draw))), "small primary"),
       p.status === "submitted" && button("Reject", () => formDialog("Reject payment", [{ name: "note", label: "Reason (shown to the customer)", required: true }], "Reject", (b) => api.post(`/payments/${p.id}/review`, { approve: false, ...b }).then(done("Payment rejected", draw))), "small danger"))],
@@ -109,10 +112,24 @@ const payments = list({
 const refunds = list({
   title: "Refunds", path: "/refunds", statuses: ["pending", "processed", "dismissed"],
   render: (rows, draw) => table([
-    ["Order", (r) => [h("b", {}, r.orderCode), h("small", {}, `${r.storeName} · ${r.paymentMethod === "cod" ? "Cash on delivery" : `UPI ${r.paymentStatus}`}`)]], ["Customer", (r) => [r.name || "No name", h("small", {}, r.phone)]],
+    ["Order", (r) => [h("b", {}, r.orderCode), h("small", {}, `${r.storeName} · ${howPaid(r)}`)]], ["Customer", (r) => [r.name || "No name", h("small", {}, r.phone)]],
     ["Reason", (r) => [r.reason, r.detail && h("small", {}, r.detail)]], ["Status", (r) => [pill(r.status), r.reference && h("small", {}, r.reference)]], ["Amount", (r) => inr(r.amount), true],
-    ["", (r) => r.status === "pending" && actions(["processed", "dismissed"].map((s) => button(s === "processed" ? "Mark refunded" : "Dismiss", () => formDialog(s === "processed" ? `Record refund of ${inr(r.amount)}` : "Dismiss refund", [{ name: "reference", label: s === "processed" ? "UTR / reference" : "Reason", required: true, help: s === "processed" ? "Send the money from your UPI app first, then record it here." : "" }], "Save", (b) => api.post(`/refunds/${r.id}/resolve`, { status: s, ...b }).then(done("Refund updated", draw))))))],
+    ["", (r) => r.status === "pending" && actions(r.paymentMethod === "online" && button("Refund online", () => confirmDialog(`Refund ${inr(r.amount)}?`, "Razorpay sends the money back to the card, bank or UPI ID the customer paid with. This cannot be undone.", "Refund now", () => api.post(`/refunds/${r.id}/online`).then(done("Refund sent through Razorpay", draw))), "small primary"), ["processed", "dismissed"].map((s) => button(s === "processed" ? "Mark refunded" : "Dismiss", () => formDialog(s === "processed" ? `Record refund of ${inr(r.amount)}` : "Dismiss refund", [{ name: "reference", label: s === "processed" ? "UTR / reference" : "Reason", required: true, help: s === "processed" ? "Send the money from your UPI app first, then record it here." : "" }], "Save", (b) => api.post(`/refunds/${r.id}/resolve`, { status: s, ...b }).then(done("Refund updated", draw))))))],
   ], rows, "No refunds"),
+});
+
+/* ---------- problems customers report ---------- */
+const problems = list({
+  title: "Problems", path: "/problems", statuses: ["open", "solved", "declined"],
+  render: (rows, draw) => {
+    const close = (c, status, title, value) => () => formDialog(`${title}: ${c.orderCode}`, [{ name: "reply", label: "Answer to the customer", type: "textarea", value, required: true, help: status === "solved" ? "If money goes back, first press Refund on the order." : "Say why. The customer reads this in the app." }], "Send answer", (b) => api.post(`/problems/${c.id}/close`, { status, ...b }).then(done("Answer sent", draw)));
+    return table([
+      ["Order", (c) => [h("b", {}, c.orderCode), h("small", {}, when(c.createdAt)), h("small", {}, label(c.orderStatus))]], ["Customer", (c) => [c.name || "No name", h("small", {}, c.phone)]], ["Shop", (c) => [c.storeName, h("small", {}, c.storePhone)]],
+      ["Problem", (c) => [h("b", {}, PROBLEM[c.kind]), h("small", {}, c.detail)]], ["Status", (c) => [pill(c.status, c.status === "open" ? "To answer" : undefined), c.reply && h("small", {}, c.reply)]],
+      ["", (c) => actions(c.hasPhoto && button("Photo", async () => { const url = await api.blobUrl(`/problems/${c.id}/photo`); dialog(`${c.orderCode} · ${PROBLEM[c.kind]}`, h("img", { src: url, className: "shot", alt: "Photo from the customer" })).addEventListener("close", () => URL.revokeObjectURL(url)); }),
+        c.status === "open" && button("Solved", close(c, "solved", "Solved", ""), "small primary"), c.status === "open" && button("Decline", close(c, "declined", "Decline", ""), "small danger"))],
+    ], rows, "No problems reported");
+  },
 });
 
 /* ---------- vendors ---------- */
@@ -132,6 +149,7 @@ async function editVendor(v, draw) {
     { name: "gstScheme", label: "GST scheme", type: "select", value: v.gstScheme, options: [["regular", "Regular (charges GST)"], ["composition", "Composition (does not charge GST)"]], help: "Only matters with a GSTIN." },
     { name: "einvoice", label: "This shop must e-invoice (turnover above the government limit)", type: "check", value: !!v.einvoiceFrom },
     { name: "gstEnrolment", label: "GST enrolment number", value: v.gstEnrolment, help: "Only for a shop without a GSTIN. The shop gets it on the GST portal with its PAN." }, state,
+    { name: "fssai", label: "FSSAI number", value: v.fssai, help: "14 digits. Needed to sell food, and shown to customers. Look it up at foscos.fssai.gov.in." },
     placeField(v, v.isPlatformStore ? "The distance to customers is measured from here. If empty, the middle of its pincode is used." : `The shop delivers up to ${v.reachKm} km from here. If empty, the middle of its pincode is used.`),
     { name: "commissionBps", label: "Commission %", type: "percent", value: v.commissionBps, help: "Leave empty to use the global rate. Applies to new orders only." },
   ], "Save", (b) => api.put(`/vendors/${v.id}`, withPlace(b)).then(done("Vendor saved", draw)));
@@ -145,7 +163,7 @@ const vendors = list({
   render: (rows, draw) => {
     const set = (v, status, title, needNote) => () => needNote ? formDialog(title, [{ name: "note", label: "Reason (shown to the vendor)", required: true }], title, (b) => api.post(`/vendors/${v.id}/status`, { status, ...b }).then(done("Vendor updated", draw))) : api.post(`/vendors/${v.id}/status`, { status }).then(done("Vendor approved", draw));
     return table([
-      ["Shop", (v) => [h("b", {}, v.storeName), v.isPlatformStore && [" ", pill("open", "My store")], h("small", {}, `${v.ownerName} · ${v.phone}`), h("small", {}, `${v.address}, ${v.pincode}`), v.gstin && h("small", {}, `GSTIN ${v.gstin}${v.gstScheme === "composition" ? " (composition)" : ""}`), v.gstEnrolment && h("small", {}, `GST enrolment ${v.gstEnrolment}`), v.fssai && h("small", {}, `FSSAI ${v.fssai}`), v.payoutUpi && h("small", {}, `UPI ${v.payoutUpi}`)]],
+      ["Shop", (v) => [h("b", {}, v.storeName), v.isPlatformStore && [" ", pill("open", "My store")], h("small", {}, `${v.ownerName} · ${v.phone}`), h("small", {}, `${v.address}, ${v.pincode}`), v.gstin && h("small", {}, `GSTIN ${v.gstin}${v.gstScheme === "composition" ? " (composition)" : ""}`), v.gstEnrolment && h("small", {}, `GST enrolment ${v.gstEnrolment}`), v.fssai ? h("small", {}, `FSSAI ${v.fssai}`) : v.sellsFood && h("small", { className: "error" }, "Sells food without an FSSAI number"), v.payoutUpi && h("small", {}, `UPI ${v.payoutUpi}`)]],
       ["Status", (v) => [pill(v.status), v.statusNote && h("small", {}, v.statusNote), h("small", {}, `${v.products} products`)]],
       ["Delivers", (v) => [v.isPlatformStore ? "My store" : `Up to ${v.reachKm} km`, h("small", {}, v.areaCount ? `${v.areaCount} pincode${v.areaCount === 1 ? "" : "s"}: ${v.areas.slice(0, 5).map((a) => `${a.name} ${a.pincode}`).join(", ")}${v.areaCount > 5 ? "…" : ""}` : "No areas"),
         v.lat == null && h("small", {}, "Measured from the middle of its pincode. Add the exact location under Edit."), v.rangeId && h("small", {}, `Long distance${v.rangeFee ? `: ${inr(v.rangeFee)} a month` : ", free"}`),
@@ -188,13 +206,15 @@ const products = list({
   title: "Products", path: "/products", search: "Product or shop",
   render: (rows, draw) => table([
     ["", (p) => p.imageUrl && h("img", { src: p.imageUrl, alt: "" })], ["Product", (p) => [h("b", {}, p.name), h("small", {}, `${p.unit} · ${p.categoryName}`)]], ["Shop", (p) => p.storeName],
-    ["Status", (p) => p.isBlocked ? pill("blocked") : p.isActive ? pill("active") : pill("hidden")], ["Price", (p) => [inr(p.price), p.price < p.mrp && h("small", {}, `MRP ${inr(p.mrp)}`)], true], ["GST", (p) => p.gstBps == null ? "Not set" : [pct(p.gstBps), h("small", {}, p.hsn && `HSN ${p.hsn}`)], true], ["Stock", (p) => p.stock, true],
+    ["Status", (p) => p.isBlocked ? pill("blocked") : p.expiresOn && p.expiresOn < new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10) ? pill("hidden", "Expired") : p.isActive ? pill("active") : pill("hidden")], ["Price", (p) => [inr(p.price), p.price < p.mrp && h("small", {}, `MRP ${inr(p.mrp)}`)], true], ["GST", (p) => p.gstBps == null ? "Not set" : [pct(p.gstBps), h("small", {}, p.hsn && `HSN ${p.hsn}`)], true], ["Stock", (p) => p.stock, true],
     ["", (p) => actions(
       button("Edit", async () => { const cats = await api.get("/categories"), { gstRates } = await api.get("/settings"); formDialog(`Edit ${p.name}`, [
         { name: "name", label: "Name", value: p.name, required: true }, { name: "categoryId", label: "Category", type: "select", numeric: true, value: p.categoryId, options: cats.map((c) => [c.id, c.name]) }, { name: "unit", label: "Unit / size", value: p.unit, required: true },
         { name: "mrp", label: "MRP (₹)", type: "money", value: p.mrp, required: true }, { name: "price", label: "Selling price (₹)", type: "money", value: p.price, required: true }, { name: "stock", label: "Stock", type: "number", value: p.stock, required: true },
         { name: "hsn", label: "HSN code", value: p.hsn, help: "4, 6 or 8 digits" }, { name: "gstBps", label: "GST rate (the price includes it)", type: "select", value: p.gstBps ?? "", options: [["", "Not set"], ...[...new Set([...gstRates, ...(p.gstBps == null ? [] : [p.gstBps])])].map((r) => [r, pct(r)])] },
-        { name: "description", label: "Description", type: "textarea", value: p.description }, { name: "imageUrl", label: "Image", type: "image", value: p.imageUrl }, { name: "isActive", label: "Visible to customers", type: "check", value: p.isActive },
+        { name: "description", label: "Description", type: "textarea", value: p.description },
+        { name: "manufacturer", label: "Maker, packer or importer, with address", type: "textarea", value: p.manufacturer, help: "From the pack. Shown to customers." }, { name: "originCountry", label: "Country of origin", value: p.originCountry }, { name: "shelfLife", label: "Best before", value: p.shelfLife, placeholder: "6 months from packing" },
+        { name: "expiresOn", label: "Use-by date of the stock", type: "date", value: p.expiresOn, help: "Optional. After this day the product cannot be bought." }, { name: "foodType", label: "Veg or non-veg", type: "select", value: p.foodType, options: [["", "Not food"], ["veg", "Veg"], ["nonveg", "Non-veg"]] }, { name: "imageUrl", label: "Image", type: "image", value: p.imageUrl }, { name: "isActive", label: "Visible to customers", type: "check", value: p.isActive },
       ], "Save", (b) => api.put(`/products/${p.id}`, { ...b, gstBps: b.gstBps === "" ? null : Number(b.gstBps) }).then(done("Product saved", draw))); }),
       button(p.isBlocked ? "Unblock" : "Block", () => api.post(`/products/${p.id}/block`, { blocked: !p.isBlocked }).then(done(p.isBlocked ? "Product unblocked" : "Product blocked", draw))),
       button("Delete", () => confirmDialog("Delete product?", `${p.name} will be removed from ${p.storeName}. Past orders are kept.`, "Delete", () => api.del(`/products/${p.id}`).then(done("Product deleted", draw))), "small danger"))],
@@ -209,8 +229,8 @@ const simple = ({ title, path, one, fields, columns, intro, send = (b) => b }) =
 const active = { name: "isActive", label: "Active", type: "check" };
 const categories = simple({
   title: "Categories", path: "/categories", one: "category",
-  fields: (c) => [{ name: "name", label: "Name", value: c.name, required: true }, { name: "imageUrl", label: "Image", type: "image", value: c.imageUrl }, { name: "sortOrder", label: "Position", type: "number", value: c.sortOrder ?? 0, required: true, help: "Lower numbers come first" }, { ...active, value: c.isActive ?? true }],
-  columns: [["", (c) => c.imageUrl && h("img", { src: c.imageUrl, alt: "" })], ["Category", (c) => h("b", {}, c.name)], ["Status", (c) => pill(c.isActive ? "active" : "hidden")], ["Products", (c) => c.products, true], ["Position", (c) => c.sortOrder, true]],
+  fields: (c) => [{ name: "name", label: "Name", value: c.name, required: true }, { name: "imageUrl", label: "Image", type: "image", value: c.imageUrl }, { name: "sortOrder", label: "Position", type: "number", value: c.sortOrder ?? 0, required: true, help: "Lower numbers come first" }, { name: "isFood", label: "Food or drink: shops need an FSSAI number to sell here", type: "check", value: c.isFood ?? true }, { ...active, value: c.isActive ?? true }],
+  columns: [["", (c) => c.imageUrl && h("img", { src: c.imageUrl, alt: "" })], ["Category", (c) => [h("b", {}, c.name), c.isFood && h("small", {}, "Food")]], ["Status", (c) => pill(c.isActive ? "active" : "hidden")], ["Products", (c) => c.products, true], ["Position", (c) => c.sortOrder, true]],
 });
 const areas = simple({
   title: "Delivery areas", path: "/areas", one: "area", send: withPlace,
@@ -222,13 +242,14 @@ const areas = simple({
 
 const customers = list({
   title: "Customers", path: "/customers", search: "Name, mobile or email",
-  render: (rows, draw) => table([["Customer", (u) => [h("b", {}, u.name || "No name"), h("small", {}, `Customer #${u.id}`), h("small", {}, u.email), !u.isDeleted && !u.canLogIn && h("small", {}, "Can't log in: no confirmed email")]], ["Mobile", (u) => u.isDeleted ? "" : u.phone], ["Joined", (u) => when(u.createdAt)], ["Status", (u) => [pill(u.isDeleted ? "hidden" : u.isBlocked ? "blocked" : "active", u.isDeleted ? "Deleted" : undefined), u.isVendor && [" ", pill("", "Vendor")]]], ["Orders", (u) => u.orders, true],
+  render: (rows, draw) => table([["Customer", (u) => [h("b", {}, u.name || "No name"), h("small", {}, `Customer #${u.id}`), h("small", {}, u.email), !u.isDeleted && !u.canLogIn && h("small", {}, "Can't log in: no confirmed email")]], ["Mobile", (u) => u.isDeleted ? "" : [u.phone, u.phoneVerified && h("small", {}, "Checked by SMS"), u.codBlocked && h("small", {}, "No cash on delivery")]], ["Joined", (u) => when(u.createdAt)], ["Status", (u) => [pill(u.isDeleted ? "hidden" : u.isBlocked ? "blocked" : "active", u.isDeleted ? "Deleted" : undefined), u.isVendor && [" ", pill("", "Vendor")]]], ["Orders", (u) => u.orders, true],
     ["", (u) => may() && !u.isDeleted && actions(button("Login email", () => formDialog(`Login email for ${u.name || u.phone}`, [{ name: "email", label: "Email (check that it is really theirs)", type: "email", value: u.email, required: true }], "Save", (b) => api.post(`/customers/${u.id}/email`, b).then(done("Email saved. They can now use Forgot password.", draw)))), button(u.isBlocked ? "Unblock" : "Block", () => confirmDialog(u.isBlocked ? "Unblock customer?" : "Block customer?", u.isBlocked ? "They can log in and order again." : `They are signed out and cannot log in.${u.isVendor ? " They also can't manage their shop." : ""}`, u.isBlocked ? "Unblock" : "Block", () => api.post(`/customers/${u.id}/block`, { blocked: !u.isBlocked }).then(done("Customer updated", draw))), u.isBlocked ? "small" : "small danger"),
+      button(u.codBlocked ? "Allow cash orders" : "Stop cash orders", () => confirmDialog(u.codBlocked ? "Allow cash on delivery again?" : "Stop cash on delivery for this customer?", u.codBlocked ? "They can order without paying first." : "For someone who refuses orders at the door. They can still order when they pay first.", "Save", () => api.post(`/customers/${u.id}/cod`, { blocked: !u.codBlocked }).then(done("Customer updated", draw)))),
       button("Delete account", () => confirmDialog("Delete this account for ever?", "Only do this when the person asked for it. Their name, mobile, email and addresses are removed. Bills and money records stay. This cannot be undone.", "Delete for ever", () => api.post(`/customers/${u.id}/delete`).then(done("Account deleted", draw))), "small danger"))]], rows, "No customers found"),
 });
 
 async function settings(reload) {
-  const s = await api.get("/settings");
+  const [s, legal] = await Promise.all([api.get("/settings"), api.get("/legal")]);
   return [head("Settings"), h("div", { className: "card" }, formEl([
     { name: "commissionBps", label: "Global commission %", type: "percent", value: s.commissionBps, required: true, help: "Used for every vendor without their own rate. Changes apply to new orders only." },
     { name: "maxRadiusKm", label: "How far other shops may deliver (km)", type: "number", value: s.maxRadiusKm, max: 100, required: true, help: "Each shop can choose less. For more, it applies and you decide the charge under Long distance. Your own store has no limit." },
@@ -239,11 +260,15 @@ async function settings(reload) {
     { name: "upiId", label: "Your UPI ID", value: s.upiId, help: "Customers pay this ID. UPI stays unavailable in the app until it is set." }, { name: "upiName", label: "Name shown in UPI apps", value: s.upiName, required: true },
     { name: "upiQrUrl", label: "Your own QR image (optional)", type: "image", value: s.upiQrUrl, help: "If empty, each order gets a QR code with the exact amount filled in (recommended)." },
     { name: "upiEnabled", label: "Accept UPI", type: "check", value: s.upiEnabled }, { name: "codEnabled", label: "Accept cash on delivery", type: "check", value: s.codEnabled },
+    { name: "codMaxOpen", label: "Cash orders one customer may have at the same time", type: "number", value: s.codMaxOpen, max: 50, help: "Protects shops from false orders. Leave empty for no limit." }, { name: "codMaxAmount", label: "Highest amount for a cash order (₹)", type: "money", value: s.codMaxAmount, help: "Leave empty for no limit" },
+    { name: "phoneCheck", label: "Check the customer's mobile number with an SMS code", type: "select", value: s.phoneCheck, options: [["off", "No"], ["cod", "Before the first cash order"], ["all", "Before the first order"]], help: "Set up Online payment & SMS first. Turn this on when customers have app 1.0.0 or newer." },
     { name: "codCollector", label: "Who keeps the cash on COD orders?", type: "select", value: s.codCollector, options: [["vendor", "The shop delivers and keeps the cash (owes you commission + delivery fee)"], ["platform", "You collect the cash (you owe the shop its earning)"]] },
-    { name: "paymentWindowMinutes", label: "Minutes to pay before a UPI order is cancelled", type: "number", value: s.paymentWindowMinutes, required: true }, { name: "supportPhone", label: "Support mobile (shown to customers)", value: s.supportPhone },
+    { name: "paymentWindowMinutes", label: "Minutes to pay before a UPI or online order is cancelled", type: "number", value: s.paymentWindowMinutes, required: true }, { name: "supportPhone", label: "Support mobile (shown to customers)", value: s.supportPhone },
     { name: "acceptRemindMinutes", label: "Remind a shop that has not accepted an order every (minutes)", type: "number", value: s.acceptRemindMinutes, max: 240, required: true, help: "You are told too, the first time. The order then shows under Orders > Late." },
     { name: "acceptCancelMinutes", label: "Cancel the order if the shop has not accepted it after (minutes)", type: "number", value: s.acceptCancelMinutes, max: 1440, help: "Must be more than the reminder. Leave empty to never cancel by itself. A UPI payment then waits under Refunds. New orders only." },
     { name: "deliveryCode", label: "Shops need the customer's 4-digit code to mark an order delivered", type: "check", value: s.deliveryCodeEnabled, help: "Turn this on when all shops have app 0.8.0 or newer: older apps cannot enter the code. The customer sees it in the app once the order is on its way." },
+    { name: "latestVersion", label: "App version on Google Play now (version code)", type: "number", value: s.latestAppVersion, help: "The whole number from the Play Console, for example 11. Older apps then show a small note about the update. Leave empty for no note." },
+    { name: "minVersion", label: "Oldest app version that may still be used (version code)", type: "number", value: s.minAppVersion, help: "Everyone with an older app must update before they can go on. Only use this when an old version really no longer works, and after the new one can be downloaded." },
     { name: "businessName", label: "Your legal business name", value: s.businessName, help: "Printed on your bill for the delivery fee. Your own shop's goods use the GSTIN in Vendors > your store > Edit." },
     { name: "businessAddress", label: "Your business address", type: "textarea", value: s.businessAddress },
     { name: "businessGstin", label: "Your GSTIN", value: s.businessGstin, help: "Leave empty if you are not registered. The bill then shows no GST." },
@@ -253,7 +278,19 @@ async function settings(reload) {
     { name: "tcsBps", label: "TCS %", type: "percent", value: s.tcsBps, required: true }, { name: "tcsGstin", label: "Your TCS GSTIN", value: s.tcsGstin, help: "The number from the TCS registration, with a C in the 14th place." },
     { name: "einvoice", label: "I must e-invoice: my turnover is above the government limit", type: "check", value: !!s.einvoiceFrom, help: "The limit was ₹5 crore a year when this was written; ask your CA. Applies to bills with a business GSTIN, from the moment you turn it on." },
     { name: "gstRates", label: "GST rates vendors can choose (%)", value: s.gstRates.map((r) => r / 100).join(", "), required: true, help: "Separate with commas. If the law changes a rate, change it here and then on the products." },
-  ], "Save settings", ({ autoAreas, ownRadiusKm, autoDeliveryFee, autoFreeAbove, autoMinOrder, autoEtaMinutes, acceptRemindMinutes, acceptCancelMinutes, ...b }) => api.put("/settings", { ...b, accept: { remindMinutes: acceptRemindMinutes, cancelMinutes: acceptCancelMinutes }, auto: { areas: autoAreas, ownRadiusKm, deliveryFee: autoDeliveryFee, freeAbove: autoFreeAbove, minOrder: autoMinOrder, etaMinutes: autoEtaMinutes }, gstRates: b.gstRates.split(",").filter((x) => x.trim()).map((x) => Math.round(Number(x) * 100)) }).then(done("Settings saved", reload))))];
+  ], "Save settings", ({ autoAreas, ownRadiusKm, autoDeliveryFee, autoFreeAbove, autoMinOrder, autoEtaMinutes, acceptRemindMinutes, acceptCancelMinutes, codMaxOpen, codMaxAmount, phoneCheck, latestVersion, minVersion, ...b }) => api.put("/settings", { ...b, cod: { phoneCheck, maxOpen: codMaxOpen, maxAmount: codMaxAmount }, versions: { latest: latestVersion, min: minVersion }, accept: { remindMinutes: acceptRemindMinutes, cancelMinutes: acceptCancelMinutes }, auto: { areas: autoAreas, ownRadiusKm, deliveryFee: autoDeliveryFee, freeAbove: autoFreeAbove, minOrder: autoMinOrder, etaMinutes: autoEtaMinutes }, gstRates: b.gstRates.split(",").filter((x) => x.trim()).map((x) => Math.round(Number(x) * 100)) }).then(done("Settings saved", reload)))), h("div", { className: "card" }, h("h2", {}, "Legal pages"),
+    h("p", { className: "muted" }, "Customers, Google Play and payment companies read these. Ask a lawyer to check them before you publish the app."),
+    actions([["privacy", "Privacy policy"], ["terms", "Terms of use"], ["refunds", "Cancellation and refunds"], ["delivery", "Delivery"], ["contact", "Contact us"]].map(([p, t]) => h("a", { href: `/${p}`, target: "_blank", rel: "noopener" }, t))),
+    legal.missing.length ? h("p", { className: "error" }, `Still blank: ${legal.missing.join(", ")}. Business name, address and support mobile are in the form above.`) : h("p", {}, pill("active", "Complete")),
+    formEl([
+      { name: "supportEmail", label: "Support email", type: "email", value: s.supportEmail },
+      { name: "grievanceName", label: "Complaints officer: name", value: s.grievanceName, help: "Indian e-commerce rules ask for a named person who handles complaints. In a small business this can be you." },
+      { name: "grievanceRole", label: "Complaints officer: job title", value: s.grievanceRole, help: "For example: Owner, or Customer support manager" },
+      { name: "grievancePhone", label: "Complaints officer: mobile", value: s.grievancePhone }, { name: "grievanceEmail", label: "Complaints officer: email", type: "email", value: s.grievanceEmail },
+      { name: "reportProblemHours", label: "Hours after delivery to report a problem", type: "number", value: s.reportProblemHours, max: 720, help: "For example 24. Choose what you will really accept." },
+      { name: "refundDays", label: "Working days to pay an approved refund", type: "number", value: s.refundDays, max: 30, help: "Choose what you can always keep, for example 5." },
+      { name: "courtsCity", label: "City of the courts for disputes", value: s.courtsCity, help: "Usually the city of your business." },
+    ], "Save legal pages", (v) => api.put("/legal", v).then(done("Legal pages saved", reload))))];
 }
 
 /* ---------- GST reports ---------- */
@@ -386,6 +423,35 @@ async function push(reload) {
       formEl([{ name: "phone", label: "Mobile number of an account that is logged in on a phone", required: true }], "Send test", (b) => api.post("/push/test", b).then(done("Sent. Look at the phone."))))].filter(Boolean);
 }
 
+/* ---------- online payment and SMS ---------- */
+async function connect(reload) {
+  const [g, s] = await Promise.all([api.get("/gateway"), api.get("/sms")]), keep = "Leave empty to keep the saved one.";
+  return [head("Online payment & SMS"),
+    h("div", { className: "card" }, h("h2", {}, "Razorpay ", pill(g.configured && g.enabled ? "active" : "pending", !g.configured ? "Not set up" : !g.enabled ? "Turned off" : g.test ? "Test mode" : "✓ Working")),
+      h("p", { className: "muted" }, "Customers pay by UPI, card or net banking on Razorpay's page, and the order goes to the shop by itself. Razorpay takes a fee from each payment.", g.test && " You are using test keys: no real money moves."),
+      h("ol", { className: "steps" }, ["Open an account on razorpay.com and finish the KYC. They will ask for your website: give the links of the legal pages from Settings.", "In Account & Settings > API keys, generate a key and paste both parts here.", "After saving, add the webhook that is shown below."].map((t) => h("li", {}, t))),
+      formEl([
+        { name: "keyId", label: "Key ID", value: g.keyId, required: true, placeholder: "rzp_live_..." }, { name: "keySecret", label: "Key secret", type: "password", help: g.configured ? keep : "Stored in the database and never shown again." },
+        { name: "enabled", label: "Offer online payment in the app", type: "check", value: g.configured ? g.enabled : true },
+      ], "Save and check", (b) => api.put("/gateway", b).then(done("Razorpay accepted the keys", reload))),
+      g.configured && [h("h2", {}, "Webhook"), h("p", { className: "muted" }, "In Razorpay open Account & Settings > Webhooks > Add. Choose the event payment_link.paid and copy these two. Without it payments are still found, but up to a minute later."),
+        h("p", {}, "URL: ", h("code", {}, g.webhookUrl)), h("p", {}, "Secret: ", h("code", {}, g.webhookSecret))]),
+    h("div", { className: "card" }, h("h2", {}, "SMS codes (MSG91) ", pill(s.configured ? "active" : "pending", s.configured ? "Set up" : "Not set up")),
+      h("p", { className: "muted" }, "Used to check that a customer's mobile number is real. Turn the check on under Settings afterwards."),
+      h("ol", { className: "steps" }, ["Open an account on msg91.com.", "Register your business and the text of the SMS for DLT. Indian law asks for this; MSG91 explains how. It can take a few days.", "In MSG91 open OTP > Templates, make a template with ##OTP## in it and copy its ID.", "Copy the auth key from your MSG91 account."].map((t) => h("li", {}, t))),
+      formEl([{ name: "authKey", label: "Auth key", type: "password", help: s.configured ? keep : "Stored in the database and never shown again." }, { name: "templateId", label: "Template ID", value: s.templateId, required: true }], "Save", (b) => api.put("/sms", b).then(done("Saved. Now send a test.", reload))),
+      s.configured && [h("h2", {}, "Send a test"), formEl([{ name: "phone", label: "Mobile number", required: true }], "Send test SMS", (b) => api.post("/sms/test", b).then(done("MSG91 accepted it. Look at the phone.")))])];
+}
+
+/* ---------- crashes of the app ---------- */
+const crashes = list({
+  title: "App crashes", path: "/crashes",
+  render: (rows, draw) => table([
+    ["Crash", (c) => [h("b", {}, c.title), h("small", {}, `${label(c.app)} app, version ${c.version}`)]], ["Times", (c) => c.count, true], ["Last", (c) => [when(c.lastAt), h("small", {}, `First ${when(c.firstAt)}`)]], ["First phone", (c) => [c.device, h("small", {}, `Android ${c.android}`)]],
+    ["", (c) => actions(button("Details", () => dialog(c.title, h("p", { className: "muted" }, "Send this text and the version to your developer."), h("pre", { className: "trace" }, c.trace))), button("Remove", () => api.post("/crashes/forget", { fingerprint: c.fingerprint }).then(done("Removed. It comes back if it happens again.", draw))))],
+  ], rows, "No crashes. Good."),
+});
+
 /* ---------- logins ---------- */
 const ROLES = [["orders", "Orders: orders, products and categories"], ["accounts", "Accounts: payments, refunds, vendor money and GST"], ["owner", "Owner: everything, including settings and logins"]];
 async function staff(reload) {
@@ -417,7 +483,8 @@ const DID = {
   "POST /ranges/:id/approve": "Approved long distance", "POST /ranges/:id/reject": "Rejected long distance", "POST /ranges/:id/stop": "Stopped long distance",
   "PUT /products/:id": "Edited product", "POST /products/:id/block": "Blocked or unblocked product", "DELETE /products/:id": "Deleted product", "POST /categories": "Added category", "PUT /categories/:id": "Edited category", "DELETE /categories/:id": "Deleted category",
   "POST /areas": "Added area", "PUT /areas/:id": "Edited area", "DELETE /areas/:id": "Deleted area", "POST /customers/:id/block": "Blocked or unblocked customer", "POST /customers/:id/email": "Changed login email of customer", "POST /customers/:id/delete": "Deleted account of customer",
-  "PUT /settings": "Changed settings", "PUT /mail": "Changed email settings", "POST /mail/test": "Sent a test email", "PUT /push": "Changed notification settings", "POST /push/test": "Sent a test notification",
+  "PUT /settings": "Changed settings", "PUT /legal": "Changed legal pages", "PUT /mail": "Changed email settings", "POST /mail/test": "Sent a test email", "PUT /push": "Changed notification settings", "POST /push/test": "Sent a test notification",
+  "POST /problems/:id/close": "Answered problem", "POST /refunds/:id/online": "Refunded through Razorpay", "POST /customers/:id/cod": "Changed cash orders of customer", "PUT /gateway": "Changed online payment", "PUT /sms": "Changed SMS settings", "POST /sms/test": "Sent a test SMS", "POST /crashes/forget": "Removed a crash",
   "POST /staff": "Added login", "PUT /staff/:id": "Edited login", "POST /staff/:id/password": "Gave a new password", "POST /gst/export": "Downloaded GST report", "POST /einvoices/file": "Downloaded e-invoice file", "POST /einvoices/numbers": "Added e-invoice numbers",
 };
 const MONEY = /price|mrp|fee|amount|minOrder|freeAbove|subtotal/i, words = (k) => label(k.replace(/Bps$/, "").replace(/([A-Z])/g, " $1").toLowerCase());
@@ -432,6 +499,6 @@ const log = async (reload) => {
   })(reload);
 };
 
-export const pages = { dashboard: ["Dashboard", dashboard], orders: ["Orders", orders, "lateOrders"], payments: ["Payments", payments, "paymentsToVerify"], refunds: ["Refunds", refunds, "refundsPending"], vendors: ["Vendors", vendors, "vendorsPending"], ranges: ["Long distance", ranges, "rangesPending"], products: ["Products", products], categories: ["Categories", categories], areas: ["Delivery areas", areas], gst: ["GST reports", gst], customers: ["Customers", customers], email: ["Email", email], push: ["Notifications", push], settings: ["Settings", settings], staff: ["Staff", staff], log: ["Change record", log], password: ["My password", myPassword] };
-const FOR = { orders: ["dashboard", "orders", "products", "categories", "customers", "password"], accounts: ["dashboard", "orders", "payments", "refunds", "vendors", "gst", "password"] };
+export const pages = { dashboard: ["Dashboard", dashboard], orders: ["Orders", orders, "lateOrders"], payments: ["Payments", payments, "paymentsToVerify"], refunds: ["Refunds", refunds, "refundsPending"], problems: ["Problems", problems, "problemsOpen"], vendors: ["Vendors", vendors, "vendorsPending"], ranges: ["Long distance", ranges, "rangesPending"], products: ["Products", products], categories: ["Categories", categories], areas: ["Delivery areas", areas], gst: ["GST reports", gst], customers: ["Customers", customers], email: ["Email", email], push: ["Notifications", push], connect: ["Online payment & SMS", connect], crashes: ["App crashes", crashes], settings: ["Settings", settings], staff: ["Staff", staff], log: ["Change record", log], password: ["My password", myPassword] };
+const FOR = { orders: ["dashboard", "orders", "problems", "products", "categories", "customers", "password"], accounts: ["dashboard", "orders", "payments", "refunds", "problems", "vendors", "gst", "password"] };
 export const myPages = () => Object.fromEntries(Object.entries(pages).filter(([k]) => me.role === "owner" || FOR[me.role]?.includes(k)));

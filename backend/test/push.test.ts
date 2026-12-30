@@ -75,6 +75,7 @@ before(async () => {
   await c.end();
   mod = await import("../src/db.js"); orders = await import("../src/services/orders.js"); push = await import("../src/services/push.js");
   await (await import("../src/migrations.js")).runMigrations();
+  await mod.db.run("UPDATE settings SET cod_max_open=NULL"); // one customer orders a lot here; launch.test.ts checks the limit
   server = (await import("../src/app.js")).createApp().listen(0);
   await new Promise((r) => server.once("listening", r));
   root = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;

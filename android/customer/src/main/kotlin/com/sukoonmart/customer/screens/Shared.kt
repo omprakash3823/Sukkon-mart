@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sukoonmart.core.net.Product
 import com.sukoonmart.core.ui.*
+import com.sukoonmart.core.ui.Text
 import com.sukoonmart.customer.Store
 import kotlin.math.min
 
@@ -28,6 +29,12 @@ fun CartQty(product: Product, modifier: Modifier = Modifier, height: androidx.co
     val cart by store.cart.collectAsStateWithLifecycle()
     QtyButton(cart[product.id]?.qty ?: 0, if (product.available) min(product.stock, Store.MAX_QTY) else 0, { store.setQty(product, it) }, modifier, height, product.name)
 }
+
+/** After "Order again": says what is not in the cart, then opens it. */
+@Composable
+fun MissingDialog(missing: List<String>, onClose: () -> Unit) = AlertDialog(onClose, { TextButton(onClose) { Text("View cart") } }, title = { Text("Some items are not available") }, text = {
+    Column { Text("The rest is in your cart. Not available now:"); missing.forEach { Text("• $it") } }
+})
 
 @Composable
 fun ProductCard(product: Product, modifier: Modifier = Modifier, onClick: () -> Unit) {

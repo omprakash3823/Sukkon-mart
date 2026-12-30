@@ -12,11 +12,12 @@ export type Role = (typeof ROLES)[number];
 const ALLOWED: Record<Exclude<Role, "owner">, RegExp[]> = {
   orders: [
     /^GET \/(orders|customers|products|categories|settings)$/, /^POST \/orders\/\d+\/invoice$/, /^POST \/vendor-orders\/\d+\/(status|cancel|remove-items)$/,
+    /^GET \/problems$/, /^GET \/problems\/\d+\/photo$/, /^POST \/problems\/\d+\/close$/,
     /^(PUT|DELETE) \/products\/\d+$/, /^POST \/products\/\d+\/block$/, /^POST \/(categories|uploads)$/, /^(PUT|DELETE) \/categories\/\d+$/,
   ],
   accounts: [
     /^GET \/(orders|payments|refunds|vendors|gst|einvoices|commission-bills)$/, /^POST \/orders\/\d+\/invoice$/, /^POST \/vendor-orders\/\d+\/refund$/,
-    /^GET \/payments\/\d+\/screenshot$/, /^POST \/payments\/\d+\/review$/, /^POST \/refunds\/\d+\/resolve$/,
+    /^GET \/payments\/\d+\/screenshot$/, /^POST \/payments\/\d+\/review$/, /^POST \/refunds\/\d+\/(resolve|online)$/, /^GET \/problems$/, /^GET \/problems\/\d+\/photo$/, /^POST \/problems\/\d+\/close$/,
     /^GET \/vendors\/\d+\/ledger$/, /^POST \/vendors\/\d+\/settle$/, /^POST \/(gst\/export|einvoices\/file|einvoices\/numbers)$/, /^POST \/commission-bills\/\d+\/link$/,
   ],
 };
@@ -33,17 +34,17 @@ export function requireRole(req: Request, res: Response, next: NextFunction) {
 
 /* ---------- the record of changes ---------- */
 const QUIET = /\/(invoice|link|connect|uploads)$/; // these change nothing worth recording
-const SECRET = /^current$|password|secret|serviceaccount|googleservices/i;
+const SECRET = /^current$|password|secret|serviceaccount|googleservices|authkey/i;
 const clean = (v: any): any => v && typeof v === "object" && !Array.isArray(v)
   ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, SECRET.test(k) ? "(hidden)" : clean(x)])) : typeof v === "string" && v.length > 300 ? `${v.slice(0, 300)}…` : v;
 
 /** Only what is different, as [old, new]. */
 export function changes(old: Row, now: Row): Row {
   const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-  return Object.fromEntries(Object.keys(now).filter((k) => k !== "updatedAt" && k in old && !same(old[k], now[k])).map((k) => [k, [old[k] ?? null, now[k] ?? null]]));
+  return Object.fromEntries(Object.keys(now).filter((k) => k !== "updatedAt" && k !== "legalChangedAt" && k in old && !same(old[k], now[k])).map((k) => [k, [old[k] ?? null, now[k] ?? null]]));
 }
 /** The rows whose old and new values are compared by themselves. */
-const EDITED: Record<string, string> = { vendors: "vendors", products: "products", categories: "categories", areas: "delivery_areas", settings: "settings", staff: "admins" };
+const EDITED: Record<string, string> = { vendors: "vendors", products: "products", categories: "categories", areas: "delivery_areas", settings: "settings", legal: "settings", staff: "admins" };
 const rowOf = async (kind: string, id: number): Promise<Row | null> => {
   const row = EDITED[kind] && await db.one(`SELECT * FROM ${EDITED[kind]} WHERE id=$1`, [id]);
   if (!row) return null;
@@ -57,6 +58,7 @@ const NAME: Record<string, string> = {
   refunds: "SELECT 'SM' || (100000 + vo.order_id) || ', ₹' || r.amount/100.0 AS n FROM refunds r JOIN vendor_orders vo ON vo.id=r.vendor_order_id WHERE r.id=$1",
   vendors: "SELECT store_name AS n FROM vendors WHERE id=$1", products: "SELECT name AS n FROM products WHERE id=$1", categories: "SELECT name AS n FROM categories WHERE id=$1",
   areas: "SELECT name || ' ' || pincode AS n FROM delivery_areas WHERE id=$1", staff: "SELECT username AS n FROM admins WHERE id=$1",
+  problems: "SELECT 'SM' || (100000 + vo.order_id) || ' ' || v.store_name AS n FROM complaints c JOIN vendor_orders vo ON vo.id=c.vendor_order_id JOIN vendors v ON v.id=vo.vendor_id WHERE c.id=$1",
   ranges: "SELECT v.store_name AS n FROM range_requests r JOIN vendors v ON v.id=r.vendor_id WHERE r.id=$1",
 };
 export const record = (adminId: number, action: string, target = "", detail: Row = {}) =>
@@ -65,7 +67,7 @@ export const record = (adminId: number, action: string, target = "", detail: Row
 /** Records every successful change, also of routes added later, before the answer goes out. */
 export async function recordChanges(req: Request, res: Response, next: NextFunction) {
   if (req.method === "GET" || req.method === "HEAD" || QUIET.test(req.path) || req.path === "/logout") return next();
-  const [, kind = "", idText] = req.path.split("/"), isId = /^\d{1,9}$/.test(idText ?? ""), id = kind === "settings" ? 1 : isId ? Number(idText) : 0;
+  const [, kind = "", idText] = req.path.split("/"), isId = /^\d{1,9}$/.test(idText ?? ""), id = kind === "settings" || kind === "legal" ? 1 : isId ? Number(idText) : 0;
   const old = id ? await rowOf(kind, id) : null;
   const target = isId ? (NAME[kind] && (await db.one(NAME[kind], [id]))?.n) || `#${id}` : "";
   const answer = res.json.bind(res);
@@ -73,7 +75,7 @@ export async function recordChanges(req: Request, res: Response, next: NextFunct
     if (res.statusCode >= 400) return answer(body);
     void (async () => {
       const now = req.method === "PUT" && old ? await rowOf(kind, id) : null;
-      const detail = now ? changes(old!, now) : /\/password$|^\/customers\/\d+\/email$|^\/push\/test$|^\/mail\/test$/i.test(req.path) ? {} : clean(req.body ?? {});
+      const detail = now ? changes(old!, now) : /\/password$|^\/customers\/\d+\/email$|^\/push\/test$|^\/sms\/test$|^\/mail\/test$/i.test(req.path) ? {} : clean(req.body ?? {});
       if (now && !Object.keys(detail).length) return; // saved without changing anything
       await record(res.locals.admin.id, `${req.method} ${req.path.toLowerCase().replace(/\/\d+(?=\/|$)/, "/:id")}`, target || String(req.body?.name ?? req.body?.username ?? ""), detail);
     })().catch((e) => console.error("admin_log", e)).finally(() => answer(body)); // the change itself is already done, so it is still answered

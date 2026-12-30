@@ -73,6 +73,7 @@ fun LoginScreen(vendor: Boolean, onVendorChange: (Boolean) -> Unit) {
         Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Brand.LeafTint, Color.White), endY = 1100f)).verticalScroll(rememberScrollState()).safeDrawingPadding().padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        LanguageButton(Modifier.align(Alignment.End))
         Image(painterResource(R.drawable.logo_mark), "Sukoon Mart", Modifier.padding(vertical = 12.dp).height(if (step == Step.Login) 210.dp else 130.dp))
         if (step == Step.Login || step == Step.SignUp) SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
             listOf((if (step == Step.Login) "User login" else "User") to false, (if (step == Step.Login) "Vendor login" else "Vendor") to true).forEachIndexed { i, (label, value) ->
@@ -104,6 +105,7 @@ fun LoginScreen(vendor: Boolean, onVendorChange: (Boolean) -> Unit) {
                 Field(email, { email = it }, "Email", keyboard = KeyboardType.Email, max = 120)
                 Field(password, { password = it }, "Choose a password", max = 128, help = "At least 8 characters", secret = true)
                 ErrorText(error)
+                SignUpTerms()
                 PrimaryButton("Send code", { sendCode() }, button, name.isNotBlank() && phone.length == 10 && emailOk && password.length >= 8, busy)
                 TextButton({ go(Step.Login) }, enabled = !busy) { Text("Already have an account? Log in") }
             }

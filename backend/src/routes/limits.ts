@@ -15,3 +15,4 @@ const perAccount = (field: string, prefix: string, help: string) => rateLimit({
 export const accountLimiter = perAccount("login", "account", "Wait 10 minutes or use Forgot password.");
 export const adminAccountLimiter = perAccount("username", "admin", "Wait 10 minutes.");
 export const adminLoginLimiter = limited(10);
+export const crashLimiter = limited(20);

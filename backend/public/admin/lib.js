@@ -48,7 +48,7 @@ export const pct = (bps) => `${bps / 100}%`;
 export const when = (iso) => (iso ? new Date(iso).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "");
 const NAMES = { owner: "Owner", accounts: "Accounts", orders: "Orders", range_fee: "Long-distance charge", range_fee_gst: "GST on long-distance charge" };
 export const label = (s) => { if (NAMES[s]) return NAMES[s]; const t = String(s).replaceAll("_", " "); return t[0].toUpperCase() + t.slice(1); };
-const GOOD = ["approved", "delivered", "verified", "processed", "active", "open"], BAD = ["rejected", "cancelled", "suspended", "blocked", "refunded", "hidden"], WAIT = ["pending", "offered", "submitted", "awaiting", "awaiting_payment", "placed", "late"];
+const GOOD = ["approved", "delivered", "verified", "processed", "active", "open", "solved"], BAD = ["rejected", "cancelled", "suspended", "blocked", "refunded", "hidden", "declined"], WAIT = ["pending", "offered", "submitted", "awaiting", "awaiting_payment", "placed", "late"];
 export const pill = (s, text) => h("span", { className: `pill ${GOOD.includes(s) ? "good" : BAD.includes(s) ? "bad" : WAIT.includes(s) ? "wait" : ""}` }, text ?? label(s));
 
 let timer;

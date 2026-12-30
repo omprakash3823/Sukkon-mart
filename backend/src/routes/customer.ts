@@ -6,13 +6,17 @@ import { deleteWithCode, deleteWithPassword, requestDeleteCode } from "../servic
 import { areaList, serve } from "../services/range.js";
 import { STATES, stateFromPincode } from "../lib/gst.js";
 import { f, idParam, notFound } from "../lib/http.js";
-import { login, logout, requestReset, requestSignup, requireUser, resetPassword, sessionHash, signup } from "../services/auth.js";
-import { home, PRODUCT_COLUMNS, searchProducts } from "../services/catalog.js";
+import { login, logout, requestReset, requestSignup, requireUser, resetPassword, sessionHash, signup, USER } from "../services/auth.js";
+import { home, NOT_EXPIRED, PRODUCT_COLUMNS, PRODUCT_DETAILS, productsByIds, searchProducts } from "../services/catalog.js";
+import { assertMayComplain, complain, complaintBody, complaintPhoto } from "../services/complaints.js";
+import { crashBody, saveCrash } from "../services/crashes.js";
+import { checkPaid, payLink, webhook } from "../services/gateway.js";
 import { billLink } from "../services/invoices.js";
 import { cancelByCustomer, getSettings, loadOrders, placeOrder, quote, submitPayment } from "../services/orders.js";
+import { checkPhoneCode, sendPhoneCode } from "../services/phone.js";
 import { pushConfig, registerPhone } from "../services/push.js";
-import { imageUpload, savePrivateImage } from "../services/storage.js";
-import { accountLimiter, authLimiter } from "./limits.js";
+import { imageUpload, savePrivateImage, sendImage } from "../services/storage.js";
+import { accountLimiter, authLimiter, crashLimiter } from "./limits.js";
 
 export const customer = Router();
 
@@ -46,9 +50,18 @@ customer.get("/me", requireUser, (_req, res) => { res.json(res.locals.user); });
 customer.patch("/me", requireUser, async (req, res) => {
   // The email is the login, so it can't be changed here without checking it. The admin can change it.
   const b = z.object({ name: f.text("Name", 80) }).parse(req.body);
-  res.json(await db.one("UPDATE users SET name=$2 WHERE id=$1 RETURNING id, phone, name, email, business_gstin, business_name, business_address", [res.locals.user.id, b.name]));
+  res.json(await db.one(`UPDATE users SET name=$2 WHERE id=$1 RETURNING ${USER}`, [res.locals.user.id, b.name]));
 });
 
+/** A code by SMS, to check that the mobile number is real. */
+customer.post("/me/phone/code", requireUser, authLimiter, async (req, res) => {
+  res.json({ ok: true, ...(await sendPhoneCode(res.locals.user, z.object({ phone: f.phone }).parse(req.body).phone)) });
+});
+customer.post("/me/phone", requireUser, authLimiter, async (req, res) => {
+  const b = z.object({ phone: f.phone, code }).parse(req.body);
+  await checkPhoneCode(res.locals.user.id, b.phone, b.code);
+  res.json(await db.one(`SELECT ${USER} FROM users WHERE id=$1`, [res.locals.user.id]));
+});
 customer.post("/me/delete", requireUser, authLimiter, async (req, res) => {
   await deleteWithPassword(res.locals.user.id, z.object({ password: z.string({ error: "Enter your password" }).min(1, "Enter your password").max(128) }).parse(req.body).password);
   res.json({ ok: true });
@@ -62,6 +75,12 @@ customer.post("/account/delete", authLimiter, async (req, res) => {
   await deleteWithCode(b.email, b.code);
   res.json({ ok: true });
 });
+/** Asked at every start: is this version still good enough? */
+customer.get("/app/config", async (_req, res) => {
+  const s = await getSettings();
+  res.json({ minVersion: s.minAppVersion ?? 0, latestVersion: s.latestAppVersion ?? 0 });
+});
+customer.post("/app/crash", crashLimiter, async (req, res) => { await saveCrash(crashBody.parse(req.body)); res.json({ ok: true }); });
 customer.get("/push/config", async (_req, res) => { res.json(await pushConfig()); });
 customer.post("/me/push", requireUser, async (req, res) => {
   await registerPhone(sessionHash(req), z.object({ token: z.string().min(20).max(4096) }).parse(req.body).token);
@@ -81,7 +100,7 @@ customer.get("/areas/check", async (req, res) => {
   res.json({ serviceable: !!area, area });
 });
 customer.get("/categories", async (_req, res) => {
-  res.json(await db.many("SELECT id, name, image_url FROM categories WHERE is_active ORDER BY sort_order, name"));
+  res.json(await db.many("SELECT id, name, image_url, is_food FROM categories WHERE is_active ORDER BY sort_order, name"));
 });
 customer.get("/home", async (req, res) => { const q = placeQuery.parse(req.query); res.json(await home(q.pincode, pointIn(q))); });
 customer.get("/products", async (req, res) => {
@@ -93,8 +112,8 @@ customer.get("/products", async (req, res) => {
 });
 customer.get("/products/:id", async (req, res) => {
   const p = await db.one(
-    `SELECT ${PRODUCT_COLUMNS}, c.name AS category_name FROM products p JOIN vendors v ON v.id=p.vendor_id JOIN categories c ON c.id=p.category_id
-     WHERE p.id=$1 AND p.is_active AND NOT p.is_deleted AND NOT p.is_blocked AND v.status='approved' AND c.is_active`, [idParam(req)]);
+    `SELECT ${PRODUCT_COLUMNS}, ${PRODUCT_DETAILS} FROM products p JOIN vendors v ON v.id=p.vendor_id JOIN categories c ON c.id=p.category_id
+     WHERE p.id=$1 AND p.is_active AND NOT p.is_deleted AND NOT p.is_blocked AND v.status='approved' AND c.is_active AND ${NOT_EXPIRED}`, [idParam(req)]);
   if (!p) throw notFound("Product");
   res.json(p);
 });
@@ -155,7 +174,7 @@ async function ownOrder(id: number, userId: number): Promise<Row> {
 
 customer.post("/orders", requireUser, async (req, res) => {
   const b = z.object({
-    addressId: z.number().int().positive(), items: cartItems, paymentMethod: z.enum(["cod", "upi"]),
+    addressId: z.number().int().positive(), items: cartItems, paymentMethod: z.enum(["cod", "upi", "online"]),
     expectedTotal: f.paise, idempotencyKey: z.string().min(8).max(64), note: f.optText(200),
     buyerGstin: f.gstin.default(""), buyerName: f.optText(120), buyerAddress: f.optText(250),
   }).refine((x) => !x.buyerGstin || x.buyerName.length >= 3, "Enter the business name for the GST bill")
@@ -196,3 +215,37 @@ customer.post("/orders/:id/cancel", requireUser, async (req, res) => {
   await cancelByCustomer(id, res.locals.user.id, f.optText(200).parse(req.body?.reason) || "Cancelled by customer");
   res.json(await ownOrder(id, res.locals.user.id));
 });
+
+/* ---------- the same order again ---------- */
+/** What of an old order can be bought now, at today's prices. The app puts it in the cart. */
+customer.get("/orders/:id/again", requireUser, async (req, res) => {
+  const q = placeQuery.parse(req.query), o = await ownOrder(idParam(req), res.locals.user.id);
+  // Items the shop removed are gone from order_items, but the customer did want them.
+  const wanted = new Map<number, { name: string; qty: number }>();
+  for (const i of o.vendorOrders.flatMap((v: Row) => [...v.items ?? [], ...v.removals ?? []])) wanted.set(i.productId, { name: i.name, qty: (wanted.get(i.productId)?.qty ?? 0) + i.qty });
+  const found = await productsByIds([...wanted.keys()], (await serve(q.pincode, pointIn(q))).shops);
+  const items = found.filter((p) => p.stock > 0 && p.vendorOpen).map((product) => ({ product, qty: Math.min(wanted.get(product.id)!.qty, product.stock, 50) }));
+  res.json({ items, missing: [...wanted].filter(([id]) => !items.some((i) => i.product.id === id)).map(([, w]) => w.name) });
+});
+
+/* ---------- online payment ---------- */
+customer.post("/orders/:id/pay", requireUser, async (req, res) => { res.json({ url: await payLink(idParam(req), res.locals.user.id) }); });
+customer.post("/orders/:id/pay/check", requireUser, async (req, res) => {
+  const id = idParam(req);
+  await checkPaid(id, res.locals.user.id);
+  res.json(await ownOrder(id, res.locals.user.id));
+});
+/** Razorpay tells us about a payment here. app.ts keeps the raw body, because the signature is made over it. */
+customer.post("/payments/razorpay", async (req, res) => {
+  await webhook(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), String(req.headers["x-razorpay-signature"] ?? ""));
+  res.json({ ok: true });
+});
+
+/* ---------- a problem with an order ---------- */
+customer.post("/orders/:id/problem", requireUser, imageUpload, async (req, res) => {
+  const id = idParam(req), uid = res.locals.user.id, b = complaintBody.parse(req.body);
+  const vo = await assertMayComplain(id, uid, b.vendorOrderId); // before writing a file
+  await complain(vo, uid, b, req.file ? await savePrivateImage(req.file) : null);
+  res.status(201).json(await ownOrder(id, uid));
+});
+customer.get("/problems/:id/photo", requireUser, async (req, res) => { await sendImage(res, await complaintPhoto(idParam(req), { userId: res.locals.user.id }), false); });
