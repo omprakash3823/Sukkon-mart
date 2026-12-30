@@ -48,6 +48,7 @@ fun CartScreen(nav: NavHostController, vm: CartVm = viewModel()) {
     if (checkPhone) PhoneCheckDialog({ vm.checkPhone.value = false }) { vm.checkPhone.value = false; order() }
     val coupon by vm.coupon.collectAsStateWithLifecycle()
     val slot by vm.slot.collectAsStateWithLifecycle()
+    val useWallet by vm.useWallet.collectAsStateWithLifecycle()
     val options by vm.options.state.collectAsStateWithLifecycle()
     val gstBill by vm.gstBill.collectAsStateWithLifecycle()
     val buyerGstin by vm.buyerGstin
@@ -88,6 +89,11 @@ fun CartScreen(nav: NavHostController, vm: CartVm = viewModel()) {
                         AmountRow("Delivery fee", if (q.deliveryFee == 0) "FREE" else rupees(q.deliveryFee))
                         q.freeAbove?.takeIf { q.deliveryFee > 0 }?.let { Text("Add ${rupees(it - q.subtotal)} more for free delivery", color = Brand.DeepOrange, style = MaterialTheme.typography.bodySmall) }
                         if (q.discount > 0) AmountRow("Coupon ${q.coupon?.code.orEmpty()}", "-" + rupees(q.discount), color = Brand.DeepGreen)
+                        if (q.walletUsable > 0 || useWallet) Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Use ${rupees(q.walletUsable)} from your wallet", Modifier.weight(1f), color = Brand.DeepGreen, fontWeight = FontWeight.SemiBold)
+                            Switch(useWallet, { vm.useWallet.value = it })
+                        }
+                        if (q.wallet > 0) AmountRow("Wallet", "-" + rupees(q.wallet), color = Brand.DeepGreen)
                         HorizontalDivider(Modifier.padding(vertical = 6.dp))
                         AmountRow("To pay", rupees(q.total), strong = true)
                         if (q.savings > 0) Text("You save ${rupees(q.savings)} on this order", color = Brand.DeepGreen, fontWeight = FontWeight.SemiBold)
@@ -104,7 +110,7 @@ fun CartScreen(nav: NavHostController, vm: CartVm = viewModel()) {
                         }
                     }
                 }
-                options.data?.slots?.takeIf { it.isNotEmpty() }?.let { slots -> item { SlotPanel(slots, slot) { vm.slot.value = it } } }
+                options.data?.slots?.takeIf { it.isNotEmpty() }?.let { slots -> item { SlotPanel(slots, slot, q.needsSlot || slot != null && cart.values.any { !it.product.vendorOpen }) { vm.slot.value = it } } }
                 item {
                     Panel {
                         Text("Pay with", fontWeight = FontWeight.Bold)
@@ -133,6 +139,7 @@ fun CartScreen(nav: NavHostController, vm: CartVm = viewModel()) {
             Column(Modifier.background(MaterialTheme.colorScheme.surface).navigationBarsPadding().padding(12.dp)) {
                 ErrorText(error)
                 if (q.subtotal < q.minOrder) Text("Minimum order here is ${rupees(q.minOrder)}", Modifier.padding(bottom = 6.dp), color = Brand.DeepOrange)
+                if (q.needsSlot) Text(if (slot == null) "A shop is closed now. Choose a delivery time above." else "A shop is closed at this time. Choose another delivery time above.", Modifier.padding(bottom = 6.dp), color = Brand.DeepOrange)
                 if (!gstReady) Text("Enter your 15-character GSTIN, business name and registered address with pincode", Modifier.padding(bottom = 6.dp), color = Brand.DeepOrange)
                 if (place?.addressId == null) PrimaryButton("Choose delivery address", { nav.navigate("addresses") }, Modifier.fillMaxWidth())
                 else PrimaryButton(if (method != "cod") "Continue to pay ${rupees(q.total)}" else "Place order · ${rupees(q.total)}", { order() }, Modifier.fillMaxWidth(), q.canCheckout && method in methods && gstReady && !load.loading && load.error == null, busy || load.loading)
@@ -173,9 +180,9 @@ private fun CouponPanel(q: Quote, code: String, offers: List<Coupon>, loading: B
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SlotPanel(slots: List<Slot>, chosen: Slot?, onChoose: (Slot?) -> Unit) = Panel {
+private fun SlotPanel(slots: List<Slot>, chosen: Slot?, closed: Boolean, onChoose: (Slot?) -> Unit) = Panel {
     Text("When should it come?", fontWeight = FontWeight.Bold)
-    FilterChip(chosen == null, { onChoose(null) }, { Text("As soon as possible") })
+    if (!closed || chosen == null) FilterChip(chosen == null, { onChoose(null) }, { Text("As soon as possible") }, enabled = !closed)
     slots.groupBy { it.date }.forEach { (date, list) ->
         Text(when (date) { java.time.LocalDate.now().toString() -> "Today"; java.time.LocalDate.now().plusDays(1).toString() -> "Tomorrow"; else -> dayLabel(date) }, color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -41,6 +41,7 @@ fun statusLabel(status: String): String = when (status) {
     "packed" -> "Packed"
     "out_for_delivery" -> "Out for delivery"
     "delivered" -> "Delivered"
+    "delivery_failed" -> "Not delivered"
     "cancelled" -> "Cancelled"
     "refunded" -> "Refunded"
     else -> status.replace('_', ' ').replaceFirstChar { it.uppercase() }

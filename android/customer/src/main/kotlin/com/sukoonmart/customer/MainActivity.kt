@@ -23,6 +23,7 @@ import androidx.navigation.NavType
 import androidx.navigation.compose.*
 import androidx.navigation.navArgument
 import com.sukoonmart.core.sukoon
+import com.sukoonmart.core.ui.InboxScreen
 import com.sukoonmart.core.ui.LoginScreen
 import com.sukoonmart.core.ui.SukoonTheme
 import com.sukoonmart.core.ui.Text
@@ -59,18 +60,19 @@ private fun Root(tapped: MutableStateFlow<Tapped?>) {
     LaunchedEffect(token) { if (token == null) riding = false else store.loadMine() }
     LaunchedEffect(rider) { if (rider && store.place.value == null) riding = true }
     var shopTaps by remember { mutableIntStateOf(0) }
+    var shopProducts by remember { mutableStateOf(false) }
     LaunchedEffect(target, token) {
         val to = target ?: return@LaunchedEffect
         if (token == null) { tapped.value = null; return@LaunchedEffect }
         session.setSelling(to.side == "shop")
         riding = to.side == "rider"
         if (to.side == "rider") tapped.value = null
-        if (to.side == "shop") { shopTaps++; tapped.value = null } // an order to open is cleared by Shop, once it is on screen
+        if (to.side == "shop") { shopTaps++; shopProducts = to.productId != null; tapped.value = null } // an order to open is cleared by Shop, once it is on screen
     }
     val t = token
     when {
         t == null -> LoginScreen(selling, session::setSelling)
-        selling -> VendorHome(t, shopTaps)
+        selling -> VendorHome(t, shopTaps, shopProducts)
         riding -> RiderScreen { riding = false }
         place == null -> LocationScreen(onDone = {}, onBack = null)
         else -> Shop(target?.takeIf { it.side == "customer" }, { riding = true }) { tapped.value = null }
@@ -112,6 +114,8 @@ private fun Shop(open: Tapped?, onRide: () -> Unit, onOpened: () -> Unit) {
             composable("location") { LocationScreen({ nav.popBackStack() }, { nav.popBackStack() }) }
             composable("cart") { CartScreen(nav) }
             composable("addresses") { AddressesScreen(nav) }
+            composable("news") { InboxScreen("customer", { n -> n.orderId?.let { nav.navigate("order/$it") } ?: n.productId?.let { nav.navigate("product/$it") } }) { nav.popBackStack() } }
+            composable("wallet") { WalletScreen(nav) }
             composable("orders") { OrdersScreen(nav) }
             composable("order/{id}", idArg) { OrderScreen(nav) }
             composable("pay/{id}", idArg) { PayScreen(nav) }

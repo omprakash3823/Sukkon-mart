@@ -47,6 +47,15 @@ export function testEmail(to: string): Mail {
   return { to, subject: "Sukoon Mart: test email", text: line, html: layout(line, p(line)) };
 }
 
+/** Something waits for the owner of Sukoon Mart. */
+export function alertEmail(to: string, title: string, body: string): Mail {
+  const where = `${config.publicUrl}/admin/`;
+  return { to, subject: `Sukoon Mart: ${title}`, text: `${body}\n\n${where}`, html: layout(body, p(`<b>${esc(title)}</b>`) + p(esc(body)) + p(`<a href="${esc(where)}" style="color:#1f7a0c">Open the admin panel</a>`)) };
+}
+export function shopStatusEmail(to: string, title: string, body: string): Mail {
+  return { to, subject: title, text: body, html: layout(body, p(`<b>${esc(title)}</b>`) + p(esc(body))) };
+}
+
 export function welcomeEmail(user: Row, seller: boolean, settings: Row): Mail {
   const pay = [settings.codEnabled && "cash on delivery", settings.upiEnabled && settings.upiId && "UPI"].filter(Boolean).join(" or ");
   const steps: [string, string][] = seller ? [

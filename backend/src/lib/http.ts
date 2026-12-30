@@ -28,6 +28,8 @@ export const f = {
   pincode: z.string().trim().regex(/^[1-9]\d{5}$/, "Enter a valid 6-digit pincode"),
   text: (label: string, max = 120) => z.string({ error: `${label} is required` }).trim().min(1, `${label} is required`).max(max, `${label} is too long`),
   optText: (max = 300) => z.string().trim().max(max).default(""),
+  ifsc: z.string().trim().toUpperCase().regex(/^([A-Z]{4}0[A-Z0-9]{6})?$/, "Enter the 11-character IFSC code, e.g. SBIN0001234"),
+  bankAccount: z.string().trim().regex(/^(\d{9,18})?$/, "Enter the bank account number: 9 to 18 digits"),
   upi: z.string().trim().regex(/^([\w.\-]{2,}@[A-Za-z][\w.\-]+)?$/, "Enter a valid UPI ID, e.g. name@bank"),
   paise: z.number().int().min(0).max(100_000_000),
   bps: z.number().int().min(0).max(10_000),

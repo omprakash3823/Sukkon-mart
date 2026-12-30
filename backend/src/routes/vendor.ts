@@ -5,12 +5,14 @@ import { badRequest, conflict, f, idParam, notFound } from "../lib/http.js";
 import { requireApprovedVendor, requireUser, requireVendor } from "../services/auth.js";
 import { complaintPhoto } from "../services/complaints.js";
 import { billLink, chargesGst, commissionBillLink, commissionBills } from "../services/invoices.js";
-import { advance, cancelVendorOrder, getSettings, removeBody, removeItems, RETURNS } from "../services/orders.js";
+import { mailAdmin, tellAdmin } from "../services/alerts.js";
+import { flushPush, notify } from "../services/push.js";
+import { advance, cancelVendorOrder, deliveryFailed, failedBody, getSettings, removeBody, removeItems, RETURNS } from "../services/orders.js";
 import { acceptRange, applyForRange, rangeOf, setDeliveryKm, stopRange, withReach } from "../services/range.js";
 import { importProducts } from "../services/productImport.js";
 import { createProduct, deleteProduct, newProductBody, productBody, updateProduct, VENDOR_PRODUCT } from "../services/products.js";
 import { finishReplacement, moveReturn, returnPhoto } from "../services/returns.js";
-import { addRider, assignBody, assignRider, cashBody, riderBody, riderChange, riderList, setRiderActive, takeCash } from "../services/riders.js";
+import { addRider, assignBody, assignRider, cashBody, payBody, payRider, rateBody, riderBody, riderChange, riderList, setRate, setRiderActive, takeCash } from "../services/riders.js";
 import { imageUpload, savePublicImage, sendImage, sheetUpload } from "../services/storage.js";
 
 export const vendor = Router();
@@ -20,9 +22,11 @@ const shopBody = z.object({
   storeName: f.text("Shop name", 80), ownerName: f.text("Owner name", 80), address: f.text("Shop address", 250), pincode: f.pincode,
   lat: f.lat, lng: f.lng, gstin: f.optText(15), fssai: f.optText(14), payoutUpi: f.upi.default(""),
   gstEnrolment: f.gstEnrolment.optional(), // left out by older apps
+  bank: z.object({ holder: f.optText(80), account: f.bankAccount, ifsc: f.ifsc })
+    .refine((b) => [b.holder, b.account, b.ifsc].every(Boolean) || ![b.holder, b.account, b.ifsc].some(Boolean), "Fill in the account holder, account number and IFSC, or none of them").optional(),
 });
 const shopValues = (b: z.infer<typeof shopBody>) =>
-  [b.storeName, b.ownerName, b.address, b.pincode, b.lat ?? null, b.lng ?? null, b.gstin.toUpperCase(), b.fssai, b.payoutUpi, b.gstEnrolment ?? null];
+  [b.storeName, b.ownerName, b.address, b.pincode, b.lat ?? null, b.lng ?? null, b.gstin.toUpperCase(), b.fssai, b.payoutUpi, b.gstEnrolment ?? null, b.bank?.holder ?? null, b.bank?.account ?? null, b.bank?.ifsc ?? null];
 /** Numbers saved before they were checked may stay as they are until someone edits them. */
 function checkNumbers(b: z.infer<typeof shopBody>, old?: Row) {
   if (b.gstin.toUpperCase() !== old?.gstin) f.gstin.parse(b.gstin);
@@ -48,11 +52,15 @@ vendor.post("/register", async (req, res) => {
   const uid = res.locals.user.id;
   // A rejected applicant may correct the details and apply again.
   const n = await db.run(
-    `INSERT INTO vendors (store_name, owner_name, address, pincode, lat, lng, gstin, fssai, payout_upi, gst_enrolment, owner_user_id)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,coalesce($10,''),$11)
+    `INSERT INTO vendors (store_name, owner_name, address, pincode, lat, lng, gstin, fssai, payout_upi, gst_enrolment, bank_holder, bank_account, bank_ifsc, owner_user_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,coalesce($10,''),coalesce($11,''),coalesce($12,''),coalesce($13,''),$14)
      ON CONFLICT (owner_user_id) DO UPDATE SET store_name=$1, owner_name=$2, address=$3, pincode=$4, lat=$5, lng=$6, gstin=$7, fssai=$8,
-       payout_upi=$9, gst_enrolment=coalesce($10,vendors.gst_enrolment), status='pending', status_note='' WHERE vendors.status='rejected'`, [...shopValues(b), uid]);
+       payout_upi=$9, gst_enrolment=coalesce($10,vendors.gst_enrolment), bank_holder=coalesce($11,vendors.bank_holder), bank_account=coalesce($12,vendors.bank_account), bank_ifsc=coalesce($13,vendors.bank_ifsc), status='pending', status_note='' WHERE vendors.status='rejected'`, [...shopValues(b), uid]);
   if (!n) throw conflict("already_registered", "You have already registered a shop");
+  const news = `${b.storeName}, ${b.pincode}. Check it and approve or reject it`;
+  await tellAdmin(db, { tag: `shop-${uid}`, title: "New shop to check", body: news });
+  void flushPush();
+  mailAdmin("New shop to check", news);
   res.status(201).json({ vendor: await shopOf(uid) });
 });
 
@@ -65,8 +73,13 @@ vendor.put("/me", async (req, res) => {
   if (["approved", "suspended"].includes(old.status) && (b.gstin.toUpperCase() !== old.gstin || (b.gstEnrolment ?? old.gstEnrolment) !== old.gstEnrolment))
     throw conflict("gst_locked", "Only Sukoon Mart can change GST numbers after approval. Please contact support.");
   await db.run(
-    `UPDATE vendors SET store_name=$1, owner_name=$2, address=$3, pincode=$4, lat=$5, lng=$6, gstin=$7, fssai=$8, payout_upi=$9, gst_enrolment=coalesce($10,gst_enrolment) WHERE id=$11`,
+    `UPDATE vendors SET store_name=$1, owner_name=$2, address=$3, pincode=$4, lat=$5, lng=$6, gstin=$7, fssai=$8, payout_upi=$9, gst_enrolment=coalesce($10,gst_enrolment),
+       bank_holder=coalesce($11,bank_holder), bank_account=coalesce($12,bank_account), bank_ifsc=coalesce($13,bank_ifsc) WHERE id=$14`,
     [...shopValues(b), res.locals.vendor.id]);
+  if (b.payoutUpi !== old.payoutUpi || (b.bank && (b.bank.account !== old.bankAccount || b.bank.ifsc !== old.bankIfsc))) { // so that a stranger with the phone cannot do this unnoticed
+    await notify(db, { userId: res.locals.user.id, side: "shop", tag: "payout-details", title: "Payout details changed", body: "If this was not you, change your password and contact support" });
+    void flushPush();
+  }
   res.json({ vendor: await shopOf(res.locals.user.id) });
 });
 vendor.post("/me/open", async (req, res) => {
@@ -201,6 +214,10 @@ vendor.post("/orders/:id/status", async (req, res) => {
   await advance(idParam(req), status, "vendor", res.locals.vendor.id, code);
   res.json(await oneOrder(res.locals.vendor.id, idParam(req)));
 });
+vendor.post("/orders/:id/failed", async (req, res) => {
+  await deliveryFailed(idParam(req), "vendor", failedBody.parse(req.body), res.locals.vendor.id);
+  res.json(await oneOrder(res.locals.vendor.id, idParam(req)));
+});
 vendor.post("/orders/:id/remove-items", async (req, res) => {
   await removeItems(idParam(req), "vendor", removeBody.parse(req.body), res.locals.vendor.id);
   res.json(await oneOrder(res.locals.vendor.id, idParam(req)));
@@ -218,6 +235,8 @@ vendor.get("/riders", async (_req, res) => { await riders(res); });
 vendor.post("/riders", requireApprovedVendor, async (req, res) => { await addRider(res.locals.vendor.id, riderBody.parse(req.body)); await riders(res); });
 vendor.post("/riders/:id/active", async (req, res) => { await setRiderActive(idParam(req), res.locals.vendor.id, riderChange.parse(req.body).isActive); await riders(res); });
 vendor.post("/riders/:id/cash", async (req, res) => { await takeCash(idParam(req), res.locals.vendor.id, cashBody.parse(req.body).amount); await riders(res); });
+vendor.post("/riders/:id/rate", async (req, res) => { await setRate(idParam(req), res.locals.vendor.id, rateBody.parse(req.body).payPerDelivery); await riders(res); });
+vendor.post("/riders/:id/pay", async (req, res) => { await payRider(idParam(req), res.locals.vendor.id, payBody.parse(req.body)); await riders(res); });
 vendor.post("/orders/:id/rider", async (req, res) => {
   await assignRider(idParam(req), assignBody.parse(req.body).riderId, res.locals.vendor.id);
   res.json(await oneOrder(res.locals.vendor.id, idParam(req)));

@@ -9,22 +9,24 @@ import { addBanner, bannerBody, bannerList, editBanner } from "../services/banne
 import { closeComplaint, complaintList, complaintPhoto } from "../services/complaints.js";
 import { addCoupon, couponBody, couponList, editCoupon } from "../services/coupons.js";
 import { crashList, forgetCrash } from "../services/crashes.js";
-import { testEmail } from "../services/emails.js";
+import { shopStatusEmail, testEmail } from "../services/emails.js";
 import { gatewayStatus, refundOnline, saveGateway } from "../services/gateway.js";
 import { einvoiceFile, einvoicesWaiting, gstr1, gstr3b, gstr8, saveIrns } from "../services/gstFiling.js";
 import { gstReport, reportCsv } from "../services/gstReports.js";
 import { billLink, commissionBillLink, commissionBills, makeLink } from "../services/invoices.js";
 import { mailProblem, mailStatus, saveMailSettings, sendMail, testConnection } from "../services/mailer.js";
-import { advance, cancelVendorOrder, getSettings, loadOrders, refundDelivered, removeBody, removeItems, resolveRefund, reviewPayment } from "../services/orders.js";
+import { advance, cancelVendorOrder, deliveryFailed, failedBody, getSettings, loadOrders, refundDelivered, removeBody, removeItems, resolveRefund, reviewPayment } from "../services/orders.js";
 import { approveRange, endActive, rangeList, rejectRange, stopRange, withReach, withShopCounts } from "../services/range.js";
 import { saveSms, smsReady, smsStatus, testSms } from "../services/phone.js";
-import { pushStatus, savePush, testPush } from "../services/push.js";
+import { broadcastBody, broadcastList, broadcastReach, sendBroadcast } from "../services/inbox.js";
+import { adjustWallet } from "../services/wallet.js";
+import { flushPush, notify, pushStatus, savePush, testPush } from "../services/push.js";
 import { addStaff, changeOwnPassword, editStaff, logList, newStaff, recordChanges, requireRole, resetStaffPassword, staffList, updateStaff } from "../services/staff.js";
 import { legalBody, missing, saveLegal } from "../services/legal.js";
 import { deleteProduct, productBody, updateProduct } from "../services/products.js";
 import { declineBody, declineReturn, finishReplacement, moveReturn, refundReturn, returnList, returnPhoto } from "../services/returns.js";
 import { hideReview, reviewList } from "../services/reviews.js";
-import { addRider, assignBody, assignRider, cashBody, riderBody, riderChange, riderList, setRiderActive, takeCash } from "../services/riders.js";
+import { addRider, assignBody, assignRider, cashBody, payBody, payRider, rateBody, riderBody, riderChange, riderList, setRate, setRiderActive, takeCash } from "../services/riders.js";
 import { slotBody } from "../services/slots.js";
 import { imageUpload, savePublicImage, sendImage } from "../services/storage.js";
 import { adminAccountLimiter, adminLoginLimiter } from "./limits.js";
@@ -72,6 +74,9 @@ admin.get("/dashboard", async (_req, res) => {
     (SELECT coalesce(sum(amount) FILTER (WHERE type LIKE 'commission%'),0) FROM platform_ledger) AS commission,
     (SELECT coalesce(sum(amount) FILTER (WHERE type LIKE 'delivery%'),0) FROM platform_ledger) AS delivery_fees,
     (SELECT coalesce(-sum(amount) FILTER (WHERE type LIKE 'coupon%'),0) FROM platform_ledger) AS coupon_cost,
+    (SELECT coalesce(-sum(amount) FILTER (WHERE type LIKE 'wallet%'),0) FROM platform_ledger) AS wallet_cost,
+    (SELECT coalesce(sum(amount),0) FROM wallet_ledger) AS wallet_open,
+    (SELECT count(*) FROM vendor_orders WHERE status='packed' AND delivery_problem IS NOT NULL) AS not_delivered,
     (SELECT count(*) FROM orders WHERE (created_at AT TIME ZONE 'Asia/Kolkata')::date = (now() AT TIME ZONE 'Asia/Kolkata')::date) AS orders_today,
     (SELECT count(*) FROM vendor_orders WHERE status IN ('placed','accepted','packed','out_for_delivery')) AS open_orders,
     (SELECT count(*) FROM vendor_orders WHERE status='placed' AND late_at IS NOT NULL) AS late_orders,
@@ -88,7 +93,7 @@ admin.get("/dashboard", async (_req, res) => {
     LEFT JOIN vendor_orders vo ON vo.status='delivered' AND (vo.delivered_at AT TIME ZONE 'Asia/Kolkata')::date = d::date GROUP BY d ORDER BY d`);
   if (res.locals.admin.role === "orders") { // no business totals
     const t = totals as Record<string, unknown>;
-    return void res.json({ ordersToday: t.ordersToday, openOrders: t.openOrders, lateOrders: t.lateOrders, problemsOpen: t.problemsOpen, returnsOpen: t.returnsOpen });
+    return void res.json({ ordersToday: t.ordersToday, openOrders: t.openOrders, lateOrders: t.lateOrders, notDelivered: t.notDelivered, problemsOpen: t.problemsOpen, returnsOpen: t.returnsOpen });
   }
   res.json({ ...totals, daily });
 });
@@ -98,6 +103,8 @@ admin.get("/customers", async (req, res) => {
   const { q, page } = listQuery.parse(req.query);
   res.json(paged(await db.many(
     `SELECT u.id, u.phone, u.name, u.email, u.email_verified_at IS NOT NULL AS can_log_in, u.phone_verified_at IS NOT NULL AS phone_verified, u.cod_blocked, u.is_blocked, u.deleted_at IS NOT NULL AS is_deleted, u.created_at, count(o.id) AS orders,
+       (SELECT coalesce(sum(amount),0) FROM wallet_ledger WHERE user_id=u.id) AS wallet,
+       (SELECT count(*) FROM vendor_orders vo JOIN orders x ON x.id=vo.order_id WHERE x.user_id=u.id AND vo.delivery_problem='refused') AS refused,
        EXISTS (SELECT 1 FROM vendors v WHERE v.owner_user_id=u.id) AS is_vendor
      FROM users u LEFT JOIN orders o ON o.user_id=u.id WHERE u.phone LIKE $1 OR u.name ILIKE $1 OR u.email ILIKE $1
      GROUP BY u.id ORDER BY u.id DESC LIMIT ${LIMIT + 1} OFFSET $2`, [like(q), (page - 1) * LIMIT])));
@@ -121,6 +128,17 @@ admin.post("/customers/:id/email", async (req, res) => {
   res.json({ ok: true });
 });
 
+admin.post("/customers/:id/wallet", async (req, res) => {
+  const b = z.object({ amount: z.number({ error: "Enter the amount" }).int().min(-10_000_000).max(10_000_000).refine((n) => n !== 0, "Enter the amount"), note: f.text("Reason", 200) }).parse(req.body);
+  await adjustWallet(idParam(req), b.amount, b.note);
+  res.json({ ok: true });
+});
+
+/* ---------- messages to customers ---------- */
+admin.get("/broadcasts", async (_req, res) => { res.json(await broadcastList()); });
+admin.post("/broadcasts/reach", async (req, res) => { res.json({ people: await broadcastReach(broadcastBody.shape.pincodes.parse(req.body?.pincodes)) }); });
+admin.post("/broadcasts", async (req, res) => { res.status(201).json(await sendBroadcast(broadcastBody.parse(req.body))); });
+
 /* ---------- vendors ---------- */
 admin.get("/vendors", async (req, res) => {
   const { q, status, page } = listQuery.parse(req.query);
@@ -138,8 +156,9 @@ admin.get("/vendors", async (req, res) => {
 });
 admin.post("/vendors/:id/status", async (req, res) => {
   const b = z.object({ status: z.enum(["approved", "rejected", "suspended"]), note: f.optText(300) }).parse(req.body);
-  const id = idParam(req);
-  await tx(async (t) => {
+  const id = idParam(req), [title, text] = { approved: ["Your shop is approved", "You can add products and sell now"], rejected: ["Your shop was not approved", "Correct the details and send them again"], suspended: ["Your shop is paused", "Customers cannot see it now"] }[b.status];
+  const body = b.note ? `${text}. ${b.note}` : text!;
+  const to = await tx(async (t) => {
     const v = await t.one("SELECT * FROM vendors WHERE id=$1 FOR UPDATE", [id]);
     if (!v) throw notFound("Vendor");
     if (b.status === "approved" && (await t.one("SELECT 1 FROM users WHERE id=$1 AND deleted_at IS NOT NULL", [v.ownerUserId]))) throw badRequest("owner_deleted", "The owner deleted this account, so the shop stays closed");
@@ -147,7 +166,12 @@ admin.post("/vendors/:id/status", async (req, res) => {
       throw badRequest("gst_missing", "Add the shop's GSTIN, or its GST enrolment number if it is not registered, under Edit first. The law requires one of them to sell on a marketplace.");
     await t.run("UPDATE vendors SET status=$2, status_note=$3 WHERE id=$1", [id, b.status, b.note]);
     if (b.status === "suspended") await endActive(t, id, "Shop suspended"); // no monthly charge while it cannot sell
+    if (v.status === b.status) return null;
+    await notify(t, { userId: v.ownerUserId, side: "shop", tag: "shop-status", title: title!, body });
+    return (await t.one("SELECT email FROM users WHERE id=$1 AND email_verified_at IS NOT NULL AND deleted_at IS NULL", [v.ownerUserId]))?.email as string | undefined;
   });
+  void flushPush();
+  if (to) sendMail(shopStatusEmail(to, title!, body)).catch((e) => console.error("shop status email failed", e));
   res.json({ ok: true });
 });
 admin.put("/vendors/:id", async (req, res) => {
@@ -269,7 +293,7 @@ admin.delete("/areas/:id", async (req, res) => {
 admin.get("/orders", async (req, res) => {
   const { q, status, page } = listQuery.parse(req.query);
   res.json(paged(await loadOrders(
-    `($1='' OR 'SM' || (100000 + o.id) = upper($1) OR u.phone = $1) AND ($2='' OR EXISTS (SELECT 1 FROM vendor_orders z WHERE z.order_id=o.id AND CASE WHEN $2='late' THEN z.status='placed' AND z.late_at IS NOT NULL ELSE z.status=$2 END))`,
+    `($1='' OR 'SM' || (100000 + o.id) = upper($1) OR u.phone = $1) AND ($2='' OR EXISTS (SELECT 1 FROM vendor_orders z WHERE z.order_id=o.id AND CASE WHEN $2='late' THEN z.status='placed' AND z.late_at IS NOT NULL WHEN $2='failed' THEN z.status='packed' AND z.delivery_problem IS NOT NULL ELSE z.status=$2 END))`,
     [q, status], { audience: "admin", limit: LIMIT + 1, offset: (page - 1) * LIMIT })));
 });
 admin.post("/vendor-orders/:id/status", async (req, res) => {
@@ -283,6 +307,7 @@ admin.post("/vendor-orders/:id/cancel", async (req, res) => {
   await cancelVendorOrder(idParam(req), "admin", reasonBody.parse(req.body).reason);
   res.json({ ok: true });
 });
+admin.post("/vendor-orders/:id/failed", async (req, res) => { await deliveryFailed(idParam(req), "admin", failedBody.parse(req.body)); res.json({ ok: true }); });
 admin.post("/vendor-orders/:id/remove-items", async (req, res) => {
   await removeItems(idParam(req), "admin", removeBody.parse(req.body));
   res.json({ ok: true });
@@ -314,7 +339,7 @@ admin.post("/payments/:id/review", async (req, res) => {
 admin.get("/refunds", async (req, res) => {
   const { status, page } = listQuery.parse(req.query);
   res.json(paged(await db.many(
-    `SELECT r.*, 'SM' || (100000 + o.id) AS order_code, o.payment_method, o.payment_status, u.phone, u.name, v.store_name
+    `SELECT r.*, 'SM' || (100000 + o.id) AS order_code, o.payment_method, o.payment_status, u.phone, u.name, u.refund_upi, v.store_name
      FROM refunds r JOIN vendor_orders vo ON vo.id=r.vendor_order_id JOIN orders o ON o.id=vo.order_id JOIN users u ON u.id=o.user_id JOIN vendors v ON v.id=vo.vendor_id
      WHERE ($1='' OR r.status=$1) ORDER BY (r.status='pending') DESC, r.id DESC LIMIT ${LIMIT + 1} OFFSET $2`, [status, (page - 1) * LIMIT])));
 });
@@ -361,6 +386,8 @@ admin.get("/riders", async (req, res) => {
 admin.post("/riders", async (req, res) => { await addRider(null, riderBody.parse(req.body)); res.status(201).json({ ok: true }); });
 admin.post("/riders/:id/active", async (req, res) => { await setRiderActive(idParam(req), null, riderChange.parse(req.body).isActive); res.json({ ok: true }); });
 admin.post("/riders/:id/cash", async (req, res) => { await takeCash(idParam(req), null, cashBody.parse(req.body).amount); res.json({ ok: true }); });
+admin.post("/riders/:id/rate", async (req, res) => { await setRate(idParam(req), null, rateBody.parse(req.body).payPerDelivery); res.json({ ok: true }); });
+admin.post("/riders/:id/pay", async (req, res) => { await payRider(idParam(req), null, payBody.parse(req.body)); res.json({ ok: true }); });
 admin.post("/vendor-orders/:id/rider", async (req, res) => { await assignRider(idParam(req), assignBody.parse(req.body).riderId); res.json({ ok: true }); });
 
 /* ---------- coupons, banners, delivery times, reviews ---------- */
@@ -441,6 +468,8 @@ admin.put("/settings", async (req, res) => {
       .refine((v) => v.min == null || (v.latest != null && v.latest >= v.min), "The oldest version that still works cannot be newer than the version on Google Play").optional(),
     accept: z.object({ remindMinutes: z.number({ error: "Enter when to remind the shop" }).int().min(1).max(240), cancelMinutes: z.number().int().min(2).max(1440).nullable() })
       .refine((a) => a.cancelMinutes == null || a.cancelMinutes > a.remindMinutes, "The shop must be reminded before the order is cancelled").optional(),
+    alertEmail: z.union([z.literal(""), f.email]).optional(),
+    referral: z.object({ reward: f.paise, welcome: f.paise, minOrder: f.paise, walletMaxBps: z.number({ error: "Enter how much of an order the wallet can pay" }).int().min(0).max(9000, "The wallet can pay at most 90% of an order") }).optional(),
     tcsGstin: z.string().trim().toUpperCase().refine((s) => s === "" || isTcsGstin(s), "This TCS GSTIN is not valid. It has a C as the 14th character.").optional(),
   }).refine((s) => !s.upiEnabled || s.upiId, "Enter your UPI ID to accept UPI payments")
     .refine((s) => !s.businessGstin || (s.businessName && s.businessAddress && s.deliveryGstBps != null), "With a GSTIN, also fill in the business name, address and GST rate on delivery")
@@ -462,6 +491,8 @@ admin.put("/settings", async (req, res) => {
   if (b.deliveryCode != null) await db.run("UPDATE settings SET delivery_code_enabled=$1", [b.deliveryCode]);
   if (b.returnDays != null || b.supportWhatsapp != null) await db.run("UPDATE settings SET return_days=coalesce($1,return_days), support_whatsapp=coalesce($2,support_whatsapp)", [b.returnDays ?? null, b.supportWhatsapp ?? null]);
   if (b.accept) await db.run("UPDATE settings SET accept_remind_minutes=$1, accept_cancel_minutes=$2", [b.accept.remindMinutes, b.accept.cancelMinutes]);
+  if (b.alertEmail != null) await db.run("UPDATE settings SET alert_email=$1", [b.alertEmail]);
+  if (b.referral) await db.run("UPDATE settings SET referral_reward=$1, referral_welcome=$2, referral_min_order=$3, wallet_max_bps=$4", [b.referral.reward, b.referral.welcome, b.referral.minOrder, b.referral.walletMaxBps]);
   res.json(await getSettings());
 });
 

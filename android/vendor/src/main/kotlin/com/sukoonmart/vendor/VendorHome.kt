@@ -16,10 +16,10 @@ import com.sukoonmart.core.ui.Text
 
 /** The selling side of the app. Keyed by login, so a second shop on the same phone never sees the first shop's data. [openOrders] goes up each time an order notification is tapped. */
 @Composable
-fun VendorHome(token: String, openOrders: Int = 0) = Shop(viewModel(key = "shop-$token"), openOrders)
+fun VendorHome(token: String, openOrders: Int = 0, products: Boolean = false) = Shop(viewModel(key = "shop-$token"), openOrders, products)
 
 @Composable
-private fun Shop(vm: ShopVm, openOrders: Int) {
+private fun Shop(vm: ShopVm, openOrders: Int, products: Boolean) {
     val load by vm.shop.state.collectAsStateWithLifecycle()
     LoadContent(load, { vm.shop.refresh() }) { result ->
         val shop = result.vendor
@@ -31,7 +31,7 @@ private fun Shop(vm: ShopVm, openOrders: Int) {
                 if (retry) ShopForm(vm, shop, onClose = { retry = false }, register = true)
                 else Column { Message("Your application was not approved", shop.statusNote, Modifier.weight(1f), "Edit and apply again") { retry = true }; LogoutButton(vm) }
             }
-            else -> Tabs(vm, openOrders)
+            else -> Tabs(vm, openOrders, products)
         }
     }
 }
@@ -42,9 +42,11 @@ private fun Shop(vm: ShopVm, openOrders: Int) {
 }
 
 @Composable
-private fun Tabs(vm: ShopVm, openOrders: Int) {
+private fun Tabs(vm: ShopVm, openOrders: Int, products: Boolean) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    LaunchedEffect(openOrders) { if (openOrders > 0) { tab = 0; vm.openTab("new"); vm.pollOrders() } }
+    LaunchedEffect(openOrders) { if (openOrders > 0) { tab = if (products) 1 else 0; vm.openTab("new"); vm.pollOrders() } }
+    var news by rememberSaveable { mutableStateOf(false) }
+    if (news) { InboxScreen("shop", { n -> tab = if (n.productId != null) 1 else 0; news = false }) { news = false }; return }
     AskForNotifications()
     val dash by vm.dashboard.state.collectAsStateWithLifecycle()
     Poll(15) { vm.pollOrders() }
@@ -59,7 +61,7 @@ private fun Tabs(vm: ShopVm, openOrders: Int) {
         }
     }) { pad ->
         Box(Modifier.padding(pad).consumeWindowInsets(pad)) {
-            when (tab) { 0 -> OrdersTab(vm); 1 -> ProductsTab(vm); 2 -> EarningsTab(vm); else -> ShopTab(vm) }
+            when (tab) { 0 -> OrdersTab(vm) { news = true }; 1 -> ProductsTab(vm); 2 -> EarningsTab(vm); else -> ShopTab(vm) }
         }
     }
 }

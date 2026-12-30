@@ -16,6 +16,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.sukoonmart.core.net.BankInput
 import com.sukoonmart.core.net.RangeInfo
 import com.sukoonmart.core.net.Shop
 import com.sukoonmart.core.net.ShopInput
@@ -111,7 +112,7 @@ fun ShopTab(vm: ShopVm) {
             Panel {
                 Text(s.storeName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text(s.ownerName); Text("${s.address}, ${s.pincode}", color = Brand.Muted)
-                AmountRow("Commission", "${s.effectiveCommissionBps / 100.0}%"); AmountRow("Payout UPI", s.payoutUpi.ifBlank { "Not added" })
+                AmountRow("Commission", "${s.effectiveCommissionBps / 100.0}%"); AmountRow("Payout UPI", s.payoutUpi.ifBlank { "Not added" }); AmountRow("Bank account", if (s.bankAccount.isBlank()) "Not added" else "•••• ${s.bankAccount.takeLast(4)}, ${s.bankIfsc}")
                 if (s.gstin.isNotBlank()) AmountRow("GSTIN", s.gstin); if (s.gstEnrolment.isNotBlank()) AmountRow("GST enrolment", s.gstEnrolment); if (s.fssai.isNotBlank()) AmountRow("FSSAI", s.fssai)
                 TextButton({ vm.error.value = null; editing = true }) { Text("Edit shop details") }
             }
@@ -226,7 +227,7 @@ private fun dayName(iso: String) = java.time.LocalDate.parse(iso).format(java.ti
 fun ShopForm(vm: ShopVm, s: Shop?, onClose: (() -> Unit)?, register: Boolean = s == null, onLogout: (() -> Unit)? = null) {
     val busy by vm.busy.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
-    var f by remember { mutableStateOf(ShopInput(s?.storeName.orEmpty(), s?.ownerName.orEmpty(), s?.address.orEmpty(), s?.pincode.orEmpty(), s?.lat, s?.lng, s?.gstin.orEmpty(), s?.fssai.orEmpty(), s?.payoutUpi.orEmpty(), s?.gstEnrolment.orEmpty())) }
+    var f by remember { mutableStateOf(ShopInput(s?.storeName.orEmpty(), s?.ownerName.orEmpty(), s?.address.orEmpty(), s?.pincode.orEmpty(), s?.lat, s?.lng, s?.gstin.orEmpty(), s?.fssai.orEmpty(), s?.payoutUpi.orEmpty(), s?.gstEnrolment.orEmpty(), BankInput(s?.bankHolder.orEmpty(), s?.bankAccount.orEmpty(), s?.bankIfsc.orEmpty()))) }
     if (onClose != null) BackHandler(onBack = onClose)
     Column(Modifier.fillMaxSize().imePadding()) {
         BackBar(if (register) "Register your shop" else "Edit shop", onClose) { if (onLogout != null) TextButton(onLogout) { Text("Log out") } }
@@ -239,6 +240,11 @@ fun ShopForm(vm: ShopVm, s: Shop?, onClose: (() -> Unit)?, register: Boolean = s
             Field(f.address, { f = f.copy(address = it) }, "Shop address", singleLine = false)
             Field(f.pincode, { f = f.copy(pincode = it) }, "Pincode", keyboard = KeyboardType.Number, max = 6, digitsOnly = true)
             Field(f.payoutUpi, { f = f.copy(payoutUpi = it.trim()) }, "Your UPI ID for payouts (optional)", keyboard = KeyboardType.Email, max = 80)
+            Text("Bank account for payouts (optional)", fontWeight = FontWeight.SemiBold)
+            Field(f.bank.holder, { f = f.copy(bank = f.bank.copy(holder = it)) }, "Name on the account", max = 80)
+            Field(f.bank.account, { f = f.copy(bank = f.bank.copy(account = it)) }, "Account number", keyboard = KeyboardType.Number, max = 18, digitsOnly = true)
+            Field(f.bank.ifsc, { f = f.copy(bank = f.bank.copy(ifsc = it)) }, "IFSC code", capitals = true, max = 11, help = "11 letters and digits, on your cheque book or in your bank's app")
+            if (!f.bank.empty && !f.bank.complete) Text("Fill in all three, or leave all three empty.", color = Brand.DeepOrange, style = MaterialTheme.typography.bodySmall)
             // Checked by the admin before approval, so they are fixed afterwards.
             if (s?.status == "approved" || s?.status == "suspended") Text("GST number: ${f.gstin.ifBlank { f.gstEnrolment.ifBlank { "not added" } }}. Contact Sukoon Mart to change it.", color = Brand.Muted)
             else {
@@ -250,7 +256,7 @@ fun ShopForm(vm: ShopVm, s: Shop?, onClose: (() -> Unit)?, register: Boolean = s
         }
         Column(Modifier.navigationBarsPadding().padding(16.dp)) {
             ErrorText(error)
-            PrimaryButton(if (register) "Send for approval" else "Save", { vm.saveShop(register, f) { onClose?.invoke() } }, Modifier.fillMaxWidth(), f.storeName.isNotBlank() && f.ownerName.isNotBlank() && f.address.isNotBlank() && f.pincode.length == 6 && (f.fssai.isEmpty() || f.fssai.length == 14 || f.fssai == s?.fssai), busy)
+            PrimaryButton(if (register) "Send for approval" else "Save", { vm.saveShop(register, f) { onClose?.invoke() } }, Modifier.fillMaxWidth(), f.storeName.isNotBlank() && f.ownerName.isNotBlank() && f.address.isNotBlank() && f.pincode.length == 6 && (f.fssai.isEmpty() || f.fssai.length == 14 || f.fssai == s?.fssai) && (f.bank.empty || f.bank.complete), busy)
         }
     }
 }

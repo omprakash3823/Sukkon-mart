@@ -44,7 +44,7 @@ fun OrdersScreen(nav: NavHostController, vm: OrdersVm = viewModel()) {
     if (missing.isNotEmpty()) MissingDialog(missing) { missing = emptyList(); nav.navigate("cart") }
     LaunchedEffect(Unit) { vm.orders.refresh() }
     Column(Modifier.fillMaxSize().background(Brand.Canvas)) {
-        BackBar("Your orders", null)
+        BackBar("Your orders", null) { BellButton("customer") { nav.navigate("news") } }
         Box(Modifier.padding(horizontal = 16.dp)) { ErrorText(error) }
         when {
             s.items.isEmpty() && s.loading -> Loading()
@@ -101,11 +101,15 @@ fun OrderScreen(nav: NavHostController, vm: OrderVm = viewModel()) {
                 }
                 if (o.needsPayment) PrimaryButton(if (o.paymentMethod == "online") "Pay ${rupees(o.total)} now" else "Pay ${rupees(o.total)} by UPI", { nav.navigate("pay/${o.id}") }, Modifier.fillMaxWidth())
                 if (problem == null && returning == null) ErrorText(error)
-                o.vendorOrders.forEach { s -> ShopPart(s, busy, { vm.error.value = null; returning = s }, vm::withdrawReturn, { rating = it }) { vm.error.value = null; problem = s } }
+                if (o.needsRefundUpi) Panel {
+                    Text("Where should we send your refund?", color = Brand.DeepOrange, fontWeight = FontWeight.Bold)
+                    RefundUpiField("", busy, vm::setRefundUpi)
+                }
+                o.vendorOrders.forEach { s -> ShopPart(s, o.address, busy, { vm.error.value = null; returning = s }, vm::withdrawReturn, { rating = it }) { vm.error.value = null; problem = s } }
                 if (!o.isOpen) PrimaryButton("Order again", { vm.orderAgain(o.id) { gone -> if (gone.isEmpty()) nav.navigate("cart") else missing = gone } }, Modifier.fillMaxWidth(), busy = busy)
                 Panel {
                     Text("Bill", fontWeight = FontWeight.Bold)
-                    AmountRow("Items", rupees(o.subtotal)); AmountRow("Delivery fee", if (o.deliveryFee == 0) "FREE" else rupees(o.deliveryFee)); if (o.discount > 0) AmountRow("Coupon ${o.couponCode}", "-" + rupees(o.discount), color = Brand.DeepGreen); AmountRow("Total", rupees(o.total), strong = true)
+                    AmountRow("Items", rupees(o.subtotal)); AmountRow("Delivery fee", if (o.deliveryFee == 0) "FREE" else rupees(o.deliveryFee)); if (o.discount > 0) AmountRow("Coupon ${o.couponCode}", "-" + rupees(o.discount), color = Brand.DeepGreen); if (o.wallet > 0) AmountRow("Wallet", "-" + rupees(o.wallet), color = Brand.DeepGreen); AmountRow("Total", rupees(o.total), strong = true)
                     if (o.payable != o.total && o.payable > 0) AmountRow("After changes", rupees(o.payable), strong = true)
                     Text(when (o.paymentMethod) { "cod" -> "Cash on delivery"; "online" -> "Paid online" + (o.payment?.let { " · ${it.utr}" } ?: ""); else -> "UPI" + (o.payment?.let { " · UTR ${it.utr}" } ?: "") }, color = Brand.Muted)
                 }
@@ -125,10 +129,11 @@ fun OrderScreen(nav: NavHostController, vm: OrderVm = viewModel()) {
 private val steps = listOf("placed", "accepted", "packed", "out_for_delivery", "delivered")
 
 @Composable
-private fun ShopPart(s: ShopOrder, busy: Boolean, onReturn: () -> Unit, onWithdraw: (Int) -> Unit, onRate: (OrderItem) -> Unit, onProblem: () -> Unit) = Panel {
+private fun ShopPart(s: ShopOrder, address: Address, busy: Boolean, onReturn: () -> Unit, onWithdraw: (Int) -> Unit, onRate: (OrderItem) -> Unit, onProblem: () -> Unit) = Panel {
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) { Text(s.storeName, Modifier.weight(1f), fontWeight = FontWeight.Bold); StatusPill(s.status) }
     if (s.cancelReason.isNotBlank()) Text("Reason: ${s.cancelReason}", color = Brand.Red)
     s.refunds.orEmpty().forEach { if (it.detail.isNotBlank()) Text("Refunded: ${it.detail}", color = Brand.Muted); Text(when (it.status) { "processed" -> "Refund of ${rupees(it.amount)} sent · ref ${it.reference}"; "pending" -> "Refund of ${rupees(it.amount)} is being processed"; else -> "Refund closed: ${it.reference}" }, color = Brand.DeepOrange, fontWeight = FontWeight.SemiBold) }
+    if (s.status == "packed") s.deliveryProblem?.let { Text("We could not deliver your order: ${notDeliveredLabel(it)}. Please call the shop.", Modifier.padding(top = 6.dp), color = Brand.Red, fontWeight = FontWeight.SemiBold) }
     s.deliveryCode?.let { code ->
         Column(Modifier.padding(top = 10.dp).fillMaxWidth().clip(MaterialTheme.shapes.medium).background(Brand.LeafTint).padding(12.dp)) {
             Text("Delivery code", color = Brand.Muted)
@@ -142,6 +147,7 @@ private fun ShopPart(s: ShopOrder, busy: Boolean, onReturn: () -> Unit, onWithdr
             Column(Modifier.weight(1f)) { Text("Delivery person", color = Brand.Muted, style = MaterialTheme.typography.bodySmall); Text(r.name, fontWeight = FontWeight.SemiBold) }
             IconButton({ dial(context, r.phone) }) { Icon(Icons.Default.Call, tr("Call ${r.name}"), tint = Brand.Green) }
         }
+        r.place?.let { RiderMap(it, address.lat, address.lng, Modifier.padding(top = 8.dp)) }
     }
     val at = steps.indexOf(s.status)
     if (at >= 0) Column(Modifier.padding(vertical = 10.dp)) {
@@ -312,10 +318,19 @@ fun ProfileScreen(nav: NavHostController, onRide: () -> Unit, vm: ProfileVm = vi
                 HorizontalDivider(Modifier.padding(vertical = 6.dp))
                 TextButton({ nav.navigate("addresses") }) { Icon(Icons.Default.LocationOn, null); Text("  Delivery addresses") }
                 TextButton({ nav.openTab("orders") }) { Icon(Icons.Default.ShoppingCart, null); Text("  Your orders") }
+                TextButton({ nav.navigate("news") }) { Icon(Icons.Default.Notifications, null); Text("  Notifications") }
+                TextButton({ nav.navigate("wallet") }) { Icon(Icons.Default.Star, null); Text("  Wallet and invitations") }
                 TextButton({ nav.navigate("wishlist") }) { Icon(Icons.Default.Favorite, null); Text("  Wish list") }
                 if (rider) TextButton(onRide) { Icon(Icons.Default.Place, null); Text("  My deliveries") }
                 config.data?.supportWhatsapp?.takeIf { it.isNotBlank() }?.let { n -> TextButton({ if (!openWhatsApp(context, n, "")) vm.error.value = "No app found to open WhatsApp." }) { Icon(Icons.Default.Email, null); Text("  WhatsApp support") } }
                 config.data?.supportPhone?.takeIf { it.isNotBlank() }?.let { n -> TextButton({ dial(context, n) }) { Icon(Icons.Default.Call, null); Text("  Call support") } }
+                HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                RefundUpiField(u.refundUpi, busy, vm::setRefundUpi)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) { Text("Tell me about offers", fontWeight = FontWeight.SemiBold); Text("News about your orders always comes.", color = Brand.Muted, style = MaterialTheme.typography.bodySmall) }
+                    Switch(u.wantsOffers, vm::setOffers, enabled = !busy)
+                }
+                HorizontalDivider(Modifier.padding(vertical = 6.dp))
                 LanguageButton()
                 TextButton({ vm.logout() }) { Text("Log out", color = Brand.Red) }
                 DeleteAccountButton()

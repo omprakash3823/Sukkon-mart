@@ -1,0 +1,9 @@
+{
+  "name": "Sukoon Mart", "short_name": "Sukoon Mart", "description": "Groceries and daily goods from shops near you, delivered in minutes.",
+  "id": "/", "start_url": "/", "scope": "/", "display": "standalone", "background_color": "#ffffff", "theme_color": "#1f7a0c",
+  "icons": [
+    { "src": "/shop/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/shop/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/shop/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

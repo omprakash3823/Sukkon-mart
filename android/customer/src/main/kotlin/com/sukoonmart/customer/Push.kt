@@ -88,13 +88,14 @@ class Push(private val app: SukoonApp) {
     private fun createChannels() {
         val manager = app.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(ORDERS, "Order updates", NotificationManager.IMPORTANCE_HIGH))
+        manager.createNotificationChannel(NotificationChannel(OFFERS, "Offers", NotificationManager.IMPORTANCE_DEFAULT))
         manager.createNotificationChannel(NotificationChannel(NEW_ORDERS, "New orders for your shop", NotificationManager.IMPORTANCE_HIGH).apply {
             description = "Rings like a phone call"
             enableVibration(true); vibrationPattern = longArrayOf(0, 700, 300, 700, 300, 700)
             setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE), AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
         })
     }
-    companion object { const val ORDERS = "orders"; const val NEW_ORDERS = "new_orders" }
+    companion object { const val ORDERS = "orders"; const val NEW_ORDERS = "new_orders"; const val OFFERS = "offers" }
 }
 
 private suspend fun <T> Task<T>.await(): T = suspendCancellableCoroutine { c ->

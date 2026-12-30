@@ -33,8 +33,12 @@ fun RidersScreen(vm: ShopVm, canAdd: Boolean, onClose: () -> Unit) {
     val error by vm.error.collectAsStateWithLifecycle()
     var adding by remember { mutableStateOf(false) }
     var paying by remember { mutableStateOf<Rider?>(null) }
+    var rating by remember { mutableStateOf<Rider?>(null) }
+    var sending by remember { mutableStateOf<Rider?>(null) }
     BackHandler(onBack = onClose)
     LaunchedEffect(Unit) { vm.riders.refresh() }
+    rating?.let { r -> RateDialog(r, { rating = null }) { rating = null; vm.setRate(r, it) } }
+    sending?.let { r -> PayDialog(r, { sending = null }) { amount, note -> sending = null; vm.payRider(r, amount, note) } }
     if (adding) AddRiderDialog(busy, error, { adding = false }) { name, phone -> vm.addRider(name, phone) { adding = false } }
     paying?.let { r -> CashDialog(r, { paying = null }) { paying = null; vm.takeCash(r, it) } }
     Column(Modifier.fillMaxSize().background(Brand.Canvas)) {
@@ -53,6 +57,14 @@ fun RidersScreen(vm: ShopVm, canAdd: Boolean, onClose: () -> Unit) {
                             Switch(r.isActive, { vm.setRiderActive(r, it) }, enabled = !busy)
                         }
                         Text("${r.openOrders} open · ${r.delivered} delivered", color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (r.payPerDelivery > 0) "Earns ${rupees(r.payPerDelivery)} per delivery" else "Pay per delivery is not set", Modifier.weight(1f))
+                            TextButton({ rating = r }, enabled = !busy) { Text("Change") }
+                        }
+                        if (r.payDue > 0) Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("You owe them ${rupees(r.payDue)}", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                            TextButton({ sending = r }, enabled = !busy) { Text("I have paid") }
+                        }
                         if (r.cash > 0) Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Has ${rupees(r.cash)} of your cash", Modifier.weight(1f), color = Brand.DeepOrange, fontWeight = FontWeight.SemiBold)
                             TextButton({ paying = r }, enabled = !busy) { Text("Cash received") }
@@ -84,6 +96,28 @@ private fun CashDialog(r: Rider, onDismiss: () -> Unit, onSave: (Int) -> Unit) {
     val paise = parseRupees(amount)
     AlertDialog(onDismiss, { TextButton({ onSave(paise!!) }, enabled = paise != null && paise <= r.cash) { Text("Save") } }, dismissButton = { TextButton(onDismiss) { Text("Go back") } },
         title = { Text("Cash from ${r.name}") }, text = { Field(amount, { amount = it }, "Amount you received", keyboard = KeyboardType.Decimal, max = 10, prefix = "₹") })
+}
+
+@Composable
+private fun RateDialog(r: Rider, onDismiss: () -> Unit, onSave: (Int) -> Unit) {
+    var amount by remember { mutableStateOf(if (r.payPerDelivery > 0) plainRupees(r.payPerDelivery) else "") }
+    val paise = parseRupees(amount.ifBlank { "0" })
+    AlertDialog(onDismiss, { TextButton({ onSave(paise!!) }, enabled = paise != null) { Text("Save") } }, dismissButton = { TextButton(onDismiss) { Text("Go back") } },
+        title = { Text("Pay per delivery: ${r.name}") }, text = { Field(amount, { amount = it }, "Amount for each delivery", keyboard = KeyboardType.Decimal, max = 10, prefix = "₹", help = "For deliveries from now on. Leave empty for someone with a salary.") })
+}
+@Composable
+private fun PayDialog(r: Rider, onDismiss: () -> Unit, onSave: (Int, String) -> Unit) {
+    var amount by remember { mutableStateOf(plainRupees(r.payDue)) }
+    var note by remember { mutableStateOf("") }
+    val paise = parseRupees(amount)
+    AlertDialog(onDismiss, { TextButton({ onSave(paise!!, note.trim()) }, enabled = paise != null && paise in 1..r.payDue && note.isNotBlank()) { Text("Save") } }, dismissButton = { TextButton(onDismiss) { Text("Go back") } },
+        title = { Text("Pay ${r.name}") }, text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Give or send the money first, then write it down here.")
+                Field(amount, { amount = it }, "Amount you paid", keyboard = KeyboardType.Decimal, max = 10, prefix = "₹")
+                Field(note, { note = it }, "UTR, or: cash", max = 200)
+            }
+        })
 }
 
 @Composable

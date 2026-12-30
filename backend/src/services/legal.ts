@@ -43,38 +43,41 @@ export const PAGES: Record<string, Page> = {
 <h2>What we collect</h2>${ul(
     "<b>Your account:</b> name, mobile number, email and password. We store the password scrambled, so nobody here can read it.",
     "<b>Delivery details:</b> the names, phone numbers and addresses you save, and notes you add to an order.",
-    "<b>Location:</b> only when you press the location button and allow it. We use it to fill in your address and to find shops near enough to deliver. It is saved together with an address you save. We never follow your location in the background.",
+    "<b>Location:</b> only when you press the location button and allow it. We use it to fill in your address and to find shops near enough to deliver. It is saved together with an address you save. We do not follow where you go. For delivery people there is one exception, described below.",
     "<b>Orders and payments:</b> what you ordered, the amounts and refunds. For UPI also the transaction number (UTR) and the payment screenshot, if you add one. When you pay online, Razorpay takes the payment and tells us its number and whether it succeeded. We never see your UPI PIN, card or bank login.",
     "<b>Problems and returns:</b> what you write and the photo you add, if any.",
+    "<b>Refunds:</b> the UPI ID you want your refunds on, if you give one.",
+    "<b>Wallet and invitations:</b> your balance and what changed it, your invite code, and who invited you.",
     "<b>Reviews, wish list and stock alerts:</b> the stars and text you give a product, and the products you save or want to hear about.",
-    "<b>Delivery people:</b> name, mobile number, the orders delivered and the cash collected and handed over.",
+    "<b>Delivery people:</b> name, mobile number, the orders delivered, the cash collected and handed over, and what they earned and were paid. If they turn on <b>Show customers where I am</b>, the app also sends their location while an order is on the way, even when they use another app. Android shows a notification during that time. We keep only the last place, not the route, and delete it when the delivery ends.",
     "<b>Business purchases:</b> your GSTIN, business name and address, if you ask for a GST bill.",
-    "<b>Notifications:</b> a number that identifies the app on your phone, so that we can send order updates.",
-    "<b>Shops:</b> the shop's and owner's name, address, location, GST and FSSAI numbers, the UPI ID for payouts, products, and records of sales, charges and settlements.",
+    "<b>Notifications:</b> a number that identifies the app on your phone, so that we can send order updates, and offers unless you turn them off under Profile. We also keep the messages, so that you can read them in the app.",
+    "<b>Shops:</b> the shop's and owner's name, address, location, GST and FSSAI numbers, the UPI ID and bank account for payouts, products, and records of sales, charges and settlements.",
     "<b>Security:</b> your internet (IP) address, to stop repeated wrong logins, and whether your mobile number was confirmed with an SMS code.",
-    "<b>Crashes:</b> when the app stops working, a technical report with the phone model, Android version and app version. It does not say who you are.")}
+    "<b>Crashes:</b> when the app stops working, a technical report with the phone model, Android version and app version. It does not say who you are.",
+    "<b>On the website:</b> your browser keeps your login, cart and chosen place until you log out. We use no advertising or tracking cookies.")}
 <p>The app does not read your contacts, messages or photos. It only receives a photo that you choose yourself. It contains no advertising, and we do not sell your data.</p>
-<h2>Why we use it</h2>${ul("To run your account and send login codes by email.", "To deliver your orders, take payments and make refunds.", "To send order updates and answer your questions.", "To make bills and keep the accounts that tax law requires.", "To prevent misuse and keep accounts safe.")}
+<h2>Why we use it</h2>${ul("To run your account and send login codes by email.", "To deliver your orders, take payments and make refunds.", "To send order updates and answer your questions.", "To tell you about offers, if you have not turned that off.", "To pay rewards for inviting friends.", "To make bills and keep the accounts that tax law requires.", "To prevent misuse and keep accounts safe.")}
 <h2>Who sees it</h2>${ul(
     "<b>The shops you order from</b> see the name, phone number, address, items and note of that order, so they can deliver it, and a problem you report about it with its photo. The bill shows your name, phone number and address, and your GSTIN if you gave one.",
-    "<b>The delivery person</b> sees the name, phone number, address, items and note of the order while they deliver it. You see their name and phone number while your order is on its way.",
+    "<b>The delivery person</b> sees the name, phone number, address, items and note of the order while they deliver it. You see their name and phone number while your order is on its way, and on a map where they are if they allow it.",
     "<b>Everyone</b> can read a review, with your first name.",
     "<b>Customers</b> see a shop's name. For food they also see its FSSAI number. Its bills also show the owner's name, address and GST number.",
-    "<b>Companies that work for us</b>: the hosting company that runs our server and database, the company that sends our emails, Google (Firebase) for notifications, Razorpay for online payments and refunds, and MSG91 for SMS codes. Your phone's own address service, usually Google's, turns your location into an address. They may process data outside India.",
+    "<b>Companies that work for us</b>: the hosting company that runs our server and database, the company that sends our emails, Google (Firebase) for notifications, Razorpay for online payments and refunds, MSG91 for SMS codes, and OpenStreetMap for the map of your delivery, which receives your internet (IP) address and the part of the map you look at. Your phone's own address service, usually Google's, turns your location into an address. They may process data outside India.",
     "<b>Your UPI app and bank</b>, when you pay by UPI. Their own privacy policies apply.",
     "<b>Authorities</b>, when the law requires it, for example GST returns.")}
 <h2>How long we keep it</h2>${ul(
     "Your account, addresses and order details: until you delete your account.",
     "Bills and records of orders and payments: as long as tax law requires. For GST that is at least 72 months after the due date of the annual return for that year. Bills keep the name, phone number and address printed on them, even after you delete your account.",
     "Problems, returns and their photos, reviews, wish list and stock alerts: until you delete your account. SMS codes: 2 days. Crash reports: 90 days after the last time.",
-    "Notifications waiting to be sent: 7 days. A login on a phone: at most 60 days, or until you log out.",
+    "Notifications: 30 days. A login on a phone: at most 60 days, or until you log out.",
     "Backup copies of our database may still contain deleted data until they are replaced.")}
 <h2>How we protect it</h2>
 <p>Data travels between the app and our server encrypted. Our staff each have their own login that only opens what their work needs. No system is perfectly safe. If a leak affects your data, we will tell you and the authorities as the law requires.</p>
 <h2>Your choices</h2>${ul(
     "<b>See and correct:</b> your name and addresses are in the app under Profile. Ask us for a copy of your other data, or to correct it.",
     `<b>Delete:</b> use Profile &gt; Delete account in the app, or <a href="/delete-account">this page</a>.`,
-    "<b>Location and notifications:</b> you can turn both off in your phone's settings. You can then type your address yourself.",
+    "<b>Location and notifications:</b> you can turn both off in your phone's settings. You can then type your address yourself. Offers can be turned off under Profile without losing order updates.",
     "<b>Withdraw consent</b> or name someone to act for you: write to us. We cannot deliver orders without a name, phone number and address.")}
 <h2>Children</h2><p>Sukoon Mart is for people of 18 years and older. If you think a child has made an account, tell us and we will delete it.</p>
 <h2>Questions and complaints</h2><p>Write to ${c.support}. If that does not help, contact our complaints officer:</p>${officer(c)}
@@ -99,6 +102,10 @@ export const PAGES: Record<string, Page> = {
     "We may limit cash on delivery, for example the amount, the number of open orders, or for someone who refused orders before, and may ask you to confirm your mobile number.",
     "Entering a false transaction number or screenshot is fraud. We may block the account and report it.")}
 <p>See also <a href="/refunds">Cancellation and refunds</a> and <a href="/delivery">Delivery</a>.</p>
+<h2>Wallet and invitations</h2>${ul(
+    "Your wallet holds rewards and money that we return to it. It pays a part of an order, as shown in the cart. It cannot be paid out, sold or given to someone else.",
+    "When we offer rewards for inviting friends, the app shows the amounts and conditions. The reward comes when the first order of someone who is new to Sukoon Mart is delivered.",
+    "We may take back rewards that were gained by making false accounts or orders. We may change or end this offer. Rewards you already have stay yours.")}
 <h2>For shops</h2>${ul(
     "You confirm that your shop details, product descriptions, prices and pictures are true, and that you have the licences you need, such as FSSAI for food and GST registration or enrolment.",
     "Sell only genuine products that are legal, safe and within their use-by date, never above the MRP. You are responsible for your products, your bills and your taxes.",
@@ -130,7 +137,8 @@ ${c.s.returnDays ? `<h2>Returns and replacements</h2><p>You can ask to return or
     : "<p>Because most products are food and daily goods, we can't take back something that is in order because you changed your mind.</p>"}
 <h2>How refunds are paid</h2>${ul(
     `We pay within ${plural(c.v("refundDays"), "working day")} after the refund is approved. Your bank may need extra time to show it.`,
-    "If you paid by UPI, we send the money to the account you paid from, or another UPI ID that you confirm. If you paid in cash, we ask for your UPI ID.",
+    "If you paid by UPI, we send the money to the account you paid from, or another UPI ID that you confirm. If you paid in cash, add your UPI ID in the app, under the order or under Profile, so that we can send it.",
+    "What you paid from your wallet goes back to your wallet.",
     c.s.onlineEnabled && "If you paid online, the money goes back through Razorpay to the card, account or UPI ID you used.",
     "The app shows the refund under your order.")}
 <h2>Not satisfied?</h2><p>Contact our complaints officer:</p>${officer(c)}` },
@@ -142,7 +150,8 @@ ${c.s.returnDays ? `<h2>Returns and replacements</h2><p>You can ask to return or
     "If the app offers delivery times, you can choose one. We do our best to arrive within it.",
     "Each shop delivers its own part, so an order from two shops can arrive in two deliveries.",
     c.s.deliveryCodeEnabled && "The app shows a 4-digit code for your order. Give it to the delivery person only when you have received your order.",
-    "Make sure someone can receive the order and answer the phone. If nobody can be reached, the shop may cancel the order.",
+    "Make sure someone can receive the order and answer the phone. If nobody can be reached, the order goes back to the shop. The shop calls you and sends it again or cancels it.",
+    "When a shop is closed you may still be able to order for a later time, when it is open.",
   )}<p>Is your order late or missing? Contact ${c.support}. See also <a href="/refunds">Cancellation and refunds</a>.</p>` },
 
   contact: { title: "Contact us", body: (c) => `

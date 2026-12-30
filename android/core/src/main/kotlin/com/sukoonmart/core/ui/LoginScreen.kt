@@ -43,6 +43,7 @@ fun LoginScreen(vendor: Boolean, onVendorChange: (Boolean) -> Unit) {
     var phone by rememberSaveable { mutableStateOf("") }
     var email by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") } // survives a trip to the mail app to read the code
+    var invite by rememberSaveable { mutableStateOf("") }
     var code by rememberSaveable { mutableStateOf("") }
     var devCode by rememberSaveable { mutableStateOf<String?>(null) }
     var wait by rememberSaveable { mutableIntStateOf(0) }
@@ -54,7 +55,7 @@ fun LoginScreen(vendor: Boolean, onVendorChange: (Boolean) -> Unit) {
         try { block() } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.userMessage() } finally { busy = false }
     }
     fun go(to: Step) { step = to; error = null; code = ""; if (to != Step.SignUpCode) password = "" }
-    fun details() = SignupInput(name.trim(), phone, email.trim(), password, vendor, code)
+    fun details() = SignupInput(name.trim(), phone, email.trim(), password, vendor, code, if (vendor) "" else invite.trim())
     fun sendCode() = run {
         code = ""
         val signUp = step == Step.SignUp || step == Step.SignUpCode
@@ -104,6 +105,7 @@ fun LoginScreen(vendor: Boolean, onVendorChange: (Boolean) -> Unit) {
                 Field(phone, { phone = it }, "Mobile number", keyboard = KeyboardType.Phone, max = 10, prefix = "+91 ", digitsOnly = true)
                 Field(email, { email = it }, "Email", keyboard = KeyboardType.Email, max = 120)
                 Field(password, { password = it }, "Choose a password", max = 128, help = "At least 8 characters", secret = true)
+                if (!vendor) Field(invite, { invite = it }, "Invite code (optional)", max = 12, capitals = true)
                 ErrorText(error)
                 SignUpTerms()
                 PrimaryButton("Send code", { sendCode() }, button, name.isNotBlank() && phone.length == 10 && emailOk && password.length >= 8, busy)

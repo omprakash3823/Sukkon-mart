@@ -67,7 +67,10 @@ fun ProductScreen(nav: NavHostController, vm: ProductVm = viewModel()) {
                     }
                     when {
                         p.stock == 0 -> { StatusPill("rejected", "Out of stock"); TellMe(p, vm.store) }
-                        !p.vendorOpen -> StatusPill("rejected", p.opensAt?.let { "Store is closed, opens at $it" } ?: "Store is closed right now")
+                        !p.vendorOpen -> {
+                            StatusPill("rejected", p.opensAt?.let { "Store is closed, opens at $it" } ?: "Store is closed right now")
+                            if (p.vendorTakesLater) Text("You can order now and choose a later delivery time in the cart.", color = Brand.DeepGreen, fontWeight = FontWeight.SemiBold)
+                        }
                         p.stock <= 5 -> StatusPill("placed", "Only ${p.stock} left")
                         else -> StatusPill("delivered", "In stock")
                     }
