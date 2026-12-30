@@ -38,7 +38,7 @@ fun UpdateGate(content: @Composable () -> Unit) {
         }
         onPauseOrDispose { job.cancel() }
     }
-    if (mine < min) { Message("Please update the app", "This version no longer works. Get the new one from Google Play. Your account and orders stay as they are.", action = "Update now") { openStore(context) }; return }
+    if (mine < min) { Message("Please update the app", "This version no longer works. Get the new one from Google Play. Your account and orders stay as they are.", action = "Update now", icon = AppIcons.Alert, tone = Tone.Attention) { openStore(context) }; return }
     content()
     if (mine < latest && told < latest) {
         val close = { told = latest; prefs.edit { putInt("told", latest) } }

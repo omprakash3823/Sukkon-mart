@@ -9,8 +9,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
@@ -40,15 +42,19 @@ fun InboxScreen(side: String, onOpen: (News) -> Unit, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize().background(Brand.Canvas)) {
         BackBar("Notifications", onBack)
         when {
-            s.items.isEmpty() && s.loading -> Loading()
-            s.items.isEmpty() && s.error != null -> Message("That didn't load", s.error!!, action = "Try again") { pager.refresh() }
-            s.items.isEmpty() -> Message("Nothing new", "News about your orders appears here.")
-            else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            s.items.isEmpty() && s.loading -> SkeletonList()
+            s.items.isEmpty() && s.error != null -> Message("That didn't load", s.error!!, action = "Try again", icon = AppIcons.Alert, tone = Tone.Attention) { pager.refresh() }
+            s.items.isEmpty() -> Message("Nothing new", "News about your orders appears here.", icon = Icons.Outlined.Notifications)
+            else -> LazyColumn(Modifier.fillMaxSize().navigationBarsPadding(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(s.items, key = { it.id }) { n ->
                     Panel(Modifier.clip(MaterialTheme.shapes.large).clickable(enabled = n.orderId != null || n.productId != null) { onOpen(n) }) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (!n.seen) Box(Modifier.padding(top = 7.dp).size(9.dp).clip(CircleShape).background(Brand.DeepOrange))
-                            Column { Text(n.title, fontWeight = FontWeight.Bold); Text(n.body); Text(formatTime(n.createdAt), color = Brand.Muted, style = MaterialTheme.typography.bodySmall) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(Space.m)) {
+                            val tone = if (n.seen) Tone.Neutral else Tone.Good
+                            Box(Modifier.size(40.dp).clip(CircleShape).background(tone.tint), Alignment.Center) { Icon(if (n.orderId != null) AppIcons.Receipt else if (n.productId != null) AppIcons.Box else Icons.Outlined.Notifications, null, Modifier.size(20.dp), tone.ink) }
+                            Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
+                                Text(n.title, style = MaterialTheme.typography.titleSmall, fontWeight = if (n.seen) FontWeight.Medium else FontWeight.Bold); Text(n.body, style = MaterialTheme.typography.bodyMedium); Text(formatTime(n.createdAt), color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (!n.seen) Box(Modifier.padding(top = 6.dp).size(9.dp).clip(CircleShape).background(Brand.DeepOrange))
                         }
                     }
                 }

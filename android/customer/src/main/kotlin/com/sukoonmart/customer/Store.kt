@@ -42,7 +42,13 @@ class Store private constructor(private val context: Context) {
         _place.value = place
         prefs.edit { if (place == null) remove("place") else putString("place", AppJson.encodeToString(place)) }
     }
-    fun clear() { clearCart(); setPlace(null); _marks.value = Marks(); _rider.value = false }
+    private val _recent = MutableStateFlow(load<List<String>>("recent").orEmpty())
+    /** What was searched for on this phone, the newest first. It never leaves the phone. */
+    val recent: StateFlow<List<String>> = _recent
+    fun addRecent(text: String) { val t = text.trim(); if (t.length >= 2) setRecent((listOf(t) + _recent.value.filterNot { it.equals(t, ignoreCase = true) }).take(8)) }
+    fun clearRecent() = setRecent(emptyList())
+    private fun setRecent(list: List<String>) { _recent.value = list; prefs.edit { putString("recent", AppJson.encodeToString(list)) } }
+    fun clear() { clearCart(); clearRecent(); setPlace(null); _marks.value = Marks(); _rider.value = false }
 
     /** Saved and awaited products, kept by the server. Every heart in the app shows this one copy. */
     private val _marks = MutableStateFlow(Marks())

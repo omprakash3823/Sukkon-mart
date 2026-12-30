@@ -9,20 +9,36 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
@@ -31,6 +47,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import coil3.compose.AsyncImage
 import com.sukoonmart.core.net.*
+import com.sukoonmart.core.sukoon
 import com.sukoonmart.core.ui.*
 import com.sukoonmart.core.ui.Text
 import com.sukoonmart.customer.*
@@ -40,29 +57,44 @@ fun OrdersScreen(nav: NavHostController, vm: OrdersVm = viewModel()) {
     val s by vm.orders.state.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
-    var missing by remember { mutableStateOf(emptyList<String>()) }
+    var missing by rememberSaveable(stateSaver = jsonSaver<List<String>>()) { mutableStateOf(emptyList()) }
     if (missing.isNotEmpty()) MissingDialog(missing) { missing = emptyList(); nav.navigate("cart") }
     LaunchedEffect(Unit) { vm.orders.refresh() }
     Column(Modifier.fillMaxSize().background(Brand.Canvas)) {
         BackBar("Your orders", null) { BellButton("customer") { nav.navigate("news") } }
         Box(Modifier.padding(horizontal = 16.dp)) { ErrorText(error) }
         when {
-            s.items.isEmpty() && s.loading -> Loading()
-            s.items.isEmpty() && s.error != null -> Message("That didn't load", s.error!!, action = "Try again") { vm.orders.refresh() }
-            s.items.isEmpty() -> Message("No orders yet", "Your orders will show up here.", action = "Start shopping") { nav.openTab("home") }
+            s.items.isEmpty() && s.loading -> SkeletonList()
+            s.items.isEmpty() && s.error != null -> Message("That didn't load", s.error!!, action = "Try again", icon = AppIcons.Alert, tone = Tone.Attention) { vm.orders.refresh() }
+            s.items.isEmpty() -> Message("No orders yet", "Your orders will show up here.", action = "Start shopping", icon = AppIcons.Receipt) { nav.openTab("home") }
             else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(s.items, key = { it.id }) { o ->
-                    Panel(Modifier.clip(MaterialTheme.shapes.large).clickable { nav.navigate("order/${o.id}") }) {
-                        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) { Text(o.code, fontWeight = FontWeight.Bold); StatusPill(o.status, headline(o)) }
-                        val items = o.vendorOrders.flatMap { it.items }
-                        Row(Modifier.padding(vertical = 10.dp), Arrangement.spacedBy(6.dp)) { items.take(5).forEach { NetImage(it.imageUrl, it.name, Modifier.size(46.dp)) } }
-                        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) { Text(formatTime(o.createdAt), color = Brand.Muted); Text("${items.sumOf { it.qty }} items · ${rupees(o.total)}", fontWeight = FontWeight.SemiBold) }
-                        if (!o.isOpen) TextButton({ vm.orderAgain(o.id) { gone -> if (gone.isEmpty()) nav.navigate("cart") else missing = gone } }, enabled = !busy) { Text("Order again") }
-                    }
+                    OrderCard(o, busy, { nav.navigate("order/${o.id}") }, { nav.navigate("pay/${o.id}") }) { vm.orderAgain(o.id) { gone -> if (gone.isEmpty()) nav.navigate("cart") else missing = gone } }
                 }
                 if (s.hasMore) item { TextButton({ vm.orders.more() }, Modifier.fillMaxWidth(), enabled = !s.loading) { Text(if (s.loading) "Loading…" else "Show older orders") } }
             }
         }
+    }
+}
+@Composable
+private fun OrderCard(o: Order, busy: Boolean, onOpen: () -> Unit, onPay: () -> Unit, onAgain: () -> Unit) = Panel(Modifier.clip(MaterialTheme.shapes.large).clickable(role = Role.Button, onClick = onOpen)) {
+    val items = o.vendorOrders.flatMap { it.items }
+    val count = items.sumOf { it.qty }
+    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(Space.s), Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) { Text(o.code, style = MaterialTheme.typography.titleMedium); Text(formatTime(o.createdAt), color = Brand.Muted, style = MaterialTheme.typography.bodySmall) }
+        StatusPill(o.status, headline(o))
+    }
+    val at = steps.indexOf(o.status)
+    if (o.isOpen && at >= 0) Row(Modifier.padding(top = Space.m), Arrangement.spacedBy(Space.xs)) { steps.indices.forEach { Box(Modifier.weight(1f).height(5.dp).clip(CircleShape).background(if (it <= at) Brand.Green else Brand.Line)) } }
+    Row(Modifier.padding(vertical = Space.m), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+        items.take(5).forEach { NetImage(it.imageUrl, it.name, Modifier.size(46.dp)) }
+        if (items.size > 5) Text("+${items.size - 5}", color = Brand.Muted, style = MaterialTheme.typography.titleSmall)
+    }
+    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(Space.s), Alignment.CenterVertically) {
+        Text((if (count == 1) "1 item" else "$count items") + " · " + rupees(o.total), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+        if (!o.isOpen) SecondaryButton("Order again", onAgain, enabled = !busy)
+        else if (o.needsPayment) PrimaryButton("Pay ${rupees(o.total)} now", onPay)
+        else Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = Brand.Muted)
     }
 }
 private fun headline(o: Order) = if (o.status == "awaiting_payment" && o.paymentStatus == "submitted") "Checking payment" else statusLabel(o.status)
@@ -73,99 +105,126 @@ fun OrderScreen(nav: NavHostController, vm: OrderVm = viewModel()) {
     val busy by vm.busy.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    var confirm by remember { mutableStateOf(false) }
-    var problem by remember { mutableStateOf<ShopOrder?>(null) }
-    var missing by remember { mutableStateOf(emptyList<String>()) }
+    var confirm by rememberSaveable { mutableStateOf(false) }
+    // The shop's part of the order that a sheet is about, or 0. Only its id, so that the sheet survives turning the phone and always shows the newest state.
+    var problem by rememberSaveable { mutableIntStateOf(0) }
+    var missing by rememberSaveable(stateSaver = jsonSaver<List<String>>()) { mutableStateOf(emptyList()) }
     if (missing.isNotEmpty()) MissingDialog(missing) { missing = emptyList(); nav.navigate("cart") }
-    var returning by remember { mutableStateOf<ShopOrder?>(null) }
-    var rating by remember { mutableStateOf<OrderItem?>(null) }
-    returning?.let { ReturnDialog(it, vm, busy, error) { returning = null } }
+    var returning by rememberSaveable { mutableIntStateOf(0) }
+    var rating by rememberSaveable(stateSaver = jsonSaver<OrderItem?>()) { mutableStateOf(null) }
+    fun part(id: Int) = load.data?.vendorOrders?.firstOrNull { it.id == id }
+    part(returning)?.let { ReturnDialog(it, vm, busy, error) { returning = 0 } }
     rating?.let { i -> ReviewDialog(i.productId, i.name, { rating = null }) { rating = null } }
-    problem?.let { ProblemDialog(it, vm, busy, error) { problem = null } }
+    part(problem)?.let { ProblemDialog(it, vm, busy, error) { problem = 0 } }
     if (load.data?.isOpen == true) AskForNotifications()
     Poll(12) { if (load.data?.isOpen != false) vm.order.refresh(quiet = load.data != null) }
     if (confirm) ConfirmDialog("Cancel this order?", "This cancels every item in the order.", "Cancel order", { confirm = false }) { vm.cancel("Cancelled by customer") }
     Column(Modifier.fillMaxSize().background(Brand.Canvas)) {
         BackBar(load.data?.code ?: "Order", { nav.popBackStack() })
-        LoadContent(load, { vm.order.refresh() }) { o ->
-            Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(if (o.status == "cancelled") Brand.Red else Brand.Green).padding(18.dp)) {
-                    Text(headline(o), color = Color.White, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    Text(when {
-                        o.needsPayment -> "Pay ${rupees(o.total)} to confirm your order"
-                        o.status == "awaiting_payment" -> "We are confirming your payment. This page updates by itself."
-                        o.isOpen && o.slotStart != null && o.slotEnd != null -> "Arrives ${slotLabel(o.slotStart!!, o.slotEnd!!)}"
-                        o.isOpen -> "Usually delivered within ${o.etaMinutes} minutes"
-                        else -> "Ordered ${formatTime(o.createdAt)}"
-                    }, color = Color.White)
+        LoadContent(load, { vm.order.refresh() }, waiting = { SkeletonList() }) { o ->
+            Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(Space.m), verticalArrangement = Arrangement.spacedBy(Space.m)) {
+                Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(if (o.status == "cancelled") Brand.Red else if (o.needsPayment) Brand.DeepOrange else Brand.Green).padding(Space.l), Arrangement.spacedBy(Space.m), Alignment.CenterVertically) {
+                    Box(Modifier.size(44.dp).clip(CircleShape).background(Color.White.copy(alpha = .18f)), Alignment.Center) { Icon(statusIcon(o), null, tint = Color.White) }
+                    Column {
+                        Text(headline(o), color = Color.White, style = MaterialTheme.typography.titleLarge)
+                        Text(when {
+                            o.needsPayment -> "Pay ${rupees(o.total)} to confirm your order"
+                            o.status == "awaiting_payment" -> "We are confirming your payment. This page updates by itself."
+                            o.isOpen && o.slotStart != null && o.slotEnd != null -> "Arrives ${slotLabel(o.slotStart!!, o.slotEnd!!)}"
+                            o.isOpen -> "Usually delivered within ${o.etaMinutes} minutes"
+                            else -> "Ordered ${formatTime(o.createdAt)}"
+                        }, color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                    }
                 }
                 if (o.needsPayment) PrimaryButton(if (o.paymentMethod == "online") "Pay ${rupees(o.total)} now" else "Pay ${rupees(o.total)} by UPI", { nav.navigate("pay/${o.id}") }, Modifier.fillMaxWidth())
-                if (problem == null && returning == null) ErrorText(error)
+                if (problem == 0 && returning == 0) ErrorText(error)
                 if (o.needsRefundUpi) Panel {
                     Text("Where should we send your refund?", color = Brand.DeepOrange, fontWeight = FontWeight.Bold)
                     RefundUpiField("", busy, vm::setRefundUpi)
                 }
-                o.vendorOrders.forEach { s -> ShopPart(s, o.address, busy, { vm.error.value = null; returning = s }, vm::withdrawReturn, { rating = it }) { vm.error.value = null; problem = s } }
+                o.vendorOrders.forEach { s -> ShopPart(s, o.address, busy, { vm.error.value = null; returning = s.id }, vm::withdrawReturn, { rating = it }) { vm.error.value = null; problem = s.id } }
                 if (!o.isOpen) PrimaryButton("Order again", { vm.orderAgain(o.id) { gone -> if (gone.isEmpty()) nav.navigate("cart") else missing = gone } }, Modifier.fillMaxWidth(), busy = busy)
                 Panel {
-                    Text("Bill", fontWeight = FontWeight.Bold)
-                    AmountRow("Items", rupees(o.subtotal)); AmountRow("Delivery fee", if (o.deliveryFee == 0) "FREE" else rupees(o.deliveryFee)); if (o.discount > 0) AmountRow("Coupon ${o.couponCode}", "-" + rupees(o.discount), color = Brand.DeepGreen); if (o.wallet > 0) AmountRow("Wallet", "-" + rupees(o.wallet), color = Brand.DeepGreen); AmountRow("Total", rupees(o.total), strong = true)
+                    CardTitle(AppIcons.Receipt, "Bill")
+                    AmountRow("Items", rupees(o.subtotal)); AmountRow("Delivery fee", if (o.deliveryFee == 0) "FREE" else rupees(o.deliveryFee), color = if (o.deliveryFee == 0) Brand.DeepGreen else Color.Unspecified)
+                    if (o.discount > 0) AmountRow("Coupon ${o.couponCode}", "-" + rupees(o.discount), color = Brand.DeepGreen)
+                    if (o.wallet > 0) AmountRow("Wallet", "-" + rupees(o.wallet), color = Brand.DeepGreen)
+                    HorizontalDivider(Modifier.padding(vertical = Space.s), color = Brand.Line)
+                    AmountRow("Total", rupees(o.total), strong = true)
                     if (o.payable != o.total && o.payable > 0) AmountRow("After changes", rupees(o.payable), strong = true)
-                    Text(when (o.paymentMethod) { "cod" -> "Cash on delivery"; "online" -> "Paid online" + (o.payment?.let { " · ${it.utr}" } ?: ""); else -> "UPI" + (o.payment?.let { " · UTR ${it.utr}" } ?: "") }, color = Brand.Muted)
+                    Text(when (o.paymentMethod) { "cod" -> "Cash on delivery"; "online" -> "Paid online" + (o.payment?.let { " · ${it.utr}" } ?: ""); else -> "UPI" + (o.payment?.let { " · UTR ${it.utr}" } ?: "") }, color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
+                    if (o.vendorOrders.any { it.status in listOf("out_for_delivery", "delivered", "refunded") })
+                        SecondaryButton("Download bill (PDF)", { vm.bill { path -> if (!openBill(context, path)) vm.error.value = "No app found to open the bill." } }, Modifier.fillMaxWidth().padding(top = Space.m), enabled = !busy, icon = AppIcons.Document)
                 }
-                if (o.vendorOrders.any { it.status in listOf("out_for_delivery", "delivered", "refunded") })
-                    OutlinedButton({ vm.bill { path -> if (!openBill(context, path)) vm.error.value = "No app found to open the bill." } }, Modifier.fillMaxWidth(), enabled = !busy) { Text("Download bill (PDF)") }
-                Panel { Text("Delivery address", fontWeight = FontWeight.Bold); Text("${o.address.recipient}, ${o.address.phone}"); Text(o.address.oneLine, color = Brand.Muted) }
-                if (o.supportPhone.isNotBlank()) OutlinedButton({ context.startActivity(Intent(Intent.ACTION_DIAL, "tel:${o.supportPhone}".toUri())) }, Modifier.fillMaxWidth()) { Icon(Icons.Default.Call, null); Text(" Call support") }
-                if (o.supportWhatsapp.isNotBlank()) OutlinedButton({ if (!openWhatsApp(context, o.supportWhatsapp, "Order ${o.code}: ")) vm.error.value = "No app found to open WhatsApp." }, Modifier.fillMaxWidth()) { Text("WhatsApp support") }
+                Panel {
+                    CardTitle(Icons.Outlined.LocationOn, "Delivery address")
+                    Text("${o.address.recipient}, ${o.address.phone}", style = MaterialTheme.typography.bodyMedium); Text(o.address.oneLine, color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
+                }
+                if (o.supportPhone.isNotBlank() || o.supportWhatsapp.isNotBlank()) SettingsGroup("Need help?") {
+                    if (o.supportWhatsapp.isNotBlank()) SettingsRow(AppIcons.Chat, "WhatsApp support") { if (!openWhatsApp(context, o.supportWhatsapp, "Order ${o.code}: ")) vm.error.value = "No app found to open WhatsApp." }
+                    if (o.supportPhone.isNotBlank()) SettingsRow(Icons.Outlined.Phone, "Call support", body = o.supportPhone) { context.startActivity(Intent(Intent.ACTION_DIAL, "tel:${o.supportPhone}".toUri())) }
+                }
                 val live = o.vendorOrders.filter { it.status != "cancelled" }
                 if (o.paymentStatus != "submitted" && live.isNotEmpty() && live.all { it.status == "placed" || it.status == "awaiting_payment" })
-                    TextButton({ confirm = true }, Modifier.fillMaxWidth(), enabled = !busy) { Text("Cancel order", color = Brand.Red) }
+                    SecondaryButton("Cancel order", { confirm = true }, Modifier.fillMaxWidth(), enabled = !busy, danger = true)
             }
         }
     }
 }
 
+private fun statusIcon(o: Order) = when (o.status) {
+    "delivered" -> Icons.Default.Check; "cancelled" -> Icons.Default.Close; "out_for_delivery" -> AppIcons.Scooter; "packed" -> AppIcons.Box; "accepted" -> AppIcons.Shop; "refunded" -> AppIcons.Return
+    "awaiting_payment" -> AppIcons.Wallet; else -> AppIcons.Receipt
+}
+@Composable
+private fun CardTitle(icon: ImageVector, text: String) = Row(Modifier.padding(bottom = Space.s), Arrangement.spacedBy(Space.m), Alignment.CenterVertically) {
+    Icon(icon, null, tint = Brand.Green); Text(text, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+}
 private val steps = listOf("placed", "accepted", "packed", "out_for_delivery", "delivered")
 
 @Composable
 private fun ShopPart(s: ShopOrder, address: Address, busy: Boolean, onReturn: () -> Unit, onWithdraw: (Int) -> Unit, onRate: (OrderItem) -> Unit, onProblem: () -> Unit) = Panel {
-    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) { Text(s.storeName, Modifier.weight(1f), fontWeight = FontWeight.Bold); StatusPill(s.status) }
-    if (s.cancelReason.isNotBlank()) Text("Reason: ${s.cancelReason}", color = Brand.Red)
-    s.refunds.orEmpty().forEach { if (it.detail.isNotBlank()) Text("Refunded: ${it.detail}", color = Brand.Muted); Text(when (it.status) { "processed" -> "Refund of ${rupees(it.amount)} sent · ref ${it.reference}"; "pending" -> "Refund of ${rupees(it.amount)} is being processed"; else -> "Refund closed: ${it.reference}" }, color = Brand.DeepOrange, fontWeight = FontWeight.SemiBold) }
-    if (s.status == "packed") s.deliveryProblem?.let { Text("We could not deliver your order: ${notDeliveredLabel(it)}. Please call the shop.", Modifier.padding(top = 6.dp), color = Brand.Red, fontWeight = FontWeight.SemiBold) }
+    val context = LocalContext.current
+    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(Space.m), Alignment.CenterVertically) { 
+        Icon(AppIcons.Shop, null, tint = Brand.Green)
+        // The status moves below a long name.
+        FlowRow(Modifier.weight(1f), Arrangement.SpaceBetween, Arrangement.spacedBy(Space.xs), Alignment.CenterVertically) { Text(s.storeName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold); StatusPill(s.status) }
+    }
+    if (s.cancelReason.isNotBlank()) Notice("Reason: ${s.cancelReason}", Tone.Bad, Modifier.padding(top = Space.m))
+    if (s.status == "packed") s.deliveryProblem?.let { Notice("We could not deliver your order: ${notDeliveredLabel(it)}. Please call the shop.", Tone.Bad, Modifier.padding(top = Space.m)) }
+    val at = steps.indexOf(s.status)
+    if (at >= 0) Stepper(steps.map { step -> statusLabel(step) to s.events.lastOrNull { it.status == step }?.let { formatTime(it.createdAt) }.orEmpty() }, at, Modifier.padding(top = Space.l))
     s.deliveryCode?.let { code ->
-        Column(Modifier.padding(top = 10.dp).fillMaxWidth().clip(MaterialTheme.shapes.medium).background(Brand.LeafTint).padding(12.dp)) {
-            Text("Delivery code", color = Brand.Muted)
-            Text(code.toList().joinToString(" "), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            Text("Tell it to the delivery person only after you have received your order.", style = MaterialTheme.typography.bodySmall)
+        Column(Modifier.padding(top = Space.s).fillMaxWidth().clip(MaterialTheme.shapes.medium).background(Brand.LeafTint).padding(Space.l), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("Delivery code", color = Brand.DeepGreen, style = MaterialTheme.typography.titleSmall)
+            Text(code.toList().joinToString(" "), color = Brand.DeepGreen, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+            Text("Tell it to the delivery person only after you have received your order.", style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
         }
     }
     s.rider?.let { r ->
-        val context = LocalContext.current
-        Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) { Text("Delivery person", color = Brand.Muted, style = MaterialTheme.typography.bodySmall); Text(r.name, fontWeight = FontWeight.SemiBold) }
-            IconButton({ dial(context, r.phone) }) { Icon(Icons.Default.Call, tr("Call ${r.name}"), tint = Brand.Green) }
+        Row(Modifier.padding(top = Space.m), Arrangement.spacedBy(Space.m), Alignment.CenterVertically) {
+            Box(Modifier.size(40.dp).clip(CircleShape).background(Brand.LeafTint), Alignment.Center) { Icon(AppIcons.Scooter, null, tint = Brand.DeepGreen) }
+            Column(Modifier.weight(1f)) { Text("Delivery person", color = Brand.Muted, style = MaterialTheme.typography.bodySmall); Text(r.name, style = MaterialTheme.typography.titleSmall) }
+            FilledTonalIconButton({ dial(context, r.phone) }, Modifier.size(48.dp), colors = IconButtonDefaults.filledTonalIconButtonColors(Brand.LeafTint, Brand.DeepGreen)) { Icon(Icons.Default.Call, tr("Call ${r.name}")) }
         }
-        r.place?.let { RiderMap(it, address.lat, address.lng, Modifier.padding(top = 8.dp)) }
+        r.place?.let { RiderMap(it, address.lat, address.lng, Modifier.padding(top = Space.m)) }
     }
-    val at = steps.indexOf(s.status)
-    if (at >= 0) Column(Modifier.padding(vertical = 10.dp)) {
-        steps.forEachIndexed { i, step ->
-            val done = i <= at
-            Row(Modifier.height(34.dp), verticalAlignment = Alignment.Top) {
-                Column(Modifier.width(24.dp).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(Modifier.size(18.dp).clip(CircleShape).background(if (done) Brand.Green else Brand.Line), Alignment.Center) { if (done) Icon(Icons.Default.Check, tr("Done"), Modifier.size(13.dp), Color.White) }
-                    if (i < steps.lastIndex) Box(Modifier.width(2.dp).weight(1f).background(if (i < at) Brand.Green else Brand.Line))
-                }
-                Text(statusLabel(step), Modifier.weight(1f).padding(start = 8.dp), color = if (done) Brand.Ink else Brand.Muted, fontWeight = if (i == at) FontWeight.Bold else FontWeight.Normal)
-                Text(s.events.lastOrNull { it.status == step }?.let { formatTime(it.createdAt) }.orEmpty(), color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
-            }
-        }
-    }
+    HorizontalDivider(Modifier.padding(top = Space.m), color = Brand.Line)
     s.items.forEach { i ->
-        AmountRow("${i.qty} × ${i.name} (${i.unit})", rupees(i.lineTotal))
-        if (s.status == "delivered" && i.productId > 0) TextButton({ onRate(i) }, contentPadding = PaddingValues(0.dp)) { Text("Rate this product") }
+        Row(Modifier.padding(top = Space.m), Arrangement.spacedBy(Space.m), Alignment.CenterVertically) {
+            NetImage(i.imageUrl, null, Modifier.size(48.dp))
+            Column(Modifier.weight(1f)) {
+                Text("${i.qty} × ${i.name}", style = MaterialTheme.typography.titleSmall); Text(i.unit, color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
+                if (s.status == "delivered" && i.productId > 0) TextButton({ onRate(i) }, contentPadding = PaddingValues(0.dp)) { Text("Rate this product") }
+            }
+            Text(rupees(i.lineTotal), style = MaterialTheme.typography.titleSmall)
+        }
+    }
+    s.refunds.orEmpty().forEach {
+        Column(Modifier.padding(top = Space.m).fillMaxWidth().clip(MaterialTheme.shapes.medium).background(Tone.Info.tint).padding(Space.m)) {
+            if (it.detail.isNotBlank()) Text("Refunded: ${it.detail}", style = MaterialTheme.typography.bodyMedium)
+            Text(when (it.status) { "processed" -> "Refund of ${rupees(it.amount)} sent · ref ${it.reference}"; "pending" -> "Refund of ${rupees(it.amount)} is being processed"; else -> "Refund closed: ${it.reference}" }, color = Tone.Info.ink, style = MaterialTheme.typography.titleSmall)
+        }
     }
     s.removals.orEmpty().forEach { Text("Removed by the shop: ${it.qty} × ${it.name} (${rupees(it.amount)}). ${it.reason}", Modifier.padding(top = 4.dp), color = Brand.DeepOrange) }
     s.complaints.orEmpty().forEach { c ->
@@ -182,58 +241,57 @@ private fun ShopPart(s: ShopOrder, address: Address, busy: Boolean, onReturn: ()
             if (r.status in listOf("requested", "approved")) TextButton({ onWithdraw(r.id) }, enabled = !busy) { Text("I want to keep it") }
         }
     }
-    if (s.returnUntil != null && s.returns.orEmpty().none { it.isOpen }) TextButton(onReturn) { Text("Return or replace") }
-    if (s.status in steps && s.complaints.orEmpty().none { it.status == "open" }) TextButton(onProblem) { Text("Report a problem") }
+    if (s.returnUntil != null && s.returns.orEmpty().none { it.isOpen }) SecondaryButton("Return or replace", onReturn, Modifier.fillMaxWidth().padding(top = Space.m), icon = AppIcons.Return)
+    if (s.status in steps && s.complaints.orEmpty().none { it.status == "open" }) SecondaryButton("Report a problem", onProblem, Modifier.fillMaxWidth().padding(top = Space.s), icon = AppIcons.Alert)
 }
 
 @Composable
 private fun ProblemDialog(s: ShopOrder, vm: OrderVm, busy: Boolean, error: String?, onClose: () -> Unit) {
-    var kind by remember { mutableStateOf("") }
-    var detail by remember { mutableStateOf("") }
-    var photo by remember { mutableStateOf<Uri?>(null) }
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { if (it != null) photo = it }
-    AlertDialog({ if (!busy) onClose() }, { TextButton({ vm.report(s.id, kind, detail.trim(), photo, onClose) }, enabled = !busy && kind.isNotEmpty() && detail.isNotBlank()) { Text(if (busy) "Please wait…" else "Send") } },
-        dismissButton = { TextButton(onClose, enabled = !busy) { Text("Go back") } }, title = { Text("What went wrong?") }, text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) {
-                (if (s.status == "delivered") listOf("missing", "wrong", "damaged", "expired", "late", "other") else listOf("late", "other")).forEach { k ->
-                    Row(Modifier.fillMaxWidth().selectable(kind == k, role = Role.RadioButton) { kind = k }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) { RadioButton(kind == k, null, Modifier.padding(end = 10.dp)); Text(problemLabel(k)) }
-                }
-                Field(detail, { detail = it }, "Tell us more: which product, and what is wrong?", singleLine = false, max = 1000)
-                photo?.let { AsyncImage(it, null, Modifier.height(120.dp).clip(MaterialTheme.shapes.medium)) }
-                OutlinedButton({ pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, Modifier.fillMaxWidth(), enabled = !busy) { Text(if (photo == null) "Add a photo (optional)" else "Change photo") }
-                ErrorText(error)
-            }
-        })
+    var kind by rememberSaveable { mutableStateOf("") }
+    var detail by rememberSaveable { mutableStateOf("") }
+    var photo by rememberSaveable { mutableStateOf<Uri?>(null) }
+    FormSheet("What went wrong?", "Send", onClose, { vm.report(s.id, kind, detail.trim(), photo, onClose) }, kind.isNotEmpty() && detail.isNotBlank(), busy) {
+        Column { (if (s.status == "delivered") listOf("missing", "wrong", "damaged", "expired", "late", "other") else listOf("late", "other")).forEach { k -> ChoiceRow(problemLabel(k), kind == k) { kind = k } } }
+        Field(detail, { detail = it }, "Tell us more: which product, and what is wrong?", singleLine = false, max = 1000)
+        PhotoPick(photo, busy) { photo = it }
+        ErrorText(error)
+    }
+}
+
+@Composable
+private fun PhotoPick(photo: Uri?, busy: Boolean, onPick: (Uri) -> Unit) {
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { if (it != null) onPick(it) }
+    photo?.let { AsyncImage(it, null, Modifier.height(120.dp).clip(MaterialTheme.shapes.medium)) }
+    SecondaryButton(if (photo == null) "Add a photo (optional)" else "Change photo", { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, Modifier.fillMaxWidth(), enabled = !busy, icon = AppIcons.Camera)
 }
 
 @Composable
 private fun ReturnDialog(s: ShopOrder, vm: OrderVm, busy: Boolean, error: String?, onClose: () -> Unit) {
-    val counts = remember { mutableStateMapOf<Int, Int>() }
-    var kind by remember { mutableStateOf("return") }
-    var detail by remember { mutableStateOf("") }
-    var photo by remember { mutableStateOf<Uri?>(null) }
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { if (it != null) photo = it }
+    var counts by rememberSaveable(stateSaver = jsonSaver<Map<Int, Int>>()) { mutableStateOf(emptyMap()) }
+    var kind by rememberSaveable { mutableStateOf("return") }
+    var detail by rememberSaveable { mutableStateOf("") }
+    var photo by rememberSaveable { mutableStateOf<Uri?>(null) }
     val chosen = counts.filterValues { it > 0 }.map { ItemQty(it.key, it.value) }
-    AlertDialog({ if (!busy) onClose() }, { TextButton({ vm.requestReturn(s.id, kind, detail.trim(), chosen, photo, onClose) }, enabled = !busy && chosen.isNotEmpty() && detail.isNotBlank()) { Text(if (busy) "Please wait…" else "Send") } },
-        dismissButton = { TextButton(onClose, enabled = !busy) { Text("Go back") } }, title = { Text("Return or replace") }, text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) {
-                s.returnUntil?.let { Text("Possible until ${formatTime(it)}. Keep the product unused, with its tags and packing.", color = Brand.Muted) }
-                listOf("return" to "I want my money back", "replace" to "I want a new one").forEach { (k, label) ->
-                    Row(Modifier.fillMaxWidth().selectable(kind == k, role = Role.RadioButton) { kind = k }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) { RadioButton(kind == k, null, Modifier.padding(end = 10.dp)); Text(label) }
+    FormSheet("Return or replace", "Send", onClose, { vm.requestReturn(s.id, kind, detail.trim(), chosen, photo, onClose) }, chosen.isNotEmpty() && detail.isNotBlank(), busy) {
+        s.returnUntil?.let { Notice("Possible until ${formatTime(it)}. Keep the product unused, with its tags and packing.", Tone.Info) }
+        Column { listOf("return" to "I want my money back", "replace" to "I want a new one").forEach { (k, label) -> ChoiceRow(label, kind == k) { kind = k } } }
+        Text("Which products?", style = MaterialTheme.typography.titleSmall)
+        s.items.forEach { i ->
+            val n = counts[i.id] ?: 0; val left = i.qty - i.refundedQty
+            Row(horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.CenterVertically) {
+                NetImage(i.imageUrl, null, Modifier.size(44.dp))
+                Column(Modifier.weight(1f)) { Text(i.name, style = MaterialTheme.typography.titleSmall); Text(if (!i.isReturnable) "Cannot be returned" else i.unit, color = Brand.Muted, style = MaterialTheme.typography.bodySmall) }
+                if (i.isReturnable && left > 0) {
+                    IconButton({ counts = counts + (i.id to n - 1) }, Modifier.semantics { contentDescription = tr("Remove one ${i.name}") }, enabled = n > 0) { Text("−", style = MaterialTheme.typography.titleLarge) }
+                    Text("$n", fontWeight = FontWeight.Bold)
+                    IconButton({ counts = counts + (i.id to n + 1) }, enabled = n < left) { Icon(Icons.Default.Add, tr("Add one more ${i.name}")) }
                 }
-                s.items.forEach { i ->
-                    val n = counts[i.id] ?: 0; val left = i.qty - i.refundedQty
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) { Text(i.name); Text(if (!i.isReturnable) "Cannot be returned" else i.unit, color = Brand.Muted, style = MaterialTheme.typography.bodySmall) }
-                        if (i.isReturnable && left > 0) { TextButton({ counts[i.id] = n - 1 }, enabled = n > 0) { Text("−") }; Text("$n", fontWeight = FontWeight.Bold); TextButton({ counts[i.id] = n + 1 }, enabled = n < left) { Text("+") } }
-                    }
-                }
-                Field(detail, { detail = it }, "Why?", singleLine = false, max = 500)
-                photo?.let { AsyncImage(it, null, Modifier.height(120.dp).clip(MaterialTheme.shapes.medium)) }
-                OutlinedButton({ pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, Modifier.fillMaxWidth(), enabled = !busy) { Text(if (photo == null) "Add a photo (optional)" else "Change photo") }
-                ErrorText(error)
             }
-        })
+        }
+        Field(detail, { detail = it }, "Why?", singleLine = false, max = 500)
+        PhotoPick(photo, busy) { photo = it }
+        ErrorText(error)
+    }
 }
 
 @Composable
@@ -241,55 +299,66 @@ fun AddressesScreen(nav: NavHostController, vm: AddressVm = viewModel()) {
     val load by vm.addresses.state.collectAsStateWithLifecycle()
     val place by vm.store.place.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
-    var editing by remember { mutableStateOf<Address?>(null) }
-    var deleting by remember { mutableStateOf<Address?>(null) }
+    var editing by rememberSaveable(stateSaver = jsonSaver<Address?>()) { mutableStateOf(null) }
+    var deleting by rememberSaveable(stateSaver = jsonSaver<Address?>()) { mutableStateOf(null) }
     editing?.let { a -> AddressForm(vm, a, place?.pincode.orEmpty(), onClose = { editing = null }, onSaved = { editing = null; if (a.id == 0 && vm.store.place.value?.addressId != null) nav.popBackStack() }); return }
     deleting?.let { a -> ConfirmDialog("Delete this address?", a.oneLine, "Delete", { deleting = null }) { vm.delete(a) } }
     Column(Modifier.fillMaxSize().background(Brand.Canvas)) {
         BackBar("Delivery address", { nav.popBackStack() })
-        ErrorText(error)
-        LoadContent(load, { vm.addresses.refresh() }) { list ->
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                item { PrimaryButton("Add new address", { editing = Address() }, Modifier.fillMaxWidth()) }
+        Box(Modifier.padding(horizontal = Space.m)) { ErrorText(error) }
+        LoadContent(load, { vm.addresses.refresh() }, Modifier.weight(1f), { SkeletonList(Modifier.weight(1f)) }) { list ->
+            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(Space.m), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (list.isEmpty()) item { Column(Modifier.fillMaxWidth().padding(vertical = Space.xl), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("No saved addresses yet", style = MaterialTheme.typography.titleMedium)
+                    Text("Add one, so that the shop knows where to come.", color = Brand.Muted, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+                } }
                 items(list, key = { it.id }) { a ->
-                    Panel(Modifier.clip(MaterialTheme.shapes.large).clickable(enabled = a.serviceable) { vm.select(a); nav.popBackStack() }) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Text(a.label, fontWeight = FontWeight.Bold); if (a.id == place?.addressId) StatusPill("approved", "Selected") }
-                                Text("${a.recipient}, ${a.phone}"); Text(a.oneLine, color = Brand.Muted)
-                                if (!a.serviceable) Text("We don't deliver here yet", color = Brand.Red)
+                    val on = a.id == place?.addressId
+                    Panel(Modifier.clip(MaterialTheme.shapes.large).then(if (on) Modifier.border(2.dp, Brand.Green, MaterialTheme.shapes.large) else Modifier).clickable(enabled = a.serviceable) { vm.select(a); nav.popBackStack() }) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(Space.m)) {
+                            Icon(if (a.label == "Home") Icons.Outlined.Home else if (a.label == "Work") AppIcons.Bank else Icons.Outlined.LocationOn, null, tint = if (a.serviceable) Brand.Green else Brand.Muted)
+                            Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s)) { Text(a.label, style = MaterialTheme.typography.titleMedium); if (on) StatusPill("approved", "Selected") }
+                                Text("${a.recipient}, ${a.phone}", style = MaterialTheme.typography.bodyMedium); Text(a.oneLine, color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
+                                if (!a.serviceable) Text("We don't deliver here yet", color = Brand.Red, style = MaterialTheme.typography.bodyMedium)
                             }
-                            IconButton({ editing = a }) { Icon(Icons.Default.Edit, tr("Edit ${a.label}"), tint = Brand.Green) }
-                            IconButton({ deleting = a }) { Icon(Icons.Default.Delete, tr("Delete ${a.label}"), tint = Brand.Muted) }
+                            IconButton({ editing = a }) { Icon(Icons.Outlined.Edit, tr("Edit ${a.label}"), tint = Brand.Green) }
+                            IconButton({ deleting = a }) { Icon(Icons.Outlined.Delete, tr("Delete ${a.label}"), tint = Brand.Muted) }
                         }
                     }
                 }
                 item { TextButton({ nav.navigate("location") }, Modifier.fillMaxWidth()) { Text("Just browse another area") } }
             }
+            BottomActionBar { PrimaryButton("Add new address", { editing = Address() }, Modifier.fillMaxWidth(), icon = Icons.Default.Add) }
         }
     }
 }
+
+/** Keeps a half-filled form when the phone is turned. */
+internal inline fun <reified T> jsonSaver() = Saver<T, String>({ AppJson.encodeToString(it) }, { AppJson.decodeFromString<T>(it) })
 
 @Composable
 private fun AddressForm(vm: AddressVm, a: Address, pincode: String, onClose: () -> Unit, onSaved: () -> Unit) {
     val busy by vm.busy.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
-    var f by remember { mutableStateOf(AddressInput(a.label.ifBlank { "Home" }, a.recipient, a.phone, a.line1, a.landmark, a.city, a.pincode.ifBlank { pincode }, a.lat, a.lng)) }
+    var f by rememberSaveable(stateSaver = jsonSaver<AddressInput>()) { mutableStateOf(AddressInput(a.label.ifBlank { "Home" }, a.recipient, a.phone, a.line1, a.landmark, a.city, a.pincode.ifBlank { pincode }, a.lat, a.lng)) }
     androidx.activity.compose.BackHandler(onBack = onClose)
     LaunchedEffect(Unit) { vm.error.value = null }
     Column(Modifier.fillMaxSize().imePadding()) {
         BackBar(if (a.id == 0) "New address" else "Edit address", onClose)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             UseLocationButton(Modifier.fillMaxWidth(), { vm.error.value = it }) { p -> f = f.copy(line1 = f.line1.ifBlank { p.line }, city = p.city.ifBlank { f.city }, pincode = p.pincode.ifBlank { f.pincode }, lat = p.lat, lng = p.lng) }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf("Home", "Work", "Other").forEach { l -> FilterChip(f.label == l, { f = f.copy(label = l) }, { Text(l) }) } }
+            SectionHeader("Delivery address")
             Field(f.line1, { f = f.copy(line1 = it) }, "House no., building, street", singleLine = false)
             Field(f.landmark, { f = f.copy(landmark = it) }, "Landmark (optional)", max = 120)
             Field(f.city, { f = f.copy(city = it) }, "City", max = 60)
             Field(f.pincode, { f = f.copy(pincode = it) }, "Pincode", keyboard = KeyboardType.Number, max = 6, digitsOnly = true)
-            Field(f.recipient, { f = f.copy(recipient = it) }, "Receiver's name", max = 80)
-            Field(f.phone, { f = f.copy(phone = it) }, "Receiver's mobile", keyboard = KeyboardType.Phone, max = 10, digitsOnly = true)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf("Home", "Work", "Other").forEach { l -> FilterChip(f.label == l, { f = f.copy(label = l) }, { Text(l) }) } }
+            SectionHeader("Who receives it?")
+            Field(f.recipient, { f = f.copy(recipient = it) }, "Receiver's name", max = 80, icon = Icons.Outlined.Person)
+            Field(f.phone, { f = f.copy(phone = it) }, "Receiver's mobile", keyboard = KeyboardType.Phone, max = 10, digitsOnly = true, icon = Icons.Outlined.Phone)
         }
-        Column(Modifier.navigationBarsPadding().padding(16.dp)) {
+        BottomActionBar {
             ErrorText(error)
             PrimaryButton("Save address", { vm.save(a.id.takeIf { it != 0 }, f, onSaved) }, Modifier.fillMaxWidth(), f.line1.isNotBlank() && f.city.isNotBlank() && f.pincode.length == 6 && f.recipient.isNotBlank() && f.phone.length == 10, busy)
         }
@@ -304,38 +373,69 @@ fun ProfileScreen(nav: NavHostController, onRide: () -> Unit, vm: ProfileVm = vi
     val load by vm.user.state.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
-    var saved by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize().imePadding()) {
+    val session = context.sukoon.session
+    /** The sheet that is open: "name", "upi" or "". */
+    var sheet by rememberSaveable { mutableStateOf("") }
+    val edit = { what: String -> vm.error.value = null; sheet = what }
+    load.data?.let { u ->
+        if (sheet == "name") NameSheet(u.name, busy, error, { sheet = "" }) { vm.save(it) { sheet = "" } }
+        if (sheet == "upi") UpiSheet(u.refundUpi, busy, error, { sheet = "" }) { vm.setRefundUpi(it) { sheet = "" } }
+    }
+    Column(Modifier.fillMaxSize().background(Brand.Canvas)) {
         BackBar("Profile", null)
-        LoadContent(load, { vm.user.refresh() }) { u ->
-            var name by remember(u) { mutableStateOf(u.name) }
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("+91 ${u.phone}", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                Text(u.email, color = Brand.Muted)
-                Field(name, { name = it; saved = false }, "Your name", max = 80)
-                ErrorText(error)
-                PrimaryButton(if (saved) "Saved" else "Save", { vm.save(name.trim()) { saved = true } }, Modifier.fillMaxWidth(), name.isNotBlank() && name != u.name, busy)
-                HorizontalDivider(Modifier.padding(vertical = 6.dp))
-                TextButton({ nav.navigate("addresses") }) { Icon(Icons.Default.LocationOn, null); Text("  Delivery addresses") }
-                TextButton({ nav.openTab("orders") }) { Icon(Icons.Default.ShoppingCart, null); Text("  Your orders") }
-                TextButton({ nav.navigate("news") }) { Icon(Icons.Default.Notifications, null); Text("  Notifications") }
-                TextButton({ nav.navigate("wallet") }) { Icon(Icons.Default.Star, null); Text("  Wallet and invitations") }
-                TextButton({ nav.navigate("wishlist") }) { Icon(Icons.Default.Favorite, null); Text("  Wish list") }
-                if (rider) TextButton(onRide) { Icon(Icons.Default.Place, null); Text("  My deliveries") }
-                config.data?.supportWhatsapp?.takeIf { it.isNotBlank() }?.let { n -> TextButton({ if (!openWhatsApp(context, n, "")) vm.error.value = "No app found to open WhatsApp." }) { Icon(Icons.Default.Email, null); Text("  WhatsApp support") } }
-                config.data?.supportPhone?.takeIf { it.isNotBlank() }?.let { n -> TextButton({ dial(context, n) }) { Icon(Icons.Default.Call, null); Text("  Call support") } }
-                HorizontalDivider(Modifier.padding(vertical = 6.dp))
-                RefundUpiField(u.refundUpi, busy, vm::setRefundUpi)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) { Text("Tell me about offers", fontWeight = FontWeight.SemiBold); Text("News about your orders always comes.", color = Brand.Muted, style = MaterialTheme.typography.bodySmall) }
-                    Switch(u.wantsOffers, vm::setOffers, enabled = !busy)
+        LoadContent(load, { vm.user.refresh() }, waiting = { SkeletonList() }) { u ->
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(Space.m), Arrangement.spacedBy(Space.l)) {
+                Panel {
+                    Row(horizontalArrangement = Arrangement.spacedBy(Space.m), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(56.dp).clip(CircleShape).background(Brand.LeafTint), Alignment.Center) {
+                            val first = u.name.trim().firstOrNull()
+                            if (first == null) Icon(Icons.Outlined.Person, null, tint = Brand.DeepGreen) else androidx.compose.material3.Text(first.uppercase(), color = Brand.DeepGreen, style = MaterialTheme.typography.headlineMedium)
+                        }
+                        Column(Modifier.weight(1f)) {
+                            if (u.name.isNotBlank()) androidx.compose.material3.Text(u.name, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text("+91 ${u.phone}", style = MaterialTheme.typography.bodyMedium); Text(u.email, color = Brand.Muted, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        IconButton({ edit("name") }) { Icon(Icons.Outlined.Edit, tr("Edit your name"), tint = Brand.Green) }
+                    }
                 }
-                HorizontalDivider(Modifier.padding(vertical = 6.dp))
-                LanguageButton()
-                TextButton({ vm.logout() }) { Text("Log out", color = Brand.Red) }
-                DeleteAccountButton()
-                LegalLinks()
+                if (sheet.isEmpty()) error?.let { ErrorText(it) }
+                SettingsGroup("Shopping") {
+                    SettingsRow(AppIcons.Receipt, "Your orders") { nav.openTab("orders") }
+                    SettingsRow(Icons.Outlined.LocationOn, "Delivery addresses") { nav.navigate("addresses") }
+                    SettingsRow(Icons.Outlined.FavoriteBorder, "Wish list") { nav.navigate("wishlist") }
+                    if (rider) SettingsRow(AppIcons.Scooter, "My deliveries", onClick = onRide)
+                }
+                SettingsGroup("Money") {
+                    SettingsRow(AppIcons.Wallet, "Wallet and invitations") { nav.navigate("wallet") }
+                    SettingsRow(AppIcons.Return, "UPI ID for refunds", body = u.refundUpi.ifBlank { "Not added yet" }) { edit("upi") }
+                }
+                val whatsapp = config.data?.supportWhatsapp.orEmpty(); val phone = config.data?.supportPhone.orEmpty()
+                if (whatsapp.isNotBlank() || phone.isNotBlank()) SettingsGroup("Support") {
+                    if (whatsapp.isNotBlank()) SettingsRow(AppIcons.Chat, "WhatsApp support") { if (!openWhatsApp(context, whatsapp, "")) vm.error.value = "No app found to open WhatsApp." }
+                    if (phone.isNotBlank()) SettingsRow(Icons.Outlined.Phone, "Call support", body = phone) { dial(context, phone) }
+                }
+                SettingsGroup("Settings") {
+                    SettingsRow(Icons.Outlined.Notifications, "Notifications") { nav.navigate("news") }
+                    SettingsRow(AppIcons.Tag, "Tell me about offers", Modifier.toggleable(u.wantsOffers, !busy, Role.Switch) { vm.setOffers(it) }, "News about your orders always comes.", end = { Switch(u.wantsOffers, null, enabled = !busy) })
+                    SettingsRow(AppIcons.Language, if (Lang.hindi) "Use in English" else "हिंदी में देखें") { session.setHindi(!Lang.hindi) }
+                }
+                SettingsGroup("Legal") { LegalLinks(Modifier.padding(horizontal = Space.s, vertical = Space.xs)) }
+                Column {
+                    SecondaryButton("Log out", { vm.logout() }, Modifier.fillMaxWidth(), icon = AppIcons.Logout, danger = true)
+                    Box(Modifier.fillMaxWidth(), Alignment.Center) { DeleteAccountButton() }
+                }
             }
         }
     }
+}
+
+@Composable
+private fun NameSheet(saved: String, busy: Boolean, error: String?, onClose: () -> Unit, onSave: (String) -> Unit) {
+    var name by rememberSaveable { mutableStateOf(saved) }
+    FormSheet("Edit your name", "Save", onClose, { onSave(name.trim()) }, name.isNotBlank() && name != saved, busy) { Field(name, { name = it }, "Your name", max = 80, icon = Icons.Outlined.Person); ErrorText(error) }
+}
+@Composable
+private fun UpiSheet(saved: String, busy: Boolean, error: String?, onClose: () -> Unit, onSave: (String) -> Unit) {
+    var upi by rememberSaveable { mutableStateOf(saved) }
+    FormSheet("UPI ID for refunds", "Save UPI ID", onClose, { onSave(upi) }, upi != saved && validUpi(upi), busy) { UpiField(upi) { upi = it }; ErrorText(error) }
 }

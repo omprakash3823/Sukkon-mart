@@ -1,17 +1,21 @@
 package com.sukoonmart.customer
 
 import android.content.Intent
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.ShoppingCart
-import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -23,10 +27,12 @@ import androidx.navigation.NavType
 import androidx.navigation.compose.*
 import androidx.navigation.navArgument
 import com.sukoonmart.core.sukoon
+import com.sukoonmart.core.ui.AppIcons
+import com.sukoonmart.core.ui.AppNavBar
 import com.sukoonmart.core.ui.InboxScreen
 import com.sukoonmart.core.ui.LoginScreen
+import com.sukoonmart.core.ui.NavTab
 import com.sukoonmart.core.ui.SukoonTheme
-import com.sukoonmart.core.ui.Text
 import com.sukoonmart.core.ui.UpdateGate
 import com.sukoonmart.customer.screens.*
 import com.sukoonmart.vendor.VendorHome
@@ -38,7 +44,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) tapped.value = intent.tapped()
-        enableEdgeToEdge()
+        // The app is always light, so the phone's own icons stay dark, also when the phone is in dark mode.
+        enableEdgeToEdge(SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT), SystemBarStyle.light(0xE6FFFFFF.toInt(), 0x801B1B1B.toInt()))
         setContent { SukoonTheme { Surface { UpdateGate { Root(tapped) } } } }
     }
 }
@@ -79,11 +86,12 @@ private fun Root(tapped: MutableStateFlow<Tapped?>) {
     }
 }
 
-private data class Tab(val route: String, val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
+/** The route each tab opens. */
 private val tabs = listOf(
-    Tab("home", "Home", Icons.Default.Home), Tab("category/0", "Categories", Icons.Default.Menu),
-    Tab("orders", "Orders", Icons.AutoMirrored.Filled.List), Tab("profile", "Profile", Icons.Default.Person),
+    "home" to NavTab("Home", Icons.Outlined.Home), "category/0" to NavTab("Categories", AppIcons.Grid),
+    "orders" to NavTab("Orders", AppIcons.Receipt), "profile" to NavTab("Profile", Icons.Outlined.Person),
 )
+private const val MOVE = 220 // milliseconds from one screen to the next
 private const val SEARCH = "search?q={q}"
 private val idArg = listOf(navArgument("id") { type = NavType.IntType })
 
@@ -92,21 +100,22 @@ private fun Shop(open: Tapped?, onRide: () -> Unit, onOpened: () -> Unit) {
     val nav = rememberNavController()
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route
-    val current = tabs.firstOrNull { it.route == route || (route == "category/{id}" && it.route.startsWith("category")) }
+    val current = tabs.indexOfFirst { (to, _) -> to == route || (route == "category/{id}" && to.startsWith("category")) }
     Scaffold(
         contentWindowInsets = WindowInsets(0),
         bottomBar = {
             Column {
-                if (route in setOf("home", "category/{id}", SEARCH, "product/{id}", "wishlist")) CartBar(navBarBelow = current != null) { nav.navigate("cart") }
-                if (current != null) NavigationBar {
-                    tabs.forEach { t -> NavigationBarItem(t == current, { nav.openTab(t.route) }, { Icon(t.icon, null) }, label = { Text(t.label) }) }
-                }
+                if (route in setOf("home", "category/{id}", SEARCH, "wishlist")) CartBar(navBarBelow = current >= 0) { nav.navigate("cart") }
+                if (current >= 0) AppNavBar(tabs.map { it.second }, current) { nav.switchTab(tabs[it].first) }
             }
         },
     ) { pad ->
-        NavHost(nav, "home", Modifier.padding(pad).consumeWindowInsets(pad)) {
+        NavHost(nav, "home", Modifier.padding(pad).consumeWindowInsets(pad),
+            enterTransition = { fadeIn(tween(MOVE)) + slideInHorizontally(tween(MOVE)) { it / 12 } }, exitTransition = { fadeOut(tween(MOVE)) },
+            popEnterTransition = { fadeIn(tween(MOVE)) }, popExitTransition = { fadeOut(tween(MOVE)) + slideOutHorizontally(tween(MOVE)) { it / 12 } },
+        ) {
             composable("home") { HomeScreen(nav) }
-            composable("category/{id}", idArg) { CategoryScreen(nav) }
+            composable("category/{id}", idArg) { CategoryScreen(nav, tab = it.arguments?.getInt("id") == 0) }
             composable(SEARCH, listOf(navArgument("q") { type = NavType.StringType; defaultValue = "" })) { SearchScreen(nav) }
             composable("wishlist") { WishlistScreen(nav) }
             composable("reviews/{id}", idArg) { ReviewsScreen(nav) }
@@ -130,6 +139,16 @@ private fun Shop(open: Tapped?, onRide: () -> Unit, onOpened: () -> Unit) {
     }
 }
 
+/** From one tab to another: each comes back the way it was left. A category opened from the start page is not a tab, so it is not kept. */
+private fun NavHostController.switchTab(route: String) {
+    val passing = currentBackStackEntry?.let { it.destination.route == "category/{id}" && it.arguments?.getInt("id") != 0 } == true
+    navigate(route) {
+        popUpTo("home") { saveState = !passing }
+        launchSingleTop = true
+        restoreState = true
+    }
+}
+/** From a button such as "Start shopping": the tab starts afresh. */
 fun NavHostController.openTab(route: String) = navigate(route) {
     popUpTo("home") { inclusive = route == "home" }
     launchSingleTop = true
