@@ -36,14 +36,14 @@ if (await db.one("SELECT 1 FROM products")) {
   await tx(async (t) => {
     const catIds: number[] = [];
     for (const [i, [name, img]] of categories.entries())
-      catIds.push((await t.one(`INSERT INTO categories (name, image_url, sort_order) VALUES ($1,$2,$3) ON CONFLICT (name) DO UPDATE SET name=excluded.name RETURNING id`, [name, `/seed/${img}.png`, i]))!.id);
+      catIds.push((await t.one(`INSERT INTO categories (name, image_url, sort_order, is_food) VALUES ($1,$2,$3,$4) ON CONFLICT (name) DO UPDATE SET name=excluded.name RETURNING id`, [name, `/seed/${img}.png`, i, i < 8]))!.id);
     await t.run(`INSERT INTO delivery_areas (name, city, pincode, delivery_fee, free_above, min_order, eta_minutes) VALUES
       ('Connaught Place','New Delhi','110001',2500,19900,4900,15), ('Lajpat Nagar','New Delhi','110024',2500,29900,9900,20),
       ('Sector 18','Noida','201301',3000,29900,9900,25) ON CONFLICT DO NOTHING`);
     const user = await t.one(`INSERT INTO users (phone, name, email, email_verified_at, password_hash) VALUES ('9000000002','Demo Vendor','vendor@example.com',now(),$1)
       ON CONFLICT (phone) DO UPDATE SET email=excluded.email, email_verified_at=now(), password_hash=excluded.password_hash RETURNING id`, [hashPassword("demo-vendor")]);
-    const kirana = await t.one(`INSERT INTO vendors (owner_user_id, store_name, owner_name, address, pincode, status)
-      VALUES ($1,'Demo Kirana','Demo Vendor','12 Main Market','110001','approved') RETURNING id`, [user!.id]);
+    const kirana = await t.one(`INSERT INTO vendors (owner_user_id, store_name, owner_name, address, pincode, status, fssai)
+      VALUES ($1,'Demo Kirana','Demo Vendor','12 Main Market','110001','approved','10000000000000') RETURNING id`, [user!.id]);
     const own = await t.one("SELECT id FROM vendors WHERE is_platform_store");
     for (const [shop, c, name, unit, mrp, price, stock, img] of products)
       await t.run(`INSERT INTO products (vendor_id, category_id, name, unit, mrp, price, stock, image_url, description) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,

@@ -3,8 +3,11 @@ import { config } from "./config.js";
 import { pool } from "./db.js";
 import { runMigrations } from "./migrations.js";
 import { finishDeletions } from "./services/account.js";
+import { cleanCrashes } from "./services/crashes.js";
+import { sweepLinks } from "./services/gateway.js";
 import { billCommission } from "./services/invoices.js";
 import { chaseShops, expireUnpaid } from "./services/orders.js";
+import { cleanPhoneCodes } from "./services/phone.js";
 import { cleanPush, flushPush } from "./services/push.js";
 import { chargeRanges } from "./services/range.js";
 
@@ -15,6 +18,7 @@ const server = createApp().listen(config.port, config.host, (error?: Error) => {
 });
 
 const timer = setInterval(async () => {
+  await sweepLinks().catch((e) => console.error("sweepLinks", e)); // first, so that an order paid at the last moment is not cancelled
   await expireUnpaid().catch((e) => console.error("expireUnpaid", e));
   await chaseShops().catch((e) => console.error("chaseShops", e));
   await flushPush(); // tries again what Firebase did not take
@@ -24,6 +28,8 @@ const bill = async () => {
   await chargeRanges().catch((e) => console.error("chargeRanges", e));
   await billCommission().catch((e) => console.error("billCommission", e));
   await finishDeletions().catch((e) => console.error("finishDeletions", e));
+  await cleanPhoneCodes().catch((e) => console.error("cleanPhoneCodes", e));
+  await cleanCrashes().catch((e) => console.error("cleanCrashes", e));
   await cleanPush().catch((e) => console.error("cleanPush", e));
 };
 void bill();

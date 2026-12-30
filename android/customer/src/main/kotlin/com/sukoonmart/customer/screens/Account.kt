@@ -1,10 +1,15 @@
 package com.sukoonmart.customer.screens
 
 import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -15,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -23,16 +29,23 @@ import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
+import coil3.compose.AsyncImage
 import com.sukoonmart.core.net.*
 import com.sukoonmart.core.ui.*
+import com.sukoonmart.core.ui.Text
 import com.sukoonmart.customer.*
 
 @Composable
 fun OrdersScreen(nav: NavHostController, vm: OrdersVm = viewModel()) {
     val s by vm.orders.state.collectAsStateWithLifecycle()
+    val busy by vm.busy.collectAsStateWithLifecycle()
+    val error by vm.error.collectAsStateWithLifecycle()
+    var missing by remember { mutableStateOf(emptyList<String>()) }
+    if (missing.isNotEmpty()) MissingDialog(missing) { missing = emptyList(); nav.navigate("cart") }
     LaunchedEffect(Unit) { vm.orders.refresh() }
     Column(Modifier.fillMaxSize().background(Brand.Canvas)) {
         BackBar("Your orders", null)
+        Box(Modifier.padding(horizontal = 16.dp)) { ErrorText(error) }
         when {
             s.items.isEmpty() && s.loading -> Loading()
             s.items.isEmpty() && s.error != null -> Message("That didn't load", s.error!!, action = "Try again") { vm.orders.refresh() }
@@ -44,6 +57,7 @@ fun OrdersScreen(nav: NavHostController, vm: OrdersVm = viewModel()) {
                         val items = o.vendorOrders.flatMap { it.items }
                         Row(Modifier.padding(vertical = 10.dp), Arrangement.spacedBy(6.dp)) { items.take(5).forEach { NetImage(it.imageUrl, it.name, Modifier.size(46.dp)) } }
                         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) { Text(formatTime(o.createdAt), color = Brand.Muted); Text("${items.sumOf { it.qty }} items · ${rupees(o.total)}", fontWeight = FontWeight.SemiBold) }
+                        if (!o.isOpen) TextButton({ vm.orderAgain(o.id) { gone -> if (gone.isEmpty()) nav.navigate("cart") else missing = gone } }, enabled = !busy) { Text("Order again") }
                     }
                 }
                 if (s.hasMore) item { TextButton({ vm.orders.more() }, Modifier.fillMaxWidth(), enabled = !s.loading) { Text(if (s.loading) "Loading…" else "Show older orders") } }
@@ -60,6 +74,10 @@ fun OrderScreen(nav: NavHostController, vm: OrderVm = viewModel()) {
     val error by vm.error.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var confirm by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<ShopOrder?>(null) }
+    var missing by remember { mutableStateOf(emptyList<String>()) }
+    if (missing.isNotEmpty()) MissingDialog(missing) { missing = emptyList(); nav.navigate("cart") }
+    problem?.let { ProblemDialog(it, vm, busy, error) { problem = null } }
     if (load.data?.isOpen == true) AskForNotifications()
     Poll(12) { if (load.data?.isOpen != false) vm.order.refresh(quiet = load.data != null) }
     if (confirm) ConfirmDialog("Cancel this order?", "This cancels every item in the order.", "Cancel order", { confirm = false }) { vm.cancel("Cancelled by customer") }
@@ -76,14 +94,15 @@ fun OrderScreen(nav: NavHostController, vm: OrderVm = viewModel()) {
                         else -> "Ordered ${formatTime(o.createdAt)}"
                     }, color = Color.White)
                 }
-                if (o.needsPayment) PrimaryButton("Pay ${rupees(o.total)} by UPI", { nav.navigate("pay/${o.id}") }, Modifier.fillMaxWidth())
-                ErrorText(error)
-                o.vendorOrders.forEach { ShopPart(it) }
+                if (o.needsPayment) PrimaryButton(if (o.paymentMethod == "online") "Pay ${rupees(o.total)} now" else "Pay ${rupees(o.total)} by UPI", { nav.navigate("pay/${o.id}") }, Modifier.fillMaxWidth())
+                if (problem == null) ErrorText(error)
+                o.vendorOrders.forEach { s -> ShopPart(s) { vm.error.value = null; problem = s } }
+                if (!o.isOpen) PrimaryButton("Order again", { vm.orderAgain(o.id) { gone -> if (gone.isEmpty()) nav.navigate("cart") else missing = gone } }, Modifier.fillMaxWidth(), busy = busy)
                 Panel {
                     Text("Bill", fontWeight = FontWeight.Bold)
                     AmountRow("Items", rupees(o.subtotal)); AmountRow("Delivery fee", if (o.deliveryFee == 0) "FREE" else rupees(o.deliveryFee)); AmountRow("Total", rupees(o.total), strong = true)
                     if (o.payable != o.total && o.payable > 0) AmountRow("After changes", rupees(o.payable), strong = true)
-                    Text(if (o.paymentMethod == "cod") "Cash on delivery" else "UPI" + (o.payment?.let { " · UTR ${it.utr}" } ?: ""), color = Brand.Muted)
+                    Text(when (o.paymentMethod) { "cod" -> "Cash on delivery"; "online" -> "Paid online" + (o.payment?.let { " · ${it.utr}" } ?: ""); else -> "UPI" + (o.payment?.let { " · UTR ${it.utr}" } ?: "") }, color = Brand.Muted)
                 }
                 if (o.vendorOrders.any { it.status in listOf("out_for_delivery", "delivered", "refunded") })
                     OutlinedButton({ vm.bill { path -> if (!openBill(context, path)) vm.error.value = "No app found to open the bill." } }, Modifier.fillMaxWidth(), enabled = !busy) { Text("Download bill (PDF)") }
@@ -100,7 +119,7 @@ fun OrderScreen(nav: NavHostController, vm: OrderVm = viewModel()) {
 private val steps = listOf("placed", "accepted", "packed", "out_for_delivery", "delivered")
 
 @Composable
-private fun ShopPart(s: ShopOrder) = Panel {
+private fun ShopPart(s: ShopOrder, onProblem: () -> Unit) = Panel {
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) { Text(s.storeName, Modifier.weight(1f), fontWeight = FontWeight.Bold); StatusPill(s.status) }
     if (s.cancelReason.isNotBlank()) Text("Reason: ${s.cancelReason}", color = Brand.Red)
     s.refunds.orEmpty().forEach { if (it.detail.isNotBlank()) Text("Refunded: ${it.detail}", color = Brand.Muted); Text(when (it.status) { "processed" -> "Refund of ${rupees(it.amount)} sent · ref ${it.reference}"; "pending" -> "Refund of ${rupees(it.amount)} is being processed"; else -> "Refund closed: ${it.reference}" }, color = Brand.DeepOrange, fontWeight = FontWeight.SemiBold) }
@@ -117,7 +136,7 @@ private fun ShopPart(s: ShopOrder) = Panel {
             val done = i <= at
             Row(Modifier.height(34.dp), verticalAlignment = Alignment.Top) {
                 Column(Modifier.width(24.dp).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(Modifier.size(18.dp).clip(CircleShape).background(if (done) Brand.Green else Brand.Line), Alignment.Center) { if (done) Icon(Icons.Default.Check, "Done", Modifier.size(13.dp), Color.White) }
+                    Box(Modifier.size(18.dp).clip(CircleShape).background(if (done) Brand.Green else Brand.Line), Alignment.Center) { if (done) Icon(Icons.Default.Check, tr("Done"), Modifier.size(13.dp), Color.White) }
                     if (i < steps.lastIndex) Box(Modifier.width(2.dp).weight(1f).background(if (i < at) Brand.Green else Brand.Line))
                 }
                 Text(statusLabel(step), Modifier.weight(1f).padding(start = 8.dp), color = if (done) Brand.Ink else Brand.Muted, fontWeight = if (i == at) FontWeight.Bold else FontWeight.Normal)
@@ -127,6 +146,33 @@ private fun ShopPart(s: ShopOrder) = Panel {
     }
     s.items.forEach { AmountRow("${it.qty} × ${it.name} (${it.unit})", rupees(it.lineTotal)) }
     s.removals.orEmpty().forEach { Text("Removed by the shop: ${it.qty} × ${it.name} (${rupees(it.amount)}). ${it.reason}", Modifier.padding(top = 4.dp), color = Brand.DeepOrange) }
+    s.complaints.orEmpty().forEach { c ->
+        Column(Modifier.padding(top = 10.dp).fillMaxWidth().clip(MaterialTheme.shapes.medium).background(Brand.PeachTint).padding(12.dp)) {
+            Text("You reported: ${problemLabel(c.kind)}", fontWeight = FontWeight.SemiBold); Text(c.detail)
+            Text(if (c.status == "open") "We are looking into it and will answer here." else "Answer: ${c.reply}", Modifier.padding(top = 4.dp), color = if (c.status == "open") Brand.Muted else Brand.DeepGreen, fontWeight = FontWeight.SemiBold)
+        }
+    }
+    if (s.status in steps && s.complaints.orEmpty().none { it.status == "open" }) TextButton(onProblem) { Text("Report a problem") }
+}
+
+@Composable
+private fun ProblemDialog(s: ShopOrder, vm: OrderVm, busy: Boolean, error: String?, onClose: () -> Unit) {
+    var kind by remember { mutableStateOf("") }
+    var detail by remember { mutableStateOf("") }
+    var photo by remember { mutableStateOf<Uri?>(null) }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { if (it != null) photo = it }
+    AlertDialog({ if (!busy) onClose() }, { TextButton({ vm.report(s.id, kind, detail.trim(), photo, onClose) }, enabled = !busy && kind.isNotEmpty() && detail.isNotBlank()) { Text(if (busy) "Please wait…" else "Send") } },
+        dismissButton = { TextButton(onClose, enabled = !busy) { Text("Go back") } }, title = { Text("What went wrong?") }, text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) {
+                (if (s.status == "delivered") listOf("missing", "wrong", "damaged", "expired", "late", "other") else listOf("late", "other")).forEach { k ->
+                    Row(Modifier.fillMaxWidth().selectable(kind == k, role = Role.RadioButton) { kind = k }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) { RadioButton(kind == k, null, Modifier.padding(end = 10.dp)); Text(problemLabel(k)) }
+                }
+                Field(detail, { detail = it }, "Tell us more: which product, and what is wrong?", singleLine = false, max = 1000)
+                photo?.let { AsyncImage(it, null, Modifier.height(120.dp).clip(MaterialTheme.shapes.medium)) }
+                OutlinedButton({ pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, Modifier.fillMaxWidth(), enabled = !busy) { Text(if (photo == null) "Add a photo (optional)" else "Change photo") }
+                ErrorText(error)
+            }
+        })
 }
 
 @Composable
@@ -152,8 +198,8 @@ fun AddressesScreen(nav: NavHostController, vm: AddressVm = viewModel()) {
                                 Text("${a.recipient}, ${a.phone}"); Text(a.oneLine, color = Brand.Muted)
                                 if (!a.serviceable) Text("We don't deliver here yet", color = Brand.Red)
                             }
-                            IconButton({ editing = a }) { Icon(Icons.Default.Edit, "Edit ${a.label}", tint = Brand.Green) }
-                            IconButton({ deleting = a }) { Icon(Icons.Default.Delete, "Delete ${a.label}", tint = Brand.Muted) }
+                            IconButton({ editing = a }) { Icon(Icons.Default.Edit, tr("Edit ${a.label}"), tint = Brand.Green) }
+                            IconButton({ deleting = a }) { Icon(Icons.Default.Delete, tr("Delete ${a.label}"), tint = Brand.Muted) }
                         }
                     }
                 }
@@ -208,6 +254,7 @@ fun ProfileScreen(nav: NavHostController, vm: ProfileVm = viewModel()) {
                 HorizontalDivider(Modifier.padding(vertical = 6.dp))
                 TextButton({ nav.navigate("addresses") }) { Icon(Icons.Default.LocationOn, null); Text("  Delivery addresses") }
                 TextButton({ nav.openTab("orders") }) { Icon(Icons.Default.ShoppingCart, null); Text("  Your orders") }
+                LanguageButton()
                 TextButton({ vm.logout() }) { Text("Log out", color = Brand.Red) }
                 DeleteAccountButton()
                 LegalLinks()

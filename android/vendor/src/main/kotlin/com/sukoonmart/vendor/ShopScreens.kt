@@ -20,6 +20,7 @@ import com.sukoonmart.core.net.RangeInfo
 import com.sukoonmart.core.net.Shop
 import com.sukoonmart.core.net.ShopInput
 import com.sukoonmart.core.ui.*
+import com.sukoonmart.core.ui.Text
 import kotlin.math.abs
 
 private fun entryName(type: String) = when (type) {
@@ -99,10 +100,12 @@ fun ShopTab(vm: ShopVm) {
             ErrorText(error)
             Panel {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) { Text(if (s.isOpen) "Open for orders" else "Closed", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold); Text(if (s.isOpen) "Customers can order now" else "Customers can see your products but can't order", color = Brand.Muted) }
+                    Column(Modifier.weight(1f)) { Text(if (s.openNow && s.isOpen) "Open for orders" else "Closed", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(if (!s.isOpen) "Customers can see your products but can't order" else if (s.openNow) "Customers can order now" else "Opens by itself at ${clockLabel(s.openTime.orEmpty())}", color = Brand.Muted) }
                     Switch(s.isOpen, { vm.setOpen(it) }, enabled = !busy)
                 }
             }
+            HoursPanel(vm, s, busy)
             Panel {
                 Text(s.storeName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text(s.ownerName); Text("${s.address}, ${s.pincode}", color = Brand.Muted)
@@ -111,10 +114,41 @@ fun ShopTab(vm: ShopVm) {
                 TextButton({ vm.error.value = null; editing = true }) { Text("Edit shop details") }
             }
             DistancePanel(vm, s, busy) { vm.error.value = null; editing = true }
+            LanguageButton()
             TextButton({ vm.logout() }) { Text("Log out", color = Brand.Red) }
             if (!s.isPlatformStore) DeleteAccountButton(shop = true)
             LegalLinks()
         }
+    }
+}
+
+/** With hours, the shop opens and closes by itself every day. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HoursPanel(vm: ShopVm, s: Shop, busy: Boolean) {
+    var opens by remember(s.openTime) { mutableStateOf(s.openTime ?: "09:00") }
+    var closes by remember(s.closeTime) { mutableStateOf(s.closeTime ?: "21:00") }
+    var on by remember(s.openTime) { mutableStateOf(s.openTime != null) }
+    var picking by remember { mutableStateOf<String?>(null) }
+    Panel {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) { Text("Open and close by itself", fontWeight = FontWeight.Bold); Text("Every day at the times you choose. The switch above still closes the shop at any time.", color = Brand.Muted, style = MaterialTheme.typography.bodySmall) }
+            Switch(on, { on = it; if (!it && s.openTime != null) vm.setHours(null, null) }, enabled = !busy)
+        }
+        if (on) {
+            Row(Modifier.padding(top = 8.dp), Arrangement.spacedBy(8.dp)) {
+                OutlinedButton({ picking = "opens" }, Modifier.weight(1f)) { Text("Opens ${clockLabel(opens)}") }
+                OutlinedButton({ picking = "closes" }, Modifier.weight(1f)) { Text("Closes ${clockLabel(closes)}") }
+            }
+            if (opens == closes) ErrorText("Opening and closing time cannot be the same")
+            else if (opens != s.openTime || closes != s.closeTime) Button({ vm.setHours(opens, closes) }, enabled = !busy) { Text("Save times") }
+        }
+    }
+    picking?.let { which ->
+        val (hour, minute) = (if (which == "opens") opens else closes).split(":").map(String::toInt)
+        val time = rememberTimePickerState(hour, minute, is24Hour = false)
+        AlertDialog({ picking = null }, { TextButton({ val t = "%02d:%02d".format(java.util.Locale.ROOT, time.hour, time.minute); if (which == "opens") opens = t else closes = t; picking = null }) { Text("OK") } },
+            dismissButton = { TextButton({ picking = null }) { Text("Go back") } }, title = { Text(if (which == "opens") "When do you open?" else "When do you close?") }, text = { Column(Modifier.verticalScroll(rememberScrollState())) { TimePicker(time) } })
     }
 }
 
@@ -204,12 +238,12 @@ fun ShopForm(vm: ShopVm, s: Shop?, onClose: (() -> Unit)?, register: Boolean = s
                 Field(f.gstin, { f = f.copy(gstin = it) }, "GSTIN, if registered", capitals = true, max = 15, help = "15 letters and digits from your GST certificate")
                 if (f.gstin.isBlank()) Field(f.gstEnrolment, { f = f.copy(gstEnrolment = it) }, "GST enrolment number, if not registered", capitals = true, max = 20, help = "Free on the GST portal with your PAN. You need this or a GSTIN to sell.")
             }
-            Field(f.fssai, { f = f.copy(fssai = it) }, "FSSAI licence no. (optional)", keyboard = KeyboardType.Number, max = 14, digitsOnly = true)
+            Field(f.fssai, { f = f.copy(fssai = it) }, "FSSAI number", keyboard = KeyboardType.Number, max = 14, digitsOnly = true, help = "14 digits. You need it to sell food, and customers see it. Leave empty if you sell no food.")
             if (onLogout != null) DeleteAccountButton() // someone who decides not to open a shop
         }
         Column(Modifier.navigationBarsPadding().padding(16.dp)) {
             ErrorText(error)
-            PrimaryButton(if (register) "Send for approval" else "Save", { vm.saveShop(register, f) { onClose?.invoke() } }, Modifier.fillMaxWidth(), f.storeName.isNotBlank() && f.ownerName.isNotBlank() && f.address.isNotBlank() && f.pincode.length == 6, busy)
+            PrimaryButton(if (register) "Send for approval" else "Save", { vm.saveShop(register, f) { onClose?.invoke() } }, Modifier.fillMaxWidth(), f.storeName.isNotBlank() && f.ownerName.isNotBlank() && f.address.isNotBlank() && f.pincode.length == 6 && (f.fssai.isEmpty() || f.fssai.length == 14 || f.fssai == s?.fssai), busy)
         }
     }
 }

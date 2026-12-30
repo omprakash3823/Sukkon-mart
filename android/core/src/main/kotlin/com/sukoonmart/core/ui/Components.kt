@@ -69,7 +69,7 @@ fun Field(
 @Composable
 fun BackBar(title: String, onBack: (() -> Unit)?, actions: @Composable RowScope.() -> Unit = {}) = TopAppBar(
     title = { Text(title, fontWeight = FontWeight.Bold) },
-    navigationIcon = { if (onBack != null) IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+    navigationIcon = { if (onBack != null) IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, tr("Back")) } },
     actions = actions,
 )
 
@@ -110,7 +110,7 @@ fun PriceRow(price: Int, mrp: Int, big: Boolean = false) = Row(verticalAlignment
     val type = MaterialTheme.typography
     Text(rupees(price), style = if (big) type.headlineSmall else type.titleSmall, fontWeight = FontWeight.Bold)
     if (mrp > price) Text(
-        rupees(mrp), Modifier.semantics { contentDescription = "MRP ${rupees(mrp)}" }, style = (if (big) type.bodyLarge else type.bodySmall).copy(textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough), color = Brand.Muted,
+        rupees(mrp), Modifier.semantics { contentDescription = tr("MRP ${rupees(mrp)}") }, style = (if (big) type.bodyLarge else type.bodySmall).copy(textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough), color = Brand.Muted,
     )
 }
 
@@ -125,10 +125,10 @@ fun QtyButton(qty: Int, max: Int, onChange: (Int) -> Unit, modifier: Modifier = 
             Text(if (max > 0) "ADD" else "Sold out", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1)
         }
     } else Row(modifier.height(height).clip(shape).background(Brand.Green), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-        IconButton({ onChange(qty - 1) }, Modifier.width(32.dp).semantics { contentDescription = "Remove one $item" }) { Text("−", color = Color.White, style = MaterialTheme.typography.titleMedium) }
+        IconButton({ onChange(qty - 1) }, Modifier.width(32.dp).semantics { contentDescription = tr("Remove one $item") }) { Text("−", color = Color.White, style = MaterialTheme.typography.titleMedium) }
         Text("$qty", Modifier.widthIn(min = 18.dp), Color.White, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
         IconButton({ onChange(qty + 1) }, Modifier.width(32.dp), enabled = qty < max) {
-            Icon(Icons.Default.Add, "Add one more $item", Modifier.size(18.dp), Color.White.copy(alpha = if (qty < max) 1f else .45f))
+            Icon(Icons.Default.Add, tr("Add one more $item"), Modifier.size(18.dp), Color.White.copy(alpha = if (qty < max) 1f else .45f))
         }
     }
 }

@@ -7,7 +7,7 @@ import { getSettings } from "./orders.js";
  * The public legal pages. They describe what this app does, so when the app starts to collect, share or keep
  * something else, or refunds work differently, change the text here and TEXT_CHANGED with it.
  */
-const TEXT_CHANGED = new Date("2026-12-29T00:00:00+05:30");
+const TEXT_CHANGED = new Date("2026-12-30T00:00:00+05:30");
 
 const phone = z.union([z.literal(""), f.phone]), email = z.union([z.literal(""), f.email]);
 export const legalBody = z.object({
@@ -44,22 +44,25 @@ export const PAGES: Record<string, Page> = {
     "<b>Your account:</b> name, mobile number, email and password. We store the password scrambled, so nobody here can read it.",
     "<b>Delivery details:</b> the names, phone numbers and addresses you save, and notes you add to an order.",
     "<b>Location:</b> only when you press the location button and allow it. We use it to fill in your address and to find shops near enough to deliver. It is saved together with an address you save. We never follow your location in the background.",
-    "<b>Orders and payments:</b> what you ordered, the amounts and refunds. For UPI also the transaction number (UTR) and the payment screenshot, if you add one. We never see your UPI PIN, card or bank login.",
+    "<b>Orders and payments:</b> what you ordered, the amounts and refunds. For UPI also the transaction number (UTR) and the payment screenshot, if you add one. When you pay online, Razorpay takes the payment and tells us its number and whether it succeeded. We never see your UPI PIN, card or bank login.",
+    "<b>Problems you report:</b> what you write and the photo you add, if any.",
     "<b>Business purchases:</b> your GSTIN, business name and address, if you ask for a GST bill.",
     "<b>Notifications:</b> a number that identifies the app on your phone, so that we can send order updates.",
     "<b>Shops:</b> the shop's and owner's name, address, location, GST and FSSAI numbers, the UPI ID for payouts, products, and records of sales, charges and settlements.",
-    "<b>Security:</b> your internet (IP) address, to stop repeated wrong logins.")}
+    "<b>Security:</b> your internet (IP) address, to stop repeated wrong logins, and whether your mobile number was confirmed with an SMS code.",
+    "<b>Crashes:</b> when the app stops working, a technical report with the phone model, Android version and app version. It does not say who you are.")}
 <p>The app does not read your contacts, messages or photos. It only receives a photo that you choose yourself. It contains no advertising, and we do not sell your data.</p>
 <h2>Why we use it</h2>${ul("To run your account and send login codes by email.", "To deliver your orders, take payments and make refunds.", "To send order updates and answer your questions.", "To make bills and keep the accounts that tax law requires.", "To prevent misuse and keep accounts safe.")}
 <h2>Who sees it</h2>${ul(
-    "<b>The shops you order from</b> see the name, phone number, address, items and note of that order, so they can deliver it. The bill shows your name, phone number and address, and your GSTIN if you gave one.",
-    "<b>Customers</b> see a shop's name. Its bills also show the owner's name, address, and GST and FSSAI numbers.",
-    "<b>Companies that work for us</b>: the hosting company that runs our server and database, the company that sends our emails, and Google (Firebase) for notifications. Your phone's own address service, usually Google's, turns your location into an address. They may process data outside India.",
+    "<b>The shops you order from</b> see the name, phone number, address, items and note of that order, so they can deliver it, and a problem you report about it with its photo. The bill shows your name, phone number and address, and your GSTIN if you gave one.",
+    "<b>Customers</b> see a shop's name. For food they also see its FSSAI number. Its bills also show the owner's name, address and GST number.",
+    "<b>Companies that work for us</b>: the hosting company that runs our server and database, the company that sends our emails, Google (Firebase) for notifications, Razorpay for online payments and refunds, and MSG91 for SMS codes. Your phone's own address service, usually Google's, turns your location into an address. They may process data outside India.",
     "<b>Your UPI app and bank</b>, when you pay by UPI. Their own privacy policies apply.",
     "<b>Authorities</b>, when the law requires it, for example GST returns.")}
 <h2>How long we keep it</h2>${ul(
     "Your account, addresses and order details: until you delete your account.",
     "Bills and records of orders and payments: as long as tax law requires. For GST that is at least 72 months after the due date of the annual return for that year. Bills keep the name, phone number and address printed on them, even after you delete your account.",
+    "Problems you report and their photos: until you delete your account. SMS codes: 2 days. Crash reports: 90 days after the last time.",
     "Notifications waiting to be sent: 7 days. A login on a phone: at most 60 days, or until you log out.",
     "Backup copies of our database may still contain deleted data until they are replaced.")}
 <h2>How we protect it</h2>
@@ -86,6 +89,8 @@ export const PAGES: Record<string, Page> = {
     "If a price is clearly a mistake, the shop may cancel the order and you get all your money back.")}
 <h2>Payment</h2>${ul(c.s.codEnabled && "<b>Cash on delivery:</b> pay the exact amount when the order arrives.",
     c.s.upiEnabled && `<b>UPI:</b> pay the amount shown and enter the transaction number (UTR). The shop gets your order after we have checked the payment. An order that is not paid within ${plural(esc(c.s.paymentWindowMinutes), "minute")} is cancelled.`,
+    c.s.onlineEnabled && `<b>Online:</b> pay by UPI, card or net banking on Razorpay's page. An order that is not paid within ${plural(esc(c.s.paymentWindowMinutes), "minute")} is cancelled.`,
+    "We may limit cash on delivery, for example the amount, the number of open orders, or for someone who refused orders before, and may ask you to confirm your mobile number.",
     "Entering a false transaction number or screenshot is fraud. We may block the account and report it.")}
 <p>See also <a href="/refunds">Cancellation and refunds</a> and <a href="/delivery">Delivery</a>.</p>
 <h2>For shops</h2>${ul(
@@ -108,17 +113,18 @@ export const PAGES: Record<string, Page> = {
     !c.s.upiEnabled && `After a shop has accepted, contact ${c.support}. Once the shop has started, we can't always stop the order.`,
     "<b>The shop or we</b> may cancel when products are not available or the order can't be delivered. The app shows the reason.",
     c.s.acceptCancelMinutes && `If a shop has not accepted your order within about ${plural(esc(c.s.acceptCancelMinutes), "minute")}, it is cancelled by itself.`,
-    c.s.upiEnabled && `A UPI order that is not paid within ${plural(esc(c.s.paymentWindowMinutes), "minute")} is cancelled by itself.`)}
+    (c.s.upiEnabled || c.s.onlineEnabled) && `A UPI or online order that is not paid within ${plural(esc(c.s.paymentWindowMinutes), "minute")} is cancelled by itself.`)}
 <h2>When you get money back</h2>${ul(
     "The order was cancelled after you paid: the full amount, including the delivery fee.",
     "An item was not available and you had already paid: the price of that item.",
     "Something arrived wrong, damaged, spoiled, past its use-by date or not as described, or did not arrive: the price of those items. If the whole order is refunded, also the delivery fee.")}
 <h2>Reporting a problem</h2>
-<p>Check your order when it arrives. Contact ${c.support} within ${plural(c.v("reportProblemHours"), "hour")} of delivery, with the order number and a photo if you can. Keep the product until we have answered. This time helps us check quickly; it does not limit your rights by law.</p>
+<p>Check your order when it arrives. Open the order in the app and press <b>Report a problem</b>, or contact ${c.support}, within ${plural(c.v("reportProblemHours"), "hour")} of delivery. Add a photo if you can. We answer in the app. Keep the product until we have answered. This time helps us check quickly; it does not limit your rights by law.</p>
 <p>Because most products are food and daily goods, we can't take back something that is in order because you changed your mind.</p>
 <h2>How refunds are paid</h2>${ul(
     `We pay within ${plural(c.v("refundDays"), "working day")} after the refund is approved. Your bank may need extra time to show it.`,
     "If you paid by UPI, we send the money to the account you paid from, or another UPI ID that you confirm. If you paid in cash, we ask for your UPI ID.",
+    c.s.onlineEnabled && "If you paid online, the money goes back through Razorpay to the card, account or UPI ID you used.",
     "The app shows the refund under your order.")}
 <h2>Not satisfied?</h2><p>Contact our complaints officer:</p>${officer(c)}` },
 

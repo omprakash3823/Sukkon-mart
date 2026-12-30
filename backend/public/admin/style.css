@@ -63,3 +63,4 @@ dialog form,dialog .body { padding:22px; } .field { display:block; margin-bottom
   .stats { grid-template-columns:repeat(2,minmax(0,1fr)); } .stat.hero { grid-column:1/-1; } .stat b { font-size:20px; }
   .tools,.tools input,.tools select { width:100%; }
 }
+.trace { max-height:50vh; overflow:auto; font-size:12px; white-space:pre; } code { overflow-wrap:anywhere; }

@@ -31,6 +31,7 @@ import androidx.navigation.NavHostController
 import coil3.compose.AsyncImage
 import com.sukoonmart.core.net.*
 import com.sukoonmart.core.ui.*
+import com.sukoonmart.core.ui.Text
 import com.sukoonmart.customer.*
 
 @Composable
@@ -42,6 +43,9 @@ fun CartScreen(nav: NavHostController, vm: CartVm = viewModel()) {
     val error by vm.error.collectAsStateWithLifecycle()
     val method by vm.method.collectAsStateWithLifecycle()
     val note by vm.note
+    val checkPhone by vm.checkPhone.collectAsStateWithLifecycle()
+    val order = { vm.placeOrder { o -> nav.navigate("order/${o.id}") { popUpTo("home") }; if (o.needsPayment) nav.navigate("pay/${o.id}") } }
+    if (checkPhone) PhoneCheckDialog({ vm.checkPhone.value = false }) { vm.checkPhone.value = false; order() }
     val gstBill by vm.gstBill.collectAsStateWithLifecycle()
     val buyerGstin by vm.buyerGstin
     val buyerName by vm.buyerName
@@ -51,7 +55,8 @@ fun CartScreen(nav: NavHostController, vm: CartVm = viewModel()) {
         BackBar("Your cart", { nav.popBackStack() })
         if (cart.isEmpty()) { Message("Your cart is empty", "Add a few things and they will show up here.", action = "Start shopping") { nav.openTab("home") }; return@Column }
         LoadContent(load, { vm.quote.refresh() }, Modifier.weight(1f)) { q ->
-            LaunchedEffect(q.codEnabled, q.upiEnabled) { if (method == "cod" && !q.codEnabled) vm.method.value = "upi"; if (method == "upi" && !q.upiEnabled) vm.method.value = "cod" }
+            val methods = listOfNotNull("cod".takeIf { q.codEnabled }, "online".takeIf { q.onlineEnabled }, "upi".takeIf { q.upiEnabled })
+            LaunchedEffect(methods) { if (method !in methods) methods.firstOrNull()?.let { vm.method.value = it } }
             LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 val shops = cart.values.groupBy { it.product.vendorName }
                 items(shops.entries.toList(), key = { it.key }) { (shop, lines) ->
@@ -98,7 +103,10 @@ fun CartScreen(nav: NavHostController, vm: CartVm = viewModel()) {
                     Panel {
                         Text("Pay with", fontWeight = FontWeight.Bold)
                         if (q.codEnabled) PayOption("Cash on delivery", "Pay when your order arrives", method == "cod") { vm.method.value = "cod" }
-                        if (q.upiEnabled) PayOption("UPI", "Pay by QR or any UPI app, then share the UTR", method == "upi") { vm.method.value = "upi" }
+                        q.codLimit?.let { Text("Cash on delivery is only for orders up to ${rupees(it)}", color = Brand.Muted, style = MaterialTheme.typography.bodySmall) }
+                        if (q.onlineEnabled) PayOption("Pay online", "UPI, card or net banking. Your order starts at once.", method == "online") { vm.method.value = "online" }
+                        if (methods.isEmpty()) Text("No payment method is available right now", color = Brand.Red)
+                        if (q.upiEnabled) PayOption(if (q.onlineEnabled) "UPI transfer" else "UPI", "Pay by QR or any UPI app, then share the UTR", method == "upi") { vm.method.value = "upi" }
                         Field(note, { vm.note.value = it }, "Note for the store (optional)", max = 200)
                     }
                 }
@@ -121,9 +129,7 @@ fun CartScreen(nav: NavHostController, vm: CartVm = viewModel()) {
                 if (q.subtotal < q.minOrder) Text("Minimum order here is ${rupees(q.minOrder)}", Modifier.padding(bottom = 6.dp), color = Brand.DeepOrange)
                 if (!gstReady) Text("Enter your 15-character GSTIN, business name and registered address with pincode", Modifier.padding(bottom = 6.dp), color = Brand.DeepOrange)
                 if (place?.addressId == null) PrimaryButton("Choose delivery address", { nav.navigate("addresses") }, Modifier.fillMaxWidth())
-                else PrimaryButton(if (method == "upi") "Continue to pay ${rupees(q.total)}" else "Place order · ${rupees(q.total)}", {
-                    vm.placeOrder { o -> nav.navigate("order/${o.id}") { popUpTo("home") }; if (o.needsPayment) nav.navigate("pay/${o.id}") }
-                }, Modifier.fillMaxWidth(), q.canCheckout && gstReady && !load.loading && load.error == null, busy || load.loading)
+                else PrimaryButton(if (method != "cod") "Continue to pay ${rupees(q.total)}" else "Place order · ${rupees(q.total)}", { order() }, Modifier.fillMaxWidth(), q.canCheckout && method in methods && gstReady && !load.loading && load.error == null, busy || load.loading)
                 ErrorText(load.error)
             }
         }
@@ -134,6 +140,30 @@ fun CartScreen(nav: NavHostController, vm: CartVm = viewModel()) {
 private fun PayOption(title: String, body: String, selected: Boolean, onClick: () -> Unit) = Row(
     Modifier.fillMaxWidth().selectable(selected, role = Role.RadioButton, onClick = onClick).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
 ) { RadioButton(selected, null, Modifier.padding(end = 10.dp)); Column { Text(title, fontWeight = FontWeight.SemiBold); Text(body, style = MaterialTheme.typography.bodySmall, color = Brand.Muted) } }
+
+/** The payment itself happens on Razorpay's page in the browser. This screen waits for the server to see the money. */
+@Composable
+private fun OnlinePay(o: Order, busy: Boolean, error: String?, vm: OrderVm, onClose: () -> Unit) {
+    val context = LocalContext.current
+    var opened by rememberSaveable { mutableStateOf(false) }
+    val close by rememberUpdatedState(onClose)
+    LaunchedEffect(o.needsPayment) { if (!o.needsPayment) close() }
+    if (!o.needsPayment) return
+    Poll(4) { vm.checkPaid() }
+    Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Panel {
+            Text("Pay ${rupees(o.total)}", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Text("Order ${o.code}" + (o.paymentDueAt?.let { " · pay before ${formatTime(it)}" } ?: ""), color = Brand.Muted)
+            Text("A secure Razorpay page opens in your browser. Pay there by UPI, card or net banking and then come back to this app.", Modifier.padding(top = 10.dp))
+            ErrorText(error)
+            PrimaryButton(if (opened) "Open the payment page again" else "Pay now", { vm.payOnline { url -> if (openLink(context, url)) opened = true else vm.error.value = "No browser found on this phone." } }, Modifier.fillMaxWidth().padding(top = 12.dp), busy = busy)
+        }
+        if (opened) Panel {
+            Row(verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp); Text("Waiting for your payment…", Modifier.padding(start = 12.dp), fontWeight = FontWeight.SemiBold) }
+            Text("This page goes on by itself. If money left your account but the order is cancelled, you get it back.", Modifier.padding(top = 8.dp), color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
 
 @Composable
 fun PayScreen(nav: NavHostController, vm: OrderVm = viewModel()) {
@@ -146,8 +176,9 @@ fun PayScreen(nav: NavHostController, vm: OrderVm = viewModel()) {
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { if (it != null) shot = it }
     LaunchedEffect(Unit) { vm.order.refresh() }
     Column(Modifier.fillMaxSize().background(Brand.Canvas).imePadding()) {
-        BackBar("Pay by UPI", { nav.popBackStack() })
+        BackBar(if (load.data?.paymentMethod == "online") "Pay online" else "Pay by UPI", { nav.popBackStack() })
         LoadContent(load, { vm.order.refresh() }) { o ->
+            if (o.paymentMethod == "online") { OnlinePay(o, busy, error, vm) { nav.popBackStack() }; return@LoadContent }
             val upi = o.upi
             if (!o.needsPayment || upi == null) { Message("No payment needed", "This order is ${statusLabel(o.status).lowercase()}.", action = "View order") { nav.popBackStack() }; return@LoadContent }
             Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {

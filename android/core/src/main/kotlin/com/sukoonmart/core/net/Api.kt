@@ -15,6 +15,10 @@ interface AccountApi {
     @PATCH("me") suspend fun updateMe(@Body b: ProfileUpdate): User
     @GET("categories") suspend fun categories(): List<Category>
     @POST("me/delete") suspend fun deleteAccount(@Body b: PasswordInput): Ok
+    @GET("app/config") suspend fun appConfig(): AppConfig
+    @POST("app/crash") suspend fun reportCrash(@Body b: CrashReport): Ok
+    @POST("me/phone/code") suspend fun phoneCode(@Body b: PhoneNumber): CodeSent
+    @POST("me/phone") suspend fun confirmPhone(@Body b: PhoneCode): User
     @GET("push/config") suspend fun pushConfig(): PushSetup
     @POST("me/push") suspend fun registerPhone(@Body b: PhoneInput): Ok
 }
@@ -40,6 +44,11 @@ interface CustomerApi {
     @POST("orders/{id}/invoice") suspend fun bill(@Path("id") id: Int): BillLink
     @GET("orders/{id}") suspend fun order(@Path("id") id: Int): Order
     @POST("orders/{id}/cancel") suspend fun cancelOrder(@Path("id") id: Int, @Body b: ReasonInput): Order
+    @GET("orders/{id}/again") suspend fun orderAgain(@Path("id") id: Int, @Query("pincode") pincode: String, @Query("lat") lat: Double? = null, @Query("lng") lng: Double? = null): Again
+    @POST("orders/{id}/pay") suspend fun payOnline(@Path("id") id: Int): PayPage
+    @POST("orders/{id}/pay/check") suspend fun checkPaid(@Path("id") id: Int): Order
+    @Multipart @POST("orders/{id}/problem")
+    suspend fun reportProblem(@Path("id") id: Int, @Part("vendorOrderId") part: RequestBody, @Part("kind") kind: RequestBody, @Part("detail") detail: RequestBody, @Part image: MultipartBody.Part?): Order
     @Multipart @POST("orders/{id}/payment")
     suspend fun submitPayment(@Path("id") id: Int, @Part("utr") utr: RequestBody, @Part image: MultipartBody.Part?): Order
 }
@@ -49,6 +58,7 @@ interface VendorApi {
     @POST("vendor/register") suspend fun register(@Body b: ShopInput): ShopResult
     @PUT("vendor/me") suspend fun updateShop(@Body b: ShopInput): ShopResult
     @POST("vendor/me/open") suspend fun setOpen(@Body b: OpenInput): ShopResult
+    @POST("vendor/me/hours") suspend fun setHours(@Body b: HoursInput): ShopResult
     @POST("vendor/me/distance") suspend fun setDistance(@Body b: DistanceInput): ShopResult
     @POST("vendor/me/range") suspend fun applyRange(@Body b: RangeInput): ShopResult
     @POST("vendor/me/range/{id}/accept") suspend fun acceptRange(@Path("id") id: Int, @Body b: RangeAccept): ShopResult

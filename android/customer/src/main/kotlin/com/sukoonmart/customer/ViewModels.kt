@@ -33,6 +33,13 @@ abstract class BaseVm(app: Application) : AndroidViewModel(app) {
             try { block() } catch (e: CancellationException) { throw e } catch (e: Exception) { error.value = e.userMessage(); onError(e) } finally { _busy.value = false }
         }
     }
+    /** Puts an old order in the cart, on top of what is there, at today's prices. Hands back what cannot be bought now. */
+    fun orderAgain(orderId: Int, onDone: (missing: List<String>) -> Unit) = action {
+        val r = api.orderAgain(orderId, pincode(), place?.lat, place?.lng)
+        if (r.items.isEmpty()) { error.value = "Nothing from this order can be bought right now. The shop may be closed or out of stock."; return@action }
+        r.items.forEach { store.setQty(it.product, maxOf(it.qty, store.cart.value[it.product.id]?.qty ?: 0)) }
+        onDone(r.missing)
+    }
     protected val place get() = store.place.value
     protected fun pincode() = store.place.value?.pincode ?: "000000"
 }
@@ -82,6 +89,8 @@ class CartVm(app: Application) : BaseVm(app) {
     val method = MutableStateFlow("cod")
     // Typed text is Compose state, not a flow: a flow answers a moment late, and fast typing then loses letters.
     val note = mutableStateOf("")
+    /** The server wants the mobile number confirmed before it takes this order. */
+    val checkPhone = MutableStateFlow(false)
     val gstBill = MutableStateFlow(false)
     val buyerGstin = mutableStateOf("")
     val buyerName = mutableStateOf("")
@@ -106,7 +115,7 @@ class CartVm(app: Application) : BaseVm(app) {
     fun placeOrder(onPlaced: (Order) -> Unit) {
         val q = quote.state.value.data ?: return
         val addressId = store.place.value?.addressId ?: return
-        action(onError = { if (it is retrofit2.HttpException && it.code() < 500) { key = UUID.randomUUID().toString(); quote.refresh() } }) {
+        action(onError = { if (it is retrofit2.HttpException && it.code() < 500) { key = UUID.randomUUID().toString(); if (it.apiCode == "phone_unverified") { error.value = null; checkPhone.value = true } else quote.refresh() } }) {
             val order = api.placeOrder(PlaceOrder(addressId, q.items.map { CartItem(it.productId, it.qty) }, method.value, q.total, key, note.value,
                 if (gstBill.value) buyerGstin.value.trim() else "", if (gstBill.value) buyerName.value.trim() else "", if (gstBill.value) buyerAddress.value.trim() else ""))
             key = UUID.randomUUID().toString()
@@ -141,6 +150,14 @@ class OrderVm(app: Application, state: SavedStateHandle) : BaseVm(app) {
     val order = Loader(viewModelScope) { api.order(id) }
     fun cancel(reason: String) = action({ order.refresh() }) { order.set(api.cancelOrder(id, ReasonInput(reason))) }
     fun bill(open: (String) -> Unit) = action { open(api.bill(id).path) }
+    fun payOnline(open: (String) -> Unit) = action { open(api.payOnline(id).url) }
+    /** Quietly asks whether the payment has arrived. Without internet it simply asks again later. */
+    fun checkPaid() { viewModelScope.launch { try { order.set(api.checkPaid(id)) } catch (e: CancellationException) { throw e } catch (_: Exception) {} } }
+    fun report(part: Int, kind: String, detail: String, image: Uri?, onDone: () -> Unit) = action {
+        val photo = image?.let { imagePart(getApplication(), it) ?: run { error.value = "That image couldn't be opened. Please choose another."; return@action } }
+        order.set(api.reportProblem(id, part.toString().toRequestBody(), kind.toRequestBody(), detail.toRequestBody(), photo))
+        onDone()
+    }
     fun pay(utr: String, image: Uri?, onDone: () -> Unit) = action {
         val part = image?.let { imagePart(getApplication(), it) ?: run { error.value = "That image couldn't be opened. Please choose another."; return@action } }
         order.set(api.submitPayment(id, utr.toRequestBody(), part))

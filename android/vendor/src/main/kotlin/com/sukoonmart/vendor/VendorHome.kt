@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.sukoonmart.core.ui.*
+import com.sukoonmart.core.ui.Text
 
 /** The selling side of the app. Keyed by login, so a second shop on the same phone never sees the first shop's data. [openOrders] goes up each time an order notification is tapped. */
 @Composable

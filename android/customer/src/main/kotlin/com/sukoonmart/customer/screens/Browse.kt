@@ -34,6 +34,7 @@ import com.sukoonmart.core.data.Pager
 import com.sukoonmart.core.net.Category
 import com.sukoonmart.core.net.Product
 import com.sukoonmart.core.ui.*
+import com.sukoonmart.core.ui.Text
 import com.sukoonmart.customer.*
 import com.sukoonmart.customer.openTab
 
@@ -123,7 +124,7 @@ fun CategoryScreen(nav: NavHostController, vm: CategoryVm = viewModel()) {
     val selected by vm.selected.collectAsStateWithLifecycle()
     LaunchedEffect(cats.data) { if (selected == 0) cats.data?.firstOrNull()?.let { vm.select(it.id) } }
     Column(Modifier.fillMaxSize()) {
-        BackBar(cats.data?.firstOrNull { it.id == selected }?.name ?: "Categories", { nav.popBackStack() }) { IconButton({ nav.navigate("search") }) { Icon(Icons.Default.Search, "Search") } }
+        BackBar(cats.data?.firstOrNull { it.id == selected }?.name ?: "Categories", { nav.popBackStack() }) { IconButton({ nav.navigate("search") }) { Icon(Icons.Default.Search, tr("Search")) } }
         LoadContent(cats, { vm.categories.refresh() }) { list ->
             Row(Modifier.fillMaxSize()) {
                 LazyColumn(Modifier.width(88.dp).fillMaxHeight().background(Brand.Canvas)) {
@@ -151,8 +152,8 @@ fun SearchScreen(nav: NavHostController, vm: SearchVm = viewModel()) {
     LaunchedEffect(Unit) { if (vm.query.value.isEmpty()) focus.requestFocus() }
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         OutlinedTextField(q, { vm.query.value = it.take(60) }, Modifier.fillMaxWidth().padding(12.dp).focusRequester(focus), placeholder = { Text("Search products or shops") }, singleLine = true, shape = MaterialTheme.shapes.medium,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), leadingIcon = { IconButton({ nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
-            trailingIcon = { if (q.isNotEmpty()) IconButton({ vm.query.value = "" }) { Icon(Icons.Default.Close, "Clear") } })
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), leadingIcon = { IconButton({ nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, tr("Back")) } },
+            trailingIcon = { if (q.isNotEmpty()) IconButton({ vm.query.value = "" }) { Icon(Icons.Default.Close, tr("Clear")) } })
         if (q.isBlank()) Message("What do you need?", "Search by product, category or shop name")
         else ProductGrid(vm.results, "No match for \"$q\"", columns = 3) { nav.navigate("product/${it.id}") }
     }
@@ -162,7 +163,7 @@ fun SearchScreen(nav: NavHostController, vm: SearchVm = viewModel()) {
 fun ProductScreen(nav: NavHostController, vm: ProductVm = viewModel()) {
     val load by vm.product.state.collectAsStateWithLifecycle()
     Column(Modifier.fillMaxSize()) {
-        BackBar("", { nav.popBackStack() }) { IconButton({ nav.navigate("search") }) { Icon(Icons.Default.Search, "Search") } }
+        BackBar("", { nav.popBackStack() }) { IconButton({ nav.navigate("search") }) { Icon(Icons.Default.Search, tr("Search")) } }
         LoadContent(load, { vm.product.refresh() }) { p ->
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 NetImage(p.imageUrl, p.name, Modifier.fillMaxWidth().aspectRatio(1.15f))
@@ -177,12 +178,18 @@ fun ProductScreen(nav: NavHostController, vm: ProductVm = viewModel()) {
                     CartQty(p, Modifier.widthIn(min = 110.dp), 46.dp)
                 }
                 when {
-                    !p.vendorOpen -> StatusPill("rejected", "Store is closed right now")
+                    !p.vendorOpen -> StatusPill("rejected", p.opensAt?.let { "Store is closed, opens at $it" } ?: "Store is closed right now")
                     p.stock == 0 -> StatusPill("rejected", "Out of stock")
                     p.stock <= 5 -> StatusPill("placed", "Only ${p.stock} left")
                     else -> StatusPill("delivered", "In stock")
                 }
-                Panel { Text("Sold by", color = Brand.Muted, style = MaterialTheme.typography.bodySmall); Text(p.vendorName, fontWeight = FontWeight.Bold); Text(p.categoryName, color = Brand.Muted) }
+                Panel { Text("Sold by", color = Brand.Muted, style = MaterialTheme.typography.bodySmall); Text(p.vendorName, fontWeight = FontWeight.Bold); Text(p.categoryName, color = Brand.Muted); if (p.fssai.isNotBlank()) Text("FSSAI ${p.fssai}", color = Brand.Muted, style = MaterialTheme.typography.bodySmall) }
+                val details = listOfNotNull(
+                    when (p.foodType) { "veg" -> "Food type" to "Veg"; "nonveg" -> "Food type" to "Non-veg"; else -> null }, "Net quantity" to p.unit, "MRP (all taxes included)" to rupees(p.mrp),
+                    "Maker, packer or importer" to p.manufacturer, "Country of origin" to p.originCountry, "Best before" to p.shelfLife, "Use by" to p.expiresOn?.let(::dayLabel).orEmpty(),
+                ).filter { it.second.isNotBlank() }
+                Text("Product details", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Panel { details.forEach { (name, value) -> Column(Modifier.padding(vertical = 4.dp)) { Text(name, color = Brand.Muted, style = MaterialTheme.typography.bodySmall); Text(value) } } }
                 if (p.description.isNotBlank()) { Text("About this product", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold); Text(p.description) }
             }
         }

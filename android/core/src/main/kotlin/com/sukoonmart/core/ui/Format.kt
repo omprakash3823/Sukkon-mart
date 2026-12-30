@@ -26,6 +26,14 @@ fun formatTime(iso: String): String = runCatching { dateTime.format(Instant.pars
 // Times nested in database JSON arrive as "...+00:00"; Instant.parse on older Android only takes "Z".
 private fun normalize(iso: String) = iso.replace(Regex("\\+00(:00)?$"), "Z")
 
+/** "21:30" -> "9:30 PM" */
+fun clockLabel(time: String): String = runCatching { java.time.LocalTime.parse(time).format(DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH)) }.getOrDefault(time)
+/** "2027-03-01" -> "1 Mar 2027" */
+fun dayLabel(iso: String): String = runCatching { java.time.LocalDate.parse(iso).format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH)) }.getOrDefault(iso)
+fun problemLabel(kind: String): String = when (kind) {
+    "missing" -> "Something is missing"; "wrong" -> "Wrong product"; "damaged" -> "Damaged or spoiled"; "expired" -> "Past its use-by date"; "late" -> "Late or not delivered"; else -> "Something else"
+}
+
 fun statusLabel(status: String): String = when (status) {
     "awaiting_payment" -> "Waiting for payment"
     "placed" -> "Order placed"

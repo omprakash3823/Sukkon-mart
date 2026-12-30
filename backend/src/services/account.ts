@@ -61,10 +61,13 @@ export async function deleteAccount(userId: number) {
     const shots = await t.many("SELECT p.id, p.screenshot FROM payments p JOIN orders o ON o.id=p.order_id WHERE o.user_id=$1 AND p.screenshot IS NOT NULL", [userId]);
     await t.run("UPDATE payments SET screenshot=NULL WHERE id = ANY($1)", [shots.map((p) => p.id)]);
     await t.run("DELETE FROM files WHERE NOT is_public AND name = ANY($1)", [shots.map((p) => p.screenshot)]);
-    for (const table of ["addresses", "sessions", "notifications"]) await t.run(`DELETE FROM ${table} WHERE user_id=$1`, [userId]);
+    const photos = await t.many("SELECT photo FROM complaints WHERE user_id=$1 AND photo IS NOT NULL", [userId]);
+    await t.run("DELETE FROM files WHERE NOT is_public AND name = ANY($1)", [photos.map((p) => p.photo)]);
+    await t.run("DELETE FROM complaints WHERE user_id=$1", [userId]);
+    for (const table of ["addresses", "sessions", "notifications", "otp_codes"]) await t.run(`DELETE FROM ${table} WHERE user_id=$1`, [userId]);
     if (user.email) await t.run("DELETE FROM email_codes WHERE email=lower($1)", [user.email]);
     // The number and email become free, so the person can sign up again later as someone new.
-    await t.run(`UPDATE users SET phone='deleted-' || id, name='Deleted account', email='', email_verified_at=NULL, password_hash=NULL, is_blocked=true,
+    await t.run(`UPDATE users SET phone='deleted-' || id, name='Deleted account', email='', email_verified_at=NULL, password_hash=NULL, is_blocked=true, phone_verified_at=NULL,
       business_gstin='', business_name='', business_address='', deleted_at=now() WHERE id=$1`, [userId]);
     return user.emailVerifiedAt ? (user.email as string) : null;
   });

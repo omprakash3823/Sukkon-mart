@@ -42,6 +42,7 @@ class ShopVm(app: Application) : AndroidViewModel(app) {
 
     fun saveShop(isNew: Boolean, input: ShopInput, onDone: () -> Unit) = action { shop.set(if (isNew) api.register(input) else api.updateShop(input)); onDone() }
     fun setOpen(open: Boolean) = action { shop.set(api.setOpen(OpenInput(open))) }
+    fun setHours(opens: String?, closes: String?) = action { shop.set(api.setHours(HoursInput(opens, closes))) }
     fun setDistance(km: Int) = action { shop.set(api.setDistance(DistanceInput(km))) }
     fun applyRange(km: Int, reason: String) = action { shop.set(api.applyRange(RangeInput(km, reason))) }
     fun acceptRange(r: RangeInfo) = action { try { shop.set(api.acceptRange(r.id, RangeAccept(r.km, r.monthlyFee))) } catch (e: Exception) { shop.refresh(quiet = true); throw e } }

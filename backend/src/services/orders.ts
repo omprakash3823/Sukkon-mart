@@ -7,6 +7,7 @@ import { allocate, commissionOf } from "../lib/money.js";
 import { productsByIds } from "./catalog.js";
 import { serve, type Point } from "./range.js";
 import { bookTcs, creditBills, issueBills, returnTcs, TOO_OLD } from "./invoices.js";
+import { assertMayOrder } from "./phone.js";
 import { flushPush, notify } from "./push.js";
 
 export type Actor = "customer" | "vendor" | "admin" | "system";
@@ -23,7 +24,7 @@ async function tx<T>(fn: (t: Db) => Promise<T>): Promise<T> {
 
 /* ---------- who hears about what ---------- */
 const rs = (paise: number) => `₹${(paise / 100).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
-const codeOf = (orderId: number) => `SM${100000 + orderId}`;
+export const codeOf = (orderId: number) => `SM${100000 + orderId}`;
 async function tellCustomer(t: Db, vo: Row, title: string, body: string) {
   const o = (await t.one("SELECT o.user_id, v.store_name FROM orders o, vendors v WHERE o.id=$1 AND v.id=$2", [vo.orderId, vo.vendorId]))!;
   await notify(t, { userId: o.userId, side: "customer", orderId: vo.orderId, tag: `order-${vo.id}`, title, body: `${codeOf(vo.orderId)} from ${o.storeName}${body && `: ${body}`}` });
@@ -38,7 +39,7 @@ async function startWaiting(t: Db, voId: number) {
     `UPDATE vendor_orders vo SET remind_at = now() + make_interval(mins => s.accept_remind_minutes), accept_by = now() + make_interval(mins => s.accept_cancel_minutes)
      FROM settings s WHERE vo.id=$1 RETURNING vo.*`, [voId]))!;
   const { n, method } = (await t.one("SELECT (SELECT sum(qty) FROM order_items WHERE vendor_order_id=$1) AS n, (SELECT payment_method FROM orders WHERE id=$2) AS method", [voId, vo.orderId]))!;
-  await tellShop(t, vo, "New order", `${n} item${n === 1 ? "" : "s"} · ${rs(vo.subtotal)} · ${method === "cod" ? "Cash on delivery" : "Paid by UPI"}`, true);
+  await tellShop(t, vo, "New order", `${n} item${n === 1 ? "" : "s"} · ${rs(vo.subtotal)} · ${method === "cod" ? "Cash on delivery" : method === "online" ? "Paid online" : "Paid by UPI"}`, true);
 }
 const PROGRESS: Record<string, [string, string]> = {
   accepted: ["Order accepted", "The shop is getting it ready"], packed: ["Order packed", "It will leave soon"],
@@ -53,7 +54,7 @@ export async function quote(pincode: string, point: Point | null, lines: CartLin
   const items = lines.map(({ productId, qty }) => {
     const p = found.get(productId);
     const problem = !p ? "No longer available here"
-      : !p.vendorOpen ? "Store is closed"
+      : !p.vendorOpen ? `Store is closed${p.opensAt ? `, opens at ${p.opensAt}` : ""}`
       : p.stock === 0 ? "Out of stock"
       : p.stock < qty ? `Only ${p.stock} left` : null;
     return { productId, qty, product: p ?? null, lineTotal: p ? p.price * qty : 0, problem };
@@ -62,11 +63,11 @@ export async function quote(pincode: string, point: Point | null, lines: CartLin
   const subtotal = ok.reduce((a, i) => a + i.lineTotal, 0);
   const savings = ok.reduce((a, i) => a + (i.product as Row).mrp * i.qty - i.lineTotal, 0);
   const deliveryFee = subtotal === 0 || (area.freeAbove != null && subtotal >= area.freeAbove) ? 0 : area.deliveryFee;
-  const settings = await getSettings(t);
+  const settings = await getSettings(t), total = subtotal + deliveryFee, codTooMuch = settings.codEnabled && settings.codMaxAmount != null && total > settings.codMaxAmount;
   return {
-    items, subtotal, savings, deliveryFee, total: subtotal + deliveryFee,
+    items, subtotal, savings, deliveryFee, total,
     minOrder: area.minOrder, freeAbove: area.freeAbove, etaMinutes: area.etaMinutes,
-    codEnabled: settings.codEnabled, upiEnabled: settings.upiEnabled,
+    codEnabled: settings.codEnabled && !codTooMuch, codLimit: codTooMuch ? settings.codMaxAmount : null, upiEnabled: settings.upiEnabled, onlineEnabled: settings.onlineEnabled,
     canCheckout: items.length > 0 && ok.length === items.length && subtotal >= area.minOrder,
   };
 }
@@ -79,7 +80,7 @@ function splitSale(subtotal: number, bps: number, gstBps: number | null) {
 }
 
 export async function placeOrder(userId: number, o: {
-  addressId: number; items: CartLine[]; paymentMethod: "cod" | "upi"; expectedTotal: number; idempotencyKey: string; note: string; buyerGstin: string; buyerName: string; buyerAddress: string;
+  addressId: number; items: CartLine[]; paymentMethod: "cod" | "upi" | "online"; expectedTotal: number; idempotencyKey: string; note: string; buyerGstin: string; buyerName: string; buyerAddress: string;
 }): Promise<number> {
   return tx(async (t) => {
     // A double tap or a network retry returns the first order instead of creating a second one.
@@ -93,7 +94,7 @@ export async function placeOrder(userId: number, o: {
       "SELECT label, recipient, phone, line1, landmark, city, pincode, lat, lng FROM addresses WHERE id=$1 AND user_id=$2", [o.addressId, userId]);
     if (!address) throw notFound("Address");
     const settings = await getSettings(t);
-    if (!(o.paymentMethod === "cod" ? settings.codEnabled : settings.upiEnabled && settings.upiId))
+    if (!{ cod: settings.codEnabled, upi: settings.upiEnabled && settings.upiId, online: settings.onlineEnabled }[o.paymentMethod])
       throw badRequest("payment_method", "This payment method is not available right now");
 
     // Lock products in id order (no deadlocks), so price and stock cannot move under us.
@@ -104,13 +105,14 @@ export async function placeOrder(userId: number, o: {
     if (bad) throw conflict("cart_changed", `${bad.product ? (bad.product as Row).name : "An item"}: ${bad.problem}`);
     if (q.subtotal < q.minOrder) throw badRequest("min_order", `Minimum order is ₹${q.minOrder / 100}`);
     if (q.total !== o.expectedTotal) throw conflict("cart_changed", "Prices have changed. Please review your cart.");
+    await assertMayOrder(t, userId, o.paymentMethod, q.total, settings);
 
-    const upi = o.paymentMethod === "upi";
+    const prepaid = o.paymentMethod !== "cod";
     const order = (await t.one(
       `INSERT INTO orders (user_id, idempotency_key, address, subtotal, delivery_fee, total, payment_method, payment_status, payment_due_at, eta_minutes, note, buyer_gstin, buyer_name, buyer_address)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8, CASE WHEN $9::int IS NULL THEN NULL ELSE now() + make_interval(mins => $9::int) END, $10,$11,$12,$13,$14) RETURNING id`,
       [userId, o.idempotencyKey, JSON.stringify(address), q.subtotal, q.deliveryFee, q.total, o.paymentMethod,
-       upi ? "awaiting" : "cod", upi ? settings.paymentWindowMinutes : null, q.etaMinutes, o.note, o.buyerGstin, o.buyerName, o.buyerAddress]))!;
+       prepaid ? "awaiting" : "cod", prepaid ? settings.paymentWindowMinutes : null, q.etaMinutes, o.note, o.buyerGstin, o.buyerName, o.buyerAddress]))!;
     if (o.buyerGstin) await t.run("UPDATE users SET business_gstin=$2, business_name=$3, business_address=$4 WHERE id=$1", [userId, o.buyerGstin, o.buyerName, o.buyerAddress]);
 
     const rates = new Map((await t.many("SELECT id, commission_bps FROM vendors WHERE id = ANY($1)", [q.items.map((i) => (i.product as Row).vendorId)])).map((v) => [v.id, v.commissionBps ?? settings.commissionBps]));
@@ -123,7 +125,7 @@ export async function placeOrder(userId: number, o: {
     }
     const subtotals = [...groups.values()].map((g) => g.reduce((a, i) => a + i.lineTotal, 0));
     const shares = allocate(q.deliveryFee, subtotals);
-    const status = upi ? "awaiting_payment" : "placed";
+    const status = prepaid ? "awaiting_payment" : "placed";
     let n = 0;
     for (const [vendorId, lines] of groups) {
       const subtotal = subtotals[n]!, share = shares[n]!, bps = rates.get(vendorId)!;
@@ -142,7 +144,7 @@ export async function placeOrder(userId: number, o: {
         await t.run("UPDATE products SET stock = stock - $2 WHERE id=$1", [p.id, l.qty]);
       }
       await addEvent(t, vo.id, status, "customer");
-      if (!upi) await startWaiting(t, vo.id); // a UPI order reaches the shop when its payment is approved
+      if (!prepaid) await startWaiting(t, vo.id); // a prepaid order reaches the shop when its payment is there
     }
     return order.id;
   });
@@ -314,6 +316,32 @@ export async function submitPayment(orderId: number, userId: number, utr: string
   });
 }
 
+/** The money is there: the shops get the order. */
+async function paymentIn(t: Db, orderId: number, actor: Actor) {
+  await t.run("UPDATE orders SET payment_status='verified' WHERE id=$1", [orderId]);
+  for (const vo of await vendorOrdersOf(t, orderId)) {
+    if (vo.status !== "awaiting_payment") continue;
+    await t.run("UPDATE vendor_orders SET status='placed' WHERE id=$1", [vo.id]);
+    await addEvent(t, vo.id, "placed", actor, "Payment verified");
+    await startWaiting(t, vo.id);
+    await tellCustomer(t, vo, "Payment confirmed", "Your order is with the shop");
+  }
+}
+/** Razorpay has confirmed that a payment page was paid. Called again for the same page, it does nothing. */
+export async function onlinePaid(orderId: number, linkId: number, paymentId: string, amount: number) {
+  await tx(async (t) => {
+    await lockOrder(t, orderId);
+    if (!(await t.run("UPDATE payment_links SET status='paid' WHERE id=$1 AND status<>'paid'", [linkId]))) return;
+    await t.run("INSERT INTO payments (order_id, amount, utr, status, note, reviewed_at) VALUES ($1,$2,$3,'verified','Paid online',now())", [orderId, amount, paymentId]);
+    const late = (await vendorOrdersOf(t, orderId)).filter((v) => v.status === "cancelled");
+    await paymentIn(t, orderId, "system");
+    for (const vo of late) { // paid at the last moment, after the order was cancelled
+      await createRefund(t, vo, "Paid after the order was cancelled");
+      await tellCustomer(t, vo, "Payment received too late", `The order was already cancelled. Your refund of ${rs(vo.total)} is being processed`);
+    }
+  });
+}
+
 export async function reviewPayment(paymentId: number, adminId: number, approve: boolean, note: string) {
   await tx(async (t) => {
     const ref = await t.one("SELECT order_id FROM payments WHERE id=$1", [paymentId]);
@@ -323,16 +351,8 @@ export async function reviewPayment(paymentId: number, adminId: number, approve:
       "UPDATE payments SET status=$2, note=$3, reviewed_by=$4, reviewed_at=now() WHERE id=$1 AND status='submitted'",
       [paymentId, approve ? "verified" : "rejected", note, adminId]);
     if (!changed) throw conflict("already_reviewed", "This payment was already reviewed");
-    if (approve) {
-      await t.run("UPDATE orders SET payment_status='verified' WHERE id=$1", [ref.orderId]);
-      for (const vo of await vendorOrdersOf(t, ref.orderId)) {
-        if (vo.status !== "awaiting_payment") continue;
-        await t.run("UPDATE vendor_orders SET status='placed' WHERE id=$1", [vo.id]);
-        await addEvent(t, vo.id, "placed", "admin", "Payment verified");
-        await startWaiting(t, vo.id);
-        await tellCustomer(t, vo, "Payment confirmed", "Your order is with the shop");
-      }
-    } else {
+    if (approve) await paymentIn(t, ref.orderId, "admin");
+    else {
       const first = (await vendorOrdersOf(t, ref.orderId)).find((v) => v.status === "awaiting_payment");
       if (first) await tellCustomer(t, first, "Payment not accepted", `${note}. Please check and send the details again`);
       // Give the customer a fresh window to resubmit; no money arrived, so nothing to refund.
@@ -464,6 +484,7 @@ export async function loadOrders(where: string, params: unknown[], opts: { limit
             (SELECT json_agg(r ORDER BY r.id) FROM refunds r WHERE r.vendor_order_id = vo.id) AS refunds,
             (SELECT json_build_object('amount', sum(r.amount), 'status', CASE WHEN bool_or(r.status='pending') THEN 'pending' WHEN bool_or(r.status='processed') THEN 'processed' ELSE 'dismissed' END,
                'reference', max(r.reference)) FROM refunds r WHERE r.vendor_order_id = vo.id HAVING count(*) > 0) AS refund, -- one summary, for older apps
+            (SELECT json_agg(c ORDER BY c.id) FROM (SELECT id, kind, detail, status, reply, created_at, photo IS NOT NULL AS has_photo FROM complaints WHERE vendor_order_id = vo.id) c) AS complaints,
             (SELECT coalesce(json_agg(n.number ORDER BY n.id), '[]') FROM invoices n WHERE n.vendor_order_id = vo.id) AS bills
           FROM vendor_orders vo JOIN vendors v ON v.id = vo.vendor_id JOIN users ow ON ow.id = v.owner_user_id
           WHERE vo.order_id = o.id) x) AS vendor_orders,

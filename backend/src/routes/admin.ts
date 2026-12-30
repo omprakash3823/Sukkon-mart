@@ -5,13 +5,17 @@ import { isGstin, isTcsGstin, STATES, stateFromPincode } from "../lib/gst.js";
 import { badRequest, f, idParam, notFound } from "../lib/http.js";
 import { deleteAccount } from "../services/account.js";
 import { adminLogin, logout, requireAdmin, setLoginEmail } from "../services/auth.js";
+import { closeComplaint, complaintList, complaintPhoto } from "../services/complaints.js";
+import { crashList, forgetCrash } from "../services/crashes.js";
 import { testEmail } from "../services/emails.js";
+import { gatewayStatus, refundOnline, saveGateway } from "../services/gateway.js";
 import { einvoiceFile, einvoicesWaiting, gstr1, gstr3b, gstr8, saveIrns } from "../services/gstFiling.js";
 import { gstReport, reportCsv } from "../services/gstReports.js";
 import { billLink, commissionBillLink, commissionBills, makeLink } from "../services/invoices.js";
 import { mailProblem, mailStatus, saveMailSettings, sendMail, testConnection } from "../services/mailer.js";
 import { advance, cancelVendorOrder, getSettings, loadOrders, refundDelivered, removeBody, removeItems, resolveRefund, reviewPayment } from "../services/orders.js";
 import { approveRange, endActive, rangeList, rejectRange, stopRange, withReach, withShopCounts } from "../services/range.js";
+import { saveSms, smsReady, smsStatus, testSms } from "../services/phone.js";
 import { pushStatus, savePush, testPush } from "../services/push.js";
 import { addStaff, changeOwnPassword, editStaff, logList, newStaff, recordChanges, requireRole, resetStaffPassword, staffList, updateStaff } from "../services/staff.js";
 import { legalBody, missing, saveLegal } from "../services/legal.js";
@@ -66,6 +70,7 @@ admin.get("/dashboard", async (_req, res) => {
     (SELECT count(*) FROM vendor_orders WHERE status='placed' AND late_at IS NOT NULL) AS late_orders,
     (SELECT count(*) FROM payments WHERE status='submitted') AS payments_to_verify,
     (SELECT count(*) FROM refunds WHERE status='pending') AS refunds_pending,
+    (SELECT count(*) FROM complaints WHERE status='open') AS problems_open,
     (SELECT count(*) FROM vendors WHERE status='pending') AS vendors_pending,
     (SELECT count(*) FROM range_requests WHERE status='pending') AS ranges_pending,
     (SELECT coalesce(-sum(amount),0) FROM vendor_ledger WHERE type='range_fee') AS range_fees,
@@ -75,7 +80,7 @@ admin.get("/dashboard", async (_req, res) => {
     LEFT JOIN vendor_orders vo ON vo.status='delivered' AND (vo.delivered_at AT TIME ZONE 'Asia/Kolkata')::date = d::date GROUP BY d ORDER BY d`);
   if (res.locals.admin.role === "orders") { // no business totals
     const t = totals as Record<string, unknown>;
-    return void res.json({ ordersToday: t.ordersToday, openOrders: t.openOrders, lateOrders: t.lateOrders });
+    return void res.json({ ordersToday: t.ordersToday, openOrders: t.openOrders, lateOrders: t.lateOrders, problemsOpen: t.problemsOpen });
   }
   res.json({ ...totals, daily });
 });
@@ -84,7 +89,7 @@ admin.get("/dashboard", async (_req, res) => {
 admin.get("/customers", async (req, res) => {
   const { q, page } = listQuery.parse(req.query);
   res.json(paged(await db.many(
-    `SELECT u.id, u.phone, u.name, u.email, u.email_verified_at IS NOT NULL AS can_log_in, u.is_blocked, u.deleted_at IS NOT NULL AS is_deleted, u.created_at, count(o.id) AS orders,
+    `SELECT u.id, u.phone, u.name, u.email, u.email_verified_at IS NOT NULL AS can_log_in, u.phone_verified_at IS NOT NULL AS phone_verified, u.cod_blocked, u.is_blocked, u.deleted_at IS NOT NULL AS is_deleted, u.created_at, count(o.id) AS orders,
        EXISTS (SELECT 1 FROM vendors v WHERE v.owner_user_id=u.id) AS is_vendor
      FROM users u LEFT JOIN orders o ON o.user_id=u.id WHERE u.phone LIKE $1 OR u.name ILIKE $1 OR u.email ILIKE $1
      GROUP BY u.id ORDER BY u.id DESC LIMIT ${LIMIT + 1} OFFSET $2`, [like(q), (page - 1) * LIMIT])));
@@ -92,6 +97,12 @@ admin.get("/customers", async (req, res) => {
 admin.post("/customers/:id/block", async (req, res) => {
   const { blocked } = z.object({ blocked: z.boolean() }).parse(req.body);
   mustChange(await db.run("UPDATE users SET is_blocked=$2 WHERE id=$1 AND deleted_at IS NULL", [idParam(req), blocked]), "Customer");
+  res.json({ ok: true });
+});
+/** For someone who keeps refusing cash orders. They can still pay first. */
+admin.post("/customers/:id/cod", async (req, res) => {
+  const { blocked } = z.object({ blocked: z.boolean() }).parse(req.body);
+  mustChange(await db.run("UPDATE users SET cod_blocked=$2 WHERE id=$1 AND deleted_at IS NULL", [idParam(req), blocked]), "Customer");
   res.json({ ok: true });
 });
 
@@ -108,6 +119,7 @@ admin.get("/vendors", async (req, res) => {
   res.json(paged(await withReach(await db.many(
     `SELECT v.*, u.phone,
        (SELECT count(*) FROM products WHERE vendor_id=v.id AND NOT is_deleted) AS products,
+       EXISTS (SELECT 1 FROM products p JOIN categories c ON c.id=p.category_id WHERE p.vendor_id=v.id AND NOT p.is_deleted AND c.is_food) AS sells_food,
        (SELECT coalesce(sum(net_sales),0) FROM vendor_orders WHERE vendor_id=v.id AND status='delivered') AS sales,
        (SELECT coalesce(sum(net_commission),0) FROM vendor_orders WHERE vendor_id=v.id AND status='delivered') AS commission,
        (SELECT coalesce(sum(net_earning),0) FROM vendor_orders WHERE vendor_id=v.id AND status='delivered') AS earnings,
@@ -135,14 +147,15 @@ admin.put("/vendors/:id", async (req, res) => {
     storeName: f.text("Shop name", 80), address: f.text("Address", 250), pincode: f.pincode, lat: f.lat, lng: f.lng,
     commissionBps: f.bps.nullable(),
     gstin: f.gstin.optional(), gstScheme: z.enum(["regular", "composition"]).optional(), gstEnrolment: f.gstEnrolment.optional(), stateCode: f.stateCode.optional(), einvoice: z.boolean().optional(),
+    fssai: z.string().trim().regex(/^(\d{14})?$/, "An FSSAI licence number has 14 digits").optional(),
   }).parse(req.body);
   const id = idParam(req);
   await tx(async (t) => {
     const v = await t.one(
       `UPDATE vendors SET store_name=$2, address=$3, pincode=$4, lat=$5, lng=$6, commission_bps=$7, gstin=coalesce($8,gstin), gst_scheme=coalesce($9,gst_scheme),
          gst_enrolment=coalesce($10,gst_enrolment), state_code=nullif(coalesce($11,state_code),''),
-         einvoice_from=CASE $12::boolean WHEN true THEN coalesce(einvoice_from, now()) WHEN false THEN NULL ELSE einvoice_from END WHERE id=$1 RETURNING *`,
-      [id, b.storeName, b.address, b.pincode, b.lat ?? null, b.lng ?? null, b.commissionBps, b.gstin ?? null, b.gstScheme ?? null, b.gstEnrolment ?? null, b.stateCode ?? null, b.einvoice ?? null]);
+         einvoice_from=CASE $12::boolean WHEN true THEN coalesce(einvoice_from, now()) WHEN false THEN NULL ELSE einvoice_from END, fssai=coalesce($13,fssai) WHERE id=$1 RETURNING *`,
+      [id, b.storeName, b.address, b.pincode, b.lat ?? null, b.lng ?? null, b.commissionBps, b.gstin ?? null, b.gstScheme ?? null, b.gstEnrolment ?? null, b.stateCode ?? null, b.einvoice ?? null, b.fssai ?? null]);
     if (!v) throw notFound("Vendor");
   });
   res.json({ ok: true });
@@ -190,7 +203,7 @@ admin.post("/ranges/:id/stop", async (req, res) => {
 admin.get("/products", async (req, res) => {
   const { q, page } = listQuery.parse(req.query);
   res.json(paged(await db.many(
-    `SELECT p.*, v.store_name, c.name AS category_name FROM products p JOIN vendors v ON v.id=p.vendor_id JOIN categories c ON c.id=p.category_id
+    `SELECT p.*, to_char(p.expires_on, 'YYYY-MM-DD') AS expires_on, v.store_name, c.name AS category_name FROM products p JOIN vendors v ON v.id=p.vendor_id JOIN categories c ON c.id=p.category_id
      WHERE NOT p.is_deleted AND (p.name ILIKE $1 OR v.store_name ILIKE $1) ORDER BY p.id DESC LIMIT ${LIMIT + 1} OFFSET $2`, [like(q), (page - 1) * LIMIT])));
 });
 admin.put("/products/:id", async (req, res) => { res.json(await updateProduct(idParam(req), null, productBody.parse(req.body))); });
@@ -201,17 +214,17 @@ admin.post("/products/:id/block", async (req, res) => {
 });
 admin.delete("/products/:id", async (req, res) => { await deleteProduct(idParam(req), null); res.json({ ok: true }); });
 
-const categoryBody = z.object({ name: f.text("Name", 60), imageUrl: f.image, sortOrder: z.number().int().min(0).max(10_000).default(0), isActive: z.boolean().default(true) });
+const categoryBody = z.object({ name: f.text("Name", 60), imageUrl: f.image, sortOrder: z.number().int().min(0).max(10_000).default(0), isActive: z.boolean().default(true), isFood: z.boolean().optional() });
 admin.get("/categories", async (_req, res) => {
   res.json(await db.many(`SELECT c.*, (SELECT count(*) FROM products p WHERE p.category_id=c.id AND NOT p.is_deleted) AS products FROM categories c ORDER BY sort_order, name`));
 });
 admin.post("/categories", async (req, res) => {
   const b = categoryBody.parse(req.body);
-  res.status(201).json(await db.one("INSERT INTO categories (name, image_url, sort_order, is_active) VALUES ($1,$2,$3,$4) RETURNING *", [b.name, b.imageUrl ?? null, b.sortOrder, b.isActive]));
+  res.status(201).json(await db.one("INSERT INTO categories (name, image_url, sort_order, is_active, is_food) VALUES ($1,$2,$3,$4,$5) RETURNING *", [b.name, b.imageUrl ?? null, b.sortOrder, b.isActive, b.isFood ?? false]));
 });
 admin.put("/categories/:id", async (req, res) => {
   const b = categoryBody.parse(req.body);
-  mustChange(await db.run("UPDATE categories SET name=$2, image_url=$3, sort_order=$4, is_active=$5 WHERE id=$1", [idParam(req), b.name, b.imageUrl ?? null, b.sortOrder, b.isActive]), "Category");
+  mustChange(await db.run("UPDATE categories SET name=$2, image_url=$3, sort_order=$4, is_active=$5, is_food=coalesce($6,is_food) WHERE id=$1", [idParam(req), b.name, b.imageUrl ?? null, b.sortOrder, b.isActive, b.isFood ?? null]), "Category");
   res.json({ ok: true });
 });
 admin.delete("/categories/:id", async (req, res) => {
@@ -302,6 +315,27 @@ admin.post("/refunds/:id/resolve", async (req, res) => {
   await resolveRefund(idParam(req), b.status, b.reference);
   res.json({ ok: true });
 });
+/** An online payment goes back through Razorpay, without anyone typing a UPI ID. */
+admin.post("/refunds/:id/online", async (req, res) => { await refundOnline(idParam(req)); res.json({ ok: true }); });
+
+/* ---------- problems customers report ---------- */
+admin.get("/problems", async (req, res) => {
+  const { status, page } = listQuery.parse(req.query);
+  res.json(paged(await complaintList(status, LIMIT + 1, (page - 1) * LIMIT)));
+});
+admin.get("/problems/:id/photo", async (req, res) => { await sendImage(res, await complaintPhoto(idParam(req)), false); });
+admin.post("/problems/:id/close", async (req, res) => {
+  const b = z.object({ status: z.enum(["solved", "declined"]), reply: f.text("Answer", 500) }).parse(req.body);
+  await closeComplaint(idParam(req), b.status, b.reply);
+  res.json({ ok: true });
+});
+
+/* ---------- crashes of the app ---------- */
+admin.get("/crashes", async (req, res) => { const { page } = listQuery.parse(req.query); res.json(paged(await crashList(LIMIT + 1, (page - 1) * LIMIT))); });
+admin.post("/crashes/forget", async (req, res) => {
+  mustChange(await forgetCrash(z.object({ fingerprint: z.string().regex(/^[0-9a-f]{16}$/) }).parse(req.body).fingerprint), "Crash");
+  res.json({ ok: true });
+});
 
 /* ---------- GST reports ---------- */
 const reportQuery = z.object({ month: z.string().regex(/^20\d\d-(0[1-9]|1[0-2])$/, "Choose a month"), seller: z.union([z.enum(["mine", "all"]), z.coerce.number().int().positive()]).default("mine") });
@@ -346,12 +380,16 @@ admin.put("/settings", async (req, res) => {
     // Sent together, so that an empty "free above" or "my store" can mean "never" and "no limit".
     auto: z.object({ areas: z.boolean(), deliveryFee: f.paise, freeAbove: f.paise.nullable(), minOrder: f.paise, etaMinutes: z.number({ error: "Enter the delivery time" }).int().min(1).max(1440), ownRadiusKm: z.number().int().min(1).max(5000).nullable() }).optional(),
     deliveryCode: z.boolean().optional(),
+    cod: z.object({ phoneCheck: z.enum(["off", "cod", "all"]), maxOpen: z.number().int().min(1).max(50).nullable(), maxAmount: f.paise.min(1, "The highest cash order must be more than 0").nullable() }).optional(),
+    versions: z.object({ min: z.number().int().min(1).max(1_000_000).nullable(), latest: z.number().int().min(1).max(1_000_000).nullable() })
+      .refine((v) => v.min == null || (v.latest != null && v.latest >= v.min), "The oldest version that still works cannot be newer than the version on Google Play").optional(),
     accept: z.object({ remindMinutes: z.number({ error: "Enter when to remind the shop" }).int().min(1).max(240), cancelMinutes: z.number().int().min(2).max(1440).nullable() })
       .refine((a) => a.cancelMinutes == null || a.cancelMinutes > a.remindMinutes, "The shop must be reminded before the order is cancelled").optional(),
     tcsGstin: z.string().trim().toUpperCase().refine((s) => s === "" || isTcsGstin(s), "This TCS GSTIN is not valid. It has a C as the 14th character.").optional(),
   }).refine((s) => !s.upiEnabled || s.upiId, "Enter your UPI ID to accept UPI payments")
     .refine((s) => !s.businessGstin || (s.businessName && s.businessAddress && s.deliveryGstBps != null), "With a GSTIN, also fill in the business name, address and GST rate on delivery")
     .refine((s) => !s.tcsMode || s.tcsMode === "off" || s.tcsGstin, "To collect TCS you need a separate TCS registration. Enter its GSTIN.").parse(req.body);
+  if (b.cod && b.cod.phoneCheck !== "off" && !(await smsReady())) throw badRequest("sms_not_ready", "Set up SMS first. Without it nobody can confirm a mobile number, so nobody could order.");
   await db.run(
     `UPDATE settings SET commission_bps=$1, upi_id=$2, upi_name=$3, upi_qr_url=$4, cod_enabled=$5, upi_enabled=$6, cod_collector=$7, payment_window_minutes=$8, support_phone=$9,
        business_name=coalesce($10,business_name), business_address=coalesce($11,business_address), business_gstin=coalesce($12,business_gstin),
@@ -363,6 +401,8 @@ admin.put("/settings", async (req, res) => {
      b.commissionGstBps ?? null, b.commissionSac ?? null, b.tcsMode ?? null, b.tcsBps ?? null, b.tcsGstin ?? null, b.einvoice ?? null, b.maxRadiusKm ?? null]);
   if (b.auto) await db.run("UPDATE settings SET auto_areas=$1, auto_delivery_fee=$2, auto_free_above=$3, auto_min_order=$4, auto_eta_minutes=$5, own_radius_km=$6",
     [b.auto.areas, b.auto.deliveryFee, b.auto.freeAbove, b.auto.minOrder, b.auto.etaMinutes, b.auto.ownRadiusKm]);
+  if (b.cod) await db.run("UPDATE settings SET phone_check=$1, cod_max_open=$2, cod_max_amount=$3", [b.cod.phoneCheck, b.cod.maxOpen, b.cod.maxAmount]);
+  if (b.versions) await db.run("UPDATE settings SET min_app_version=$1, latest_app_version=$2", [b.versions.min, b.versions.latest]);
   if (b.deliveryCode != null) await db.run("UPDATE settings SET delivery_code_enabled=$1", [b.deliveryCode]);
   if (b.accept) await db.run("UPDATE settings SET accept_remind_minutes=$1, accept_cancel_minutes=$2", [b.accept.remindMinutes, b.accept.cancelMinutes]);
   res.json(await getSettings());
@@ -371,6 +411,20 @@ admin.put("/settings", async (req, res) => {
 /** Kept apart from the other settings, so that a blank here never stops those from being saved. */
 admin.get("/legal", async (_req, res) => { res.json({ missing: missing(await getSettings()) }); });
 admin.put("/legal", async (req, res) => { res.json({ missing: missing(await saveLegal(legalBody.parse(req.body))) }); });
+
+/* ---------- SMS and online payment ---------- */
+admin.get("/sms", async (_req, res) => { res.json(await smsStatus()); });
+admin.put("/sms", async (req, res) => {
+  const b = z.object({ authKey: z.string().trim().max(200).default(""), templateId: z.string().trim().regex(/^[A-Za-z0-9]{8,60}$/, "Enter the template ID from MSG91") }).parse(req.body);
+  await saveSms(b.authKey, b.templateId);
+  res.json(await smsStatus());
+});
+admin.post("/sms/test", adminLoginLimiter, async (req, res) => { await testSms(z.object({ phone: f.phone }).parse(req.body).phone); res.json({ ok: true }); });
+admin.get("/gateway", async (_req, res) => { res.json(await gatewayStatus()); });
+admin.put("/gateway", async (req, res) => {
+  await saveGateway(z.object({ keyId: z.string().trim().regex(/^rzp_(test|live)_[A-Za-z0-9]{8,40}$/, "The key ID starts with rzp_live_ or rzp_test_"), keySecret: z.string().trim().max(100).default(""), enabled: z.boolean() }).parse(req.body));
+  res.json(await gatewayStatus());
+});
 
 /* ---------- push notifications ---------- */
 admin.get("/push", async (_req, res) => { res.json(await pushStatus()); });

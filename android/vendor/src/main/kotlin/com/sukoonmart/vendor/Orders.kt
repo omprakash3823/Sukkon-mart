@@ -1,6 +1,7 @@
 package com.sukoonmart.vendor
 
 import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -9,6 +10,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -19,9 +21,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.sukoonmart.core.net.Address
 import com.sukoonmart.core.net.ItemQty
+import com.sukoonmart.core.net.imageUrl
 import com.sukoonmart.core.net.VendorOrder
 import com.sukoonmart.core.ui.*
+import com.sukoonmart.core.ui.Text
+import coil3.compose.AsyncImage
 
 private val tabs = listOf("new" to "New", "active" to "In progress", "done" to "Past")
 private val next = mapOf("placed" to ("accepted" to "Accept order"), "accepted" to ("packed" to "Mark packed"), "packed" to ("out_for_delivery" to "Send for delivery"), "out_for_delivery" to ("delivered" to "Mark delivered"))
@@ -78,17 +84,25 @@ private fun OrderCard(o: VendorOrder, busy: Boolean, onCancel: () -> Unit, onRem
     if (o.commissionGst > 0) AmountRow("GST on commission", "-" + rupees(o.commissionGst))
     AmountRow("You earn", rupees(o.vendorEarning), strong = true, color = Brand.DeepGreen)
     if (o.collectCash > 0 && o.status !in listOf("cancelled", "delivered", "refunded")) StatusPill("placed", "Collect ${rupees(o.collectCash)} cash")
-    else if (o.paymentMethod == "upi") StatusPill("delivered", "Paid by UPI")
+    else if (o.paymentMethod != "cod") StatusPill("delivered", if (o.paymentMethod == "online") "Paid online" else "Paid by UPI")
     if (o.refundedSubtotal > 0) Text("Refunded to the customer: ${rupees(o.refundedSubtotal)} of items. See Earnings.", Modifier.padding(top = 6.dp), color = Brand.DeepOrange)
     if (o.buyerGstin.isNotBlank()) Text("GST bill for ${o.buyerName}, ${o.buyerGstin}", Modifier.padding(top = 6.dp), color = Brand.Muted)
     if (o.note.isNotBlank()) Text("Note: ${o.note}", Modifier.padding(top = 6.dp), color = Brand.DeepOrange)
     if (o.cancelReason.isNotBlank()) Text("Reason: ${o.cancelReason}", Modifier.padding(top = 6.dp), color = Brand.Red)
+    o.complaints.orEmpty().forEach { c ->
+        Column(Modifier.padding(top = 8.dp).fillMaxWidth().background(Brand.PeachTint, MaterialTheme.shapes.medium).padding(12.dp)) {
+            Text("Customer's problem: ${problemLabel(c.kind)}", color = Brand.Red, fontWeight = FontWeight.Bold); Text(c.detail)
+            if (c.hasPhoto) AsyncImage(imageUrl("/api/v1/vendor/problems/${c.id}/photo"), tr("Photo from the customer"), Modifier.padding(top = 8.dp).height(160.dp))
+            Text(if (c.status == "open") "Sukoon Mart decides about this. Call the customer if you can solve it." else "Answer: ${c.reply}", Modifier.padding(top = 4.dp), color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
+        }
+    }
     if (o.status in listOf("out_for_delivery", "delivered", "refunded")) TextButton(onBill, enabled = !busy) { Text("Bill (PDF)") }
     if (o.status == "placed") o.acceptBy?.let { Text("Accept before ${formatTime(it)}, or it is cancelled", Modifier.padding(top = 6.dp), color = Brand.Red, fontWeight = FontWeight.SemiBold) }
     next[o.status]?.let { (to, label) ->
         Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) { Text(o.address.recipient, fontWeight = FontWeight.SemiBold); Text(o.address.oneLine, color = Brand.Muted, style = MaterialTheme.typography.bodySmall) }
-            IconButton({ context.startActivity(Intent(Intent.ACTION_DIAL, "tel:${o.address.phone}".toUri())) }) { Icon(Icons.Default.Call, "Call ${o.address.recipient}", tint = Brand.Green) }
+            IconButton({ openLink(context, mapLink(o.address)) }) { Icon(Icons.Default.LocationOn, tr("Show the way"), tint = Brand.Green) }
+            IconButton({ context.startActivity(Intent(Intent.ACTION_DIAL, "tel:${o.address.phone}".toUri())) }) { Icon(Icons.Default.Call, tr("Call ${o.address.recipient}"), tint = Brand.Green) }
         }
         Row(Modifier.padding(top = 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             TextButton(onCancel, enabled = !busy) { Text(if (o.status == "placed") "Reject" else "Cancel", color = Brand.Red) }
@@ -97,13 +111,16 @@ private fun OrderCard(o: VendorOrder, busy: Boolean, onCancel: () -> Unit, onRem
     }
 }
 
+/** Directions in Google Maps, or in the browser without it. The exact place when the customer shared it, otherwise the written address. */
+private fun mapLink(a: Address) = "https://www.google.com/maps/dir/?api=1&destination=" + Uri.encode(if (a.lat != null && a.lng != null) "${a.lat},${a.lng}" else a.oneLine)
+
 @Composable
 private fun DeliveredDialog(o: VendorOrder, onDismiss: () -> Unit, onDelivered: (String?) -> Unit) {
     var code by remember { mutableStateOf("") }
     AlertDialog(onDismiss, { TextButton({ onDismiss(); onDelivered(code.takeIf { o.needsCode }) }, enabled = !o.needsCode || code.length == 4) { Text("Yes, delivered") } },
         dismissButton = { TextButton(onDismiss) { Text("Go back") } }, title = { Text("Order delivered?") }, text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(if (o.collectCash > 0) "Make sure you have collected ${rupees(o.collectCash)} in cash." else "This order is already paid by UPI.")
+                Text(if (o.collectCash > 0) "Make sure you have collected ${rupees(o.collectCash)} in cash." else "This order is already paid.")
                 if (o.needsCode) Field(code, { code = it }, "Delivery code", keyboard = KeyboardType.Number, max = 4, digitsOnly = true, help = "Ask the customer. It is in their app, on the order's page.")
             }
         })

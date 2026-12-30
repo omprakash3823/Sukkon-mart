@@ -61,6 +61,7 @@ before(async () => {
   mod = await import("../src/db.js");
   orders = await import("../src/services/orders.js");
   await (await import("../src/migrations.js")).runMigrations();
+  await mod.db.run("UPDATE settings SET cod_max_open=NULL"); // one customer orders a lot here; launch.test.ts checks the limit
   server = (await import("../src/app.js")).createApp().listen(0);
   await new Promise((r) => server.once("listening", r));
   url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1`;
@@ -326,11 +327,11 @@ test("staff: each login only does its own work, and every change is recorded", a
   const routes = (router as any).stack.filter((l: any) => l.route && l.route.path !== "/login").flatMap((l: any) => Object.keys(l.route.methods).map((m) => `${m.toUpperCase()} ${l.route.path.replace(":id", "999999")}`));
   assert.ok(routes.length > 60);
   const open = async (t: string) => { const out: string[] = []; for (const r of routes) { const [m, p] = r.split(" "); if (p === "/logout") continue; if ((await call(m, `/admin${p}`, t, m === "GET" ? undefined : {})).body.error?.code !== "not_allowed") out.push(r.replace("/999999", "/:id")); } return out.sort(); };
-  const both = ["GET /dashboard", "GET /me", "GET /orders", "POST /orders/:id/invoice", "POST /password"];
+  const both = ["GET /dashboard", "GET /me", "GET /orders", "GET /problems", "GET /problems/:id/photo", "POST /orders/:id/invoice", "POST /password", "POST /problems/:id/close"];
   assert.deepEqual(await open(o.token), [...both, "DELETE /categories/:id", "DELETE /products/:id", "GET /categories", "GET /customers", "GET /products", "GET /settings", "POST /categories", "POST /products/:id/block", "POST /uploads",
     "POST /vendor-orders/:id/cancel", "POST /vendor-orders/:id/remove-items", "POST /vendor-orders/:id/status", "PUT /categories/:id", "PUT /products/:id"].sort());
   assert.deepEqual(await open(a.token), [...both, "GET /commission-bills", "GET /einvoices", "GET /gst", "GET /payments", "GET /payments/:id/screenshot", "GET /refunds", "GET /vendors", "GET /vendors/:id/ledger", "POST /commission-bills/:id/link",
-    "POST /einvoices/file", "POST /einvoices/numbers", "POST /gst/export", "POST /payments/:id/review", "POST /refunds/:id/resolve", "POST /vendor-orders/:id/refund", "POST /vendors/:id/settle"].sort());
+    "POST /einvoices/file", "POST /einvoices/numbers", "POST /gst/export", "POST /payments/:id/review", "POST /refunds/:id/online", "POST /refunds/:id/resolve", "POST /vendor-orders/:id/refund", "POST /vendors/:id/settle"].sort());
   for (const p of ["/SETTINGS/", "/staff/", "//settings", "/orders/../settings"]) assert.ok((await status("PUT", `/admin${p}`, o.token, {})) >= 400, p);
   assert.equal(await status("GET", "/admin/Staff/", o.token), 403, "spelling a route differently does not open it");
   assert.deepEqual(Object.keys(await ok("GET", "/admin/settings", o.token)), ["gstRates"]);
