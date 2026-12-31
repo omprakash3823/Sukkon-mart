@@ -90,7 +90,7 @@ private fun ProductRow(p: VendorProduct, canSell: Boolean, busy: Boolean, onEdit
     Row(horizontalArrangement = Arrangement.spacedBy(Space.m), verticalAlignment = Alignment.CenterVertically) {
         NetImage(p.imageUrl, null, Modifier.size(64.dp).alpha(if (p.isActive && !p.isBlocked) 1f else .5f))
         Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
-            Text(p.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis); Text(p.label, color = Brand.Muted, style = MaterialTheme.typography.bodySmall); PriceRow(p.price, p.mrp); Rating(p.ratingAvg, p.ratingCount)
+            Text(p.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis); Text(p.label, color = Brand.Muted, style = MaterialTheme.typography.bodySmall); PriceRow(p.price, p.mrp); p.costPrice?.let { ProfitText(p.price, it) }; Rating(p.ratingAvg, p.ratingCount)
             if (p.isBlocked) StatusPill("rejected", "Blocked by admin") else if (p.expiresOn != null && p.expiresOn!! < java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).toString()) StatusPill("rejected", "Past its use-by date") else if (!p.isActive) StatusPill("hidden", "Hidden")
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -103,6 +103,10 @@ private fun ProductRow(p: VendorProduct, canSell: Boolean, busy: Boolean, onEdit
         }
     }
 }
+
+/** What is left of the price after paying for the goods. */
+@Composable
+private fun ProfitText(price: Int, cost: Int) = Text(if (price < cost) "Loss ${rupees(cost - price)}" else "Profit ${rupees(price - cost)} (${(price - cost) * 100L / price}%)", color = if (price < cost) Brand.Red else Brand.Green, style = MaterialTheme.typography.bodySmall)
 
 /** Photos that are saved have an address, new ones a [Uri]. */
 private val photoSaver = listSaver<List<Any>, String>({ l -> l.map { (if (it is Uri) "new " else "old ") + it } }, { l -> l.map { if (it.startsWith("new ")) Uri.parse(it.drop(4)) else it.drop(4) } })
@@ -120,6 +124,8 @@ private fun ProductForm(vm: ShopVm, saved: VendorProduct?, like: VendorProduct?,
     var brand by rememberSaveable { mutableStateOf(p?.brand.orEmpty()) }
     var mrp by rememberSaveable { mutableStateOf(p?.let { plainRupees(it.mrp) }.orEmpty()) }
     var price by rememberSaveable { mutableStateOf(p?.let { plainRupees(it.price) }.orEmpty()) }
+    var cost by rememberSaveable { mutableStateOf(saved?.costPrice?.let { plainRupees(it) }.orEmpty()) }
+    var limit by rememberSaveable { mutableStateOf(saved?.maxPerCustomer?.toString().orEmpty()) }
     var stock by rememberSaveable { mutableStateOf(saved?.stock?.toString().orEmpty()) }
     var about by rememberSaveable { mutableStateOf(p?.description.orEmpty()) }
     var category by rememberSaveable { mutableStateOf(p?.categoryId) }
@@ -147,6 +153,8 @@ private fun ProductForm(vm: ShopVm, saved: VendorProduct?, like: VendorProduct?,
         DatePickerDialog({ pickDay = false }, { TextButton({ day.selectedDateMillis?.let { expires = java.time.LocalDate.ofEpochDay(it / 86_400_000L).toString() }; pickDay = false }) { Text("OK") } }, dismissButton = { TextButton({ pickDay = false }) { Text("Go back") } }) { DatePicker(day) }
     }
     val mrpP = parseRupees(mrp); val priceP = parseRupees(price)
+    val costP = parseRupees(cost); val limitN = limit.toIntOrNull()
+    val limitError = if (limit.isNotEmpty() && limitN !in 1..50) "The limit can be from 1 to 50" else null
     val priceError = if (mrpP != null && priceP != null && priceP > mrpP) "Selling price can't be more than MRP" else null
     Column(Modifier.fillMaxSize().background(Brand.Canvas).imePadding()) {
         BackBar(if (like != null) "Another size or colour" else if (saved == null) "Add product" else "Edit product", onClose) { if (saved != null) IconButton({ deleting = true }) { Icon(Icons.Default.Delete, tr("Delete product"), tint = Brand.Red) } }
@@ -186,6 +194,8 @@ private fun ProductForm(vm: ShopVm, saved: VendorProduct?, like: VendorProduct?,
                     Field(price, { price = it }, "Selling price", Modifier.weight(1f), KeyboardType.Decimal, 9, prefix = "₹")
                 }
                 ErrorText(priceError)
+                Field(cost, { cost = it }, "Buying price (optional)", keyboard = KeyboardType.Decimal, max = 9, prefix = "₹", help = "What you pay for one. Customers never see it.")
+                if (priceP != null && priceP > 0 && costP != null) ProfitText(priceP, costP)
                 if (needsGst) {
                     Field(hsn, { hsn = it }, "HSN code", keyboard = KeyboardType.Number, max = 8, digitsOnly = true, help = "4, 6 or 8 digits, from your purchase bill")
                     Text("GST included in the price", color = Brand.Muted)
@@ -195,6 +205,8 @@ private fun ProductForm(vm: ShopVm, saved: VendorProduct?, like: VendorProduct?,
                     }
                 }
                 Field(stock, { stock = it }, "Stock available", keyboard = KeyboardType.Number, max = 6, digitsOnly = true)
+                Field(limit, { limit = it }, "Limit per customer and day (optional)", keyboard = KeyboardType.Number, max = 2, digitsOnly = true, help = "For offers, so that one customer cannot buy everything")
+                ErrorText(limitError)
             }
             Section(AppIcons.Document, "Details from the pack", body = "Customers must be able to read these before they buy. Leave out what is not on the pack.") {
                 if (isFood) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf("veg" to "Veg", "nonveg" to "Non-veg").forEach { (k, label) -> FilterChip(foodType == k, { foodType = if (foodType == k) "" else k }, { Text(label) }) } }
@@ -211,8 +223,8 @@ private fun ProductForm(vm: ShopVm, saved: VendorProduct?, like: VendorProduct?,
         }
         BottomActionBar {
             ErrorText(error ?: cats.error)
-            PrimaryButton("Save product", { vm.saveProduct(saved, ProductInput(category!!, name.trim(), about.trim(), unit.trim(), mrpP!!, priceP!!, stock.toInt(), null, visible, hsn, gst, maker.trim(), origin.trim(), shelfLife.trim(), if (isFood) foodType else "", expires, color.trim(), brand.trim(), emptyList(), like?.groupId), photos, { photos = it }, onClose) }, Modifier.fillMaxWidth(),
-                name.isNotBlank() && unit.isNotBlank() && category != null && mrpP != null && priceP != null && priceError == null && stock.isNotEmpty() && (!needsGst || (hsn.length in listOf(4, 6, 8) && gst != null)) && !noLicence, busy)
+            PrimaryButton("Save product", { vm.saveProduct(saved, ProductInput(category!!, name.trim(), about.trim(), unit.trim(), mrpP!!, priceP!!, stock.toInt(), null, visible, hsn, gst, maker.trim(), origin.trim(), shelfLife.trim(), if (isFood) foodType else "", expires, color.trim(), brand.trim(), emptyList(), like?.groupId, costP, limitN), photos, { photos = it }, onClose) }, Modifier.fillMaxWidth(),
+                name.isNotBlank() && unit.isNotBlank() && category != null && mrpP != null && priceP != null && priceError == null && limitError == null && (cost.isBlank() || costP != null) && stock.isNotEmpty() && (!needsGst || (hsn.length in listOf(4, 6, 8) && gst != null)) && !noLicence, busy)
         }
     }
 }

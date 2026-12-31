@@ -152,10 +152,11 @@ fun ImportScreen(vm: ShopVm, onClose: () -> Unit) {
                     Text("1. Download the example file and fill in your products, one in each row.", style = MaterialTheme.typography.bodyMedium)
                     Text("Write each category exactly as it is named in this app.", color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
                     SecondaryButton("Download the example file", { if (!openBill(context, "/site/products-example.xlsx")) vm.error.value = "No browser found on this phone." }, Modifier.fillMaxWidth())
+                    Text("Photos: paste a picture on the row of the product, or write a link to it in the Photo column.", color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
                     Text("2. Choose the file here. You first see what will happen.", Modifier.padding(top = Space.s), style = MaterialTheme.typography.bodyMedium)
                     PrimaryButton(if (file == null) "Choose file" else "Choose another file", { pick.launch("*/*") }, Modifier.fillMaxWidth(), busy = busy)
                     ErrorText(error)
-                    Text("The same file with new prices or stock changes your products. Add photos afterwards.", color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
+                    Text("The same file with new prices or stock changes your products.", color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
                 }
             }
             (result ?: check)?.let { r ->
@@ -163,7 +164,8 @@ fun ImportScreen(vm: ShopVm, onClose: () -> Unit) {
                     Panel {
                         val done = result != null
                         Text(if (done) "Finished" else "This will happen", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        AmountRow(if (done) "Added" else "New products", "${r.added}"); AmountRow(if (done) "Changed" else "Products to change", "${r.changed}"); AmountRow("Rows with a mistake", "${r.problems.size}")
+                        AmountRow(if (done) "Added" else "New products", "${r.added}"); AmountRow(if (done) "Changed" else "Products to change", "${r.changed}"); if (r.photos > 0) AmountRow("New photos", "${r.photos}"); AmountRow("Rows with a mistake", "${r.problems.size}")
+                        if (done && r.photos > 0) Text("Photos from links arrive in the next minutes. You get a message when they are ready.", color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
                         if (!done && r.added + r.changed > 0) {
                             if (r.problems.isNotEmpty()) Text("Rows with a mistake are left out. You can correct them and choose the file again.", color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
                             PrimaryButton("Save ${r.added + r.changed} products", { file?.let { f -> vm.importProducts(f, check = false) { result = it } } }, Modifier.fillMaxWidth().padding(top = 8.dp), busy = busy)

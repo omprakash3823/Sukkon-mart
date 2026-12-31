@@ -37,6 +37,7 @@ import kotlinx.serialization.Serializable
     val images: List<String> = emptyList(), val variants: List<Variant> = emptyList(), val returnDays: Int = 0, val reviews: List<Review> = emptyList(), val vendorRating: Double? = null,
     /** Sizes and colours of the same thing share a [groupId]. [options] is how many there are. */
     val groupId: Int = 0, val color: String = "", val brand: String = "", val options: Int = 1, val ratingAvg: Double? = null, val ratingCount: Int = 0,
+    val maxPerCustomer: Int? = null, // in one day
     val here: Boolean = true, // false on the wish list, when it is not sold at this address
 ) {
     /** "Red, UK 8" */
@@ -198,15 +199,17 @@ import kotlinx.serialization.Serializable
     val imageUrl: String? = null, val isActive: Boolean = true, val isBlocked: Boolean = false, val hsn: String = "", val gstBps: Int? = null,
     val manufacturer: String = "", val originCountry: String = "", val shelfLife: String = "", val foodType: String = "", val expiresOn: String? = null,
     val groupId: Int = 0, val color: String = "", val brand: String = "", val images: List<String> = emptyList(), val ratingAvg: Double? = null, val ratingCount: Int = 0,
+    val costPrice: Int? = null, val maxPerCustomer: Int? = null,
 ) { val label get() = listOf(color, unit).filter { it.isNotBlank() }.joinToString(", ") }
 @Serializable data class ProductInput(
     val categoryId: Int, val name: String, val description: String, val unit: String, val mrp: Int, val price: Int, val stock: Int,
     val imageUrl: String?, val isActive: Boolean, val hsn: String, val gstBps: Int?,
     val manufacturer: String, val originCountry: String, val shelfLife: String, val foodType: String, val expiresOn: String, // "" = no date
     val color: String, val brand: String, val images: List<String>, val groupId: Int? = null, // of the product that this is another size of
+    val costPrice: Int?, val maxPerCustomer: Int?, // null empties them
 )
 @Serializable data class ImportProblem(val row: Int, val name: String = "", val message: String)
-@Serializable data class ImportResult(val added: Int, val changed: Int, val problems: List<ImportProblem> = emptyList())
+@Serializable data class ImportResult(val added: Int, val changed: Int, val photos: Int = 0, val problems: List<ImportProblem> = emptyList())
 @Serializable data class Rider(val id: Int, val name: String, val phone: String, val isActive: Boolean, val cash: Int = 0, val openOrders: Int = 0, val delivered: Int = 0, val payPerDelivery: Int = 0, val payDue: Int = 0)
 @Serializable data class RateInput(val payPerDelivery: Int)
 @Serializable data class PayInput(val amount: Int, val note: String)

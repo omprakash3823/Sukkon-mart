@@ -181,6 +181,9 @@ Order states: `awaiting_payment > placed > accepted > packed > out_for_delivery 
 - **Reviews**: only after delivery. The admin can hide one.
 - **Banners** (admin), **WhatsApp support** (number in Settings), **wish list** and **"tell me when it is back"** (needs Firebase for the message).
 - **Excel upload** (app, Products): `.xlsx` or `.csv`, checked before anything is saved. The category names must exist already.
+- **Photos in the Excel file** (`services/photos.ts`): a picture pasted on the product's row, or a link in the **Photo** column. Links are downloaded after the upload, and the shop gets a message when they are done. A shared Google Drive photo must be open to anyone with the link. Links into the server's own network are refused. The same file again does not fetch the same photos again. Up to 25 MB a file and 5 MB a photo; behind nginx set `client_max_body_size 26m`.
+- **Buying price and profit** (`services/profit.ts`): **Buying price** in the app, the admin panel or the Excel file (also as **Rate**). It is frozen on each sale and never sent to customers; you do not see it for other shops. **Profit** in the admin panel shows your own store, without delivery, coupons, wallet and GST.
+- **Limit per customer**: how many of a product one customer may order in one day, over all orders of that day. Cancelled orders do not count.
 
 ## Online payment, SMS codes and cash limits
 
@@ -240,7 +243,7 @@ Not covered yet: sending returns or e-invoices to the portals without a manual u
 backend/
   migrations/          SQL, applied in order at startup
   src/routes/          customer.ts, vendor.ts, admin.ts: validation and HTTP only
-  src/services/        orders.ts (orders, stock, commission, ledgers), invoices.ts (GST bills, TCS), invoicePdf.ts, gstReports.ts, gstFiling.ts (portal files, e-invoices), push.ts (notifications), gateway.ts (Razorpay), phone.ts (SMS codes, cash limits), complaints.ts, crashes.ts, catalog, products, auth, storage, mailer, emails
+  src/services/        orders.ts (orders, stock, commission, ledgers), invoices.ts (GST bills, TCS), invoicePdf.ts, gstReports.ts, gstFiling.ts (portal files, e-invoices), push.ts (notifications), gateway.ts (Razorpay), phone.ts (SMS codes, cash limits), complaints.ts, crashes.ts, photos.ts (photos from Excel), profit.ts, catalog, products, auth, storage, mailer, emails
   src/lib/             money and HTTP helpers
   public/admin/        admin panel (plain ES modules, no build step)
   public/shop/         customer website: app.js (pages), shop.js (buying), account.js, lib.js

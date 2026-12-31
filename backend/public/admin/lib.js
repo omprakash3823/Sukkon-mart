@@ -112,7 +112,7 @@ export function formEl(fields, submitText, onsubmit, cancel) {
   form.addEventListener("submit", async (e) => {
     e.preventDefault(); err.textContent = ""; go.disabled = true;
     try { const out = {}; for (const f of fields) out[f.name] = await read(form, f); await onsubmit(out); }
-    catch (x) { err.textContent = x.message; } finally { go.disabled = false; }
+    catch (x) { err.textContent = x.message; err.scrollIntoView({ block: "center" }); } finally { go.disabled = false; }
   });
   form.values = async () => { const out = {}; for (const f of fields) out[f.name] = await read(form, f); return out; };
   return form;

@@ -6,7 +6,7 @@ import { reviewsOf } from "./reviews.js";
 import { shelves } from "./shelves.js";
 
 export const PRODUCT_COLUMNS = `p.id, p.name, p.description, p.unit, p.mrp, p.price, p.stock, p.image_url,
-  p.group_id, p.color, p.brand, p.rating_avg, p.rating_count,
+  p.group_id, p.color, p.brand, p.rating_avg, p.rating_count, p.max_per_customer,
   (SELECT count(*) FROM products g WHERE g.group_id=p.group_id AND g.is_active AND NOT g.is_blocked AND NOT g.is_deleted) AS options,
   p.category_id, p.vendor_id, v.store_name AS vendor_name, shop_open(v) AS vendor_open,
   CASE WHEN v.is_open AND NOT shop_open(v) THEN to_char(date '2000-01-01' + v.open_time, 'FMHH12:MI AM') END AS opens_at,

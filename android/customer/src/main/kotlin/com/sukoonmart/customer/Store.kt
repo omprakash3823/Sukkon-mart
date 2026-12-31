@@ -34,7 +34,7 @@ class Store private constructor(private val context: Context) {
     val place: StateFlow<DeliverTo?> = _place
 
     fun setQty(product: Product, qty: Int) {
-        _cart.update { if (qty <= 0) it - product.id else it + (product.id to CartLine(product, qty.coerceAtMost(MAX_QTY))) }
+        _cart.update { if (qty <= 0) it - product.id else it + (product.id to CartLine(product, qty.coerceAtMost(product.maxPerCustomer ?: MAX_QTY))) }
         saveCart()
     }
     fun clearCart() { _cart.value = emptyMap(); saveCart() }

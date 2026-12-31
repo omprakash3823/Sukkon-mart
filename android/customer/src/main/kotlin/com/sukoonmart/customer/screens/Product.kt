@@ -91,6 +91,7 @@ fun ProductScreen(nav: NavHostController, vm: ProductVm = viewModel()) {
                         p.stock <= 5 -> Pill("Only ${p.stock} left", Tone.Attention)
                         else -> Pill("In stock", Tone.Good)
                     }
+                    p.maxPerCustomer?.let { Text("Only $it per customer a day", color = Brand.Muted, style = MaterialTheme.typography.bodySmall) }
                     if (p.available) shop.data?.etaMinutes?.let { minutes ->
                         Row(horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.CenterVertically) {
                             Icon(AppIcons.Scooter, null, Modifier.size(20.dp), Brand.Green)

@@ -73,12 +73,20 @@ export async function quote(pincode: string, point: Point | null, lines: CartLin
   const found = new Map((await productsByIds(lines.map((l) => l.productId), shops, t)).map((p) => [p.id, p]));
   // A shop that is closed now can still take an order for a time when it is open.
   const openThen = new Set(slotStart ? (await t.many("SELECT v.id FROM vendors v WHERE v.id = ANY($1) AND shop_open_at(v, $2)", [shops, slotStart])).map((v) => v.id) : []);
+  const buyer = coupon?.userId ?? wallet?.userId, limited = [...found.values()].filter((p) => p.maxPerCustomer).map((p) => p.id);
+  // Several small orders on one day count together. What was cancelled or sent back does not count.
+  const today = new Map(buyer && limited.length ? (await t.many(
+    `SELECT i.product_id, sum(i.qty - i.refunded_qty) AS n FROM order_items i JOIN vendor_orders vo ON vo.id=i.vendor_order_id JOIN orders o ON o.id=vo.order_id
+     WHERE o.user_id=$1 AND i.product_id = ANY($2) AND vo.status NOT IN ('cancelled','refunded') AND (o.created_at AT TIME ZONE 'Asia/Kolkata')::date = (now() AT TIME ZONE 'Asia/Kolkata')::date
+     GROUP BY i.product_id`, [buyer, limited])).map((r) => [r.productId as number, Number(r.n)]) : []);
   const items = lines.map(({ productId, qty }) => {
     const p = found.get(productId), closed = !!p && !p.vendorOpen && !openThen.has(p.vendorId);
     const problem = !p ? "No longer available here"
       : closed && slotStart && p.vendorTakesLater ? "Store is closed at this delivery time"
       : closed ? `Store is closed${p.opensAt ? `, opens at ${p.opensAt}` : ""}`
       : p.stock === 0 ? "Out of stock"
+      : p.maxPerCustomer && qty + (today.get(p.id) ?? 0) > p.maxPerCustomer
+        ? today.get(p.id) ? `Only ${p.maxPerCustomer} per customer a day, you already ordered ${today.get(p.id)}` : `Only ${p.maxPerCustomer} per customer a day`
       : p.stock < qty ? `Only ${p.stock} left` : null;
     return { productId, qty, product: p ?? null, lineTotal: p ? p.price * qty : 0, problem, later: closed && p.vendorTakesLater && p.stock >= qty };
   });
@@ -173,7 +181,8 @@ export async function placeOrder(userId: number, o: {
       for (const l of lines) {
         const p = l.product as Row;
         await t.run(
-          `INSERT INTO order_items (vendor_order_id, product_id, name, unit, image_url, mrp, price, qty, line_total) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+          `INSERT INTO order_items (vendor_order_id, product_id, name, unit, image_url, mrp, price, qty, line_total, cost_price)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,(SELECT cost_price FROM products WHERE id=$2))`,
           [vo.id, p.id, p.name, optionLabel(p), p.imageUrl, p.mrp, p.price, l.qty, l.lineTotal]);
         const { stock } = (await t.one("UPDATE products SET stock = stock - $2 WHERE id=$1 RETURNING stock", [p.id, l.qty]))!;
         if (stock <= LOW_STOCK && (stock === 0 || p.stock > LOW_STOCK)) // once when it gets low, and once when it is gone
@@ -601,6 +610,7 @@ export async function loadOrders(where: string, params: unknown[], opts: { limit
   return rows.map((o) => {
     const { idempotencyKey: _k, codeEnabled: _c, returnDays: _r, ...order } = o;
     const vos: Row[] = o.vendorOrders.map((vo: Row) => {
+      for (const i of vo.items ?? []) delete i.costPrice; // what the shop paid is nobody else's business
       if (opts.audience === "admin") return vo;
       const seen = Object.fromEntries(Object.entries(vo).filter(([k]) => !/commission|earning|^net|CodeTries|^pickup|^handed|^atShop/i.test(k))); // between you and the shop
       seen.events = (vo.events ?? []).filter((e: Row) => !/^(rider_|arrival_)/.test(e.status)); // how the shop got its delivery person

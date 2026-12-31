@@ -11,7 +11,7 @@ const off = (p) => (p.mrp > p.price ? Math.floor(((p.mrp - p.price) * 100) / p.m
 
 /** ADD, or − 2 +. Follows the cart by itself. */
 function qty(p, onchange) {
-  const el = div("qty"), max = canBuy(p) ? Math.min(p.stock, 50) : 0;
+  const el = div("qty"), max = canBuy(p) ? Math.min(p.stock, p.maxPerCustomer ?? 50) : 0;
   const draw = () => {
     const n = store.qty(p.id), set = (v) => { store.setQty(p, v); draw(); onchange?.(); };
     el.replaceChildren(...(n ? [h("button", { type: "button", "aria-label": `Remove one ${p.name}`, onclick: () => set(n - 1) }, "−"), h("b", { "aria-live": "polite" }, n), h("button", { type: "button", "aria-label": `Add one more ${p.name}`, disabled: n >= max, onclick: () => set(n + 1) }, "+")]
@@ -106,6 +106,7 @@ export async function productPage({ id }) {
       p.stock === 0 ? [h("p", { className: "bad" }, "Out of stock"), button(waiting ? "We will tell you when it is back" : "Tell me when it is back", async () => { needLogin(); store.marks = waiting ? await api.del(`/stock-alerts/${p.id}`) : await api.put(`/stock-alerts/${p.id}`); refresh(); })]
         : !p.vendorOpen ? [h("p", { className: "bad" }, p.opensAt ? `Store is closed, opens at ${p.opensAt}` : "Store is closed right now"), p.vendorTakesLater && h("p", { className: "good" }, "You can order now and choose a later delivery time in the cart.")]
           : h("p", { className: p.stock <= 5 ? "warn" : "good" }, p.stock <= 5 ? `Only ${p.stock} left` : "In stock"),
+      p.maxPerCustomer && muted(`Only ${p.maxPerCustomer} per customer a day`),
       p.variants?.length > 1 && div("variants", p.variants.map((v) => h("a", { href: `#/product/${v.id}`, "aria-current": v.id === p.id ? "true" : null, className: v.stock ? "" : "gone" }, label(v), h("small", {}, rs(v.price))))),
       panel(muted("Sold by"), h("b", {}, p.vendorName)),
       p.description && h("p", { className: "text" }, p.description),

@@ -10,8 +10,8 @@ import { badRequest, notFound } from "../lib/http.js";
 // Photos are kept in PostgreSQL. To move to S3/R2 when they outgrow it, only this file changes.
 export const imageUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1 } }).single("image");
 
-/** An Excel or CSV file with products. It is read once and not kept. */
-export const sheetUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1 } }).single("file");
+/** An Excel or CSV file with products. It is read once and not kept. It may carry photos, so it can be larger than one photo. */
+export const sheetUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024, files: 1 } }).single("file");
 
 /** Trust the file's bytes, not its claimed type. */
 function extensionOf(b: Buffer): string {
@@ -22,8 +22,11 @@ function extensionOf(b: Buffer): string {
 }
 async function save(isPublic: boolean, file: Express.Multer.File | undefined): Promise<string> {
   if (!file) throw badRequest("no_image", "Please choose an image");
-  const name = randomUUID() + extensionOf(file.buffer);
-  await pool.query("INSERT INTO files (name, is_public, data) VALUES ($1,$2,$3)", [name, isPublic, file.buffer]);
+  return saveBytes(isPublic, file.buffer);
+}
+export async function saveBytes(isPublic: boolean, data: Buffer): Promise<string> {
+  const name = randomUUID() + extensionOf(data);
+  await pool.query("INSERT INTO files (name, is_public, data) VALUES ($1,$2,$3)", [name, isPublic, data]);
   return name;
 }
 export const savePublicImage = async (file?: Express.Multer.File) => `/uploads/${await save(true, file)}`;

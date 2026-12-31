@@ -12,6 +12,7 @@ const base = z.object({
   manufacturer: z.string().trim().max(300).optional(), originCountry: z.string().trim().max(60).optional(), shelfLife: z.string().trim().max(80).optional(), foodType: z.enum(["", "veg", "nonveg"]).optional(),
   expiresOn: z.union([z.literal(""), f.day], { error: "Enter a valid use-by date" }).optional(), // "" = none
   color: z.string().trim().max(40).optional(), brand: z.string().trim().max(60).optional(), images: z.array(z.string().regex(/^\/(uploads|seed)\/[\w.\-]+$/, "Invalid image")).max(6, "Add at most 6 more photos").optional(),
+  costPrice: f.paise.nullish(), maxPerCustomer: z.number().int().min(1, "The limit must be at least 1").max(50, "The limit can be at most 50").nullish(), // null = empty
 });
 export const productBody = base.refine((p) => p.price <= p.mrp, "Selling price cannot be more than MRP");
 
@@ -22,8 +23,10 @@ export type ProductBody = z.infer<typeof productBody>;
 const values = (p: ProductBody) =>
   [p.categoryId, p.name, p.description, p.unit, p.mrp, p.price, p.stock, p.imageUrl ?? null, p.isActive, p.hsn ?? null, p.gstBps ?? null,
     p.manufacturer ?? null, p.originCountry ?? null, p.shelfLife ?? null, p.foodType ?? null, p.expiresOn ?? null, p.color ?? null, p.brand ?? null, p.images ?? null];
+/** Left out keeps what is saved, null empties it. */
+const mine = (p: ProductBody) => [p.costPrice !== undefined, p.costPrice ?? null, p.maxPerCustomer !== undefined, p.maxPerCustomer ?? null];
 export const VENDOR_PRODUCT = `id, vendor_id, category_id, name, description, unit, mrp, price, stock, image_url, is_active, is_blocked, hsn, gst_bps,
-  manufacturer, origin_country, shelf_life, food_type, to_char(expires_on, 'YYYY-MM-DD') AS expires_on, group_id, color, brand, images, rating_avg, rating_count`;
+  manufacturer, origin_country, shelf_life, food_type, to_char(expires_on, 'YYYY-MM-DD') AS expires_on, group_id, color, brand, images, rating_avg, rating_count, cost_price, max_per_customer`;
 /** Selling food without an FSSAI number is not allowed, so it is asked for when a food product is saved. */
 async function assertCategory(id: number, vendorId: number) {
   const c = await db.one("SELECT c.is_food, v.fssai FROM categories c CROSS JOIN vendors v WHERE c.id=$1 AND v.id=$2", [id, vendorId]);
@@ -60,9 +63,9 @@ export async function createProduct(vendorId: number, p: ProductBody & { groupId
       await assertNewOption(t, first.groupId, p, 0);
     }
     const row = (await t.one(
-      `INSERT INTO products (category_id, name, description, unit, mrp, price, stock, image_url, is_active, hsn, gst_bps, manufacturer, origin_country, shelf_life, food_type, expires_on, color, brand, images, vendor_id, group_id, rating_avg, rating_count)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,coalesce($10,''),$11,coalesce($12,''),coalesce($13,''),coalesce($14,''),coalesce($15,''),nullif($16,'')::date,coalesce($17,''),coalesce($18,''),coalesce($19::text[],'{}'),$20,$21,$22,coalesce($23,0)) RETURNING ${VENDOR_PRODUCT}`,
-      [...values(p), vendorId, first?.groupId ?? null, first?.ratingAvg ?? null, first?.ratingCount ?? null]))!;
+      `INSERT INTO products (category_id, name, description, unit, mrp, price, stock, image_url, is_active, hsn, gst_bps, manufacturer, origin_country, shelf_life, food_type, expires_on, color, brand, images, vendor_id, group_id, rating_avg, rating_count, cost_price, max_per_customer)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,coalesce($10,''),$11,coalesce($12,''),coalesce($13,''),coalesce($14,''),coalesce($15,''),nullif($16,'')::date,coalesce($17,''),coalesce($18,''),coalesce($19::text[],'{}'),$20,$21,$22,coalesce($23,0),$24,$25) RETURNING ${VENDOR_PRODUCT}`,
+      [...values(p), vendorId, first?.groupId ?? null, first?.ratingAvg ?? null, first?.ratingCount ?? null, p.costPrice ?? null, p.maxPerCustomer ?? null]))!;
     if (first) await shareDetails(t, row.id, row.groupId);
     return row;
   });
@@ -79,8 +82,9 @@ export async function updateProduct(id: number, vendorId: number | null, p: Prod
     const row = await t.one(
       `UPDATE products SET category_id=$1, name=$2, description=$3, unit=$4, mrp=$5, price=$6, stock=$7, image_url=$8, is_active=$9, hsn=coalesce($10,hsn), gst_bps=coalesce($11,gst_bps),
          manufacturer=coalesce($12,manufacturer), origin_country=coalesce($13,origin_country), shelf_life=coalesce($14,shelf_life), food_type=coalesce($15,food_type),
-         expires_on=CASE WHEN $16::text IS NULL THEN expires_on ELSE nullif($16,'')::date END, color=coalesce($17,color), brand=coalesce($18,brand), images=coalesce($19::text[],images), updated_at=now()
-       WHERE id=$20 AND ($21::int IS NULL OR vendor_id=$21) AND NOT is_deleted RETURNING ${VENDOR_PRODUCT}`, [...values(p), id, vendorId]);
+         expires_on=CASE WHEN $16::text IS NULL THEN expires_on ELSE nullif($16,'')::date END, color=coalesce($17,color), brand=coalesce($18,brand), images=coalesce($19::text[],images),
+         cost_price=CASE WHEN $22 THEN $23::int ELSE cost_price END, max_per_customer=CASE WHEN $24 THEN $25::int ELSE max_per_customer END, updated_at=now()
+       WHERE id=$20 AND ($21::int IS NULL OR vendor_id=$21) AND NOT is_deleted RETURNING ${VENDOR_PRODUCT}`, [...values(p), id, vendorId, ...mine(p)]);
     if (!row) throw notFound("Product");
     await shareDetails(t, id, old.groupId);
     return row;

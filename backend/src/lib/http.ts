@@ -51,7 +51,7 @@ export function errorHandler(err: any, _req: Request, res: Response, next: NextF
   if (err instanceof ApiError) return send(err.status, err.code, err.message);
   if (err instanceof z.ZodError) return send(400, "validation", err.issues[0]?.message ?? "Invalid input");
   if (err instanceof multer.MulterError)
-    return send(400, "upload", err.code === "LIMIT_FILE_SIZE" ? "Image must be under 5 MB" : "Upload failed");
+    return send(400, "upload", err.code === "LIMIT_FILE_SIZE" ? (err.field === "file" ? "The file must be under 25 MB" : "Image must be under 5 MB") : "Upload failed");
   if (err?.type === "entity.parse.failed") return send(400, "bad_json", "Malformed request");
   if (err?.type === "entity.too.large") return send(413, "too_large", "Request is too large");
   if (err?.code === "23505") return send(409, "duplicate", "That already exists");

@@ -27,10 +27,11 @@ const done = (msg, ...after) => async () => { toast(msg); for (const f of after)
 const stateField = async (value, auto) => ({ name: "stateCode", label: "State", type: "select", value: value ?? "", options: [["", auto], ...(await api.get("/states")).map(([c, n]) => [c, `${n} (${c})`])] });
 
 /* ---------- dashboard ---------- */
-function salesChart(daily) {
-  const W = 760, H = 190, base = 160, max = Math.max(...daily.map((d) => d.sales), 1), step = W / daily.length, ns = "http://www.w3.org/2000/svg";
+function salesChart(all) {
+  const small = matchMedia("(max-width:800px)").matches, daily = small ? all.slice(-7) : all; // 14 bars are too thin to read on a phone
+  const W = small ? 380 : 760, H = 190, base = 160, max = Math.max(...daily.map((d) => d.sales), 1), step = W / daily.length, ns = "http://www.w3.org/2000/svg";
   const s = (tag, a, text) => { const e = document.createElementNS(ns, tag); for (const k in a) e.setAttribute(k, a[k]); if (text != null) e.textContent = text; return e; };
-  const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart", role: "img", "aria-label": "Delivered sales for the last 14 days" });
+  const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart", role: "img", "aria-label": `Delivered sales for the last ${daily.length} days` });
   svg.append(s("line", { x1: 0, x2: W, y1: base, y2: base, stroke: "#dfe6da" }));
   daily.forEach((d, i) => {
     const tall = (d.sales / max) * 130, x = i * step + step / 2;
@@ -43,11 +44,24 @@ function salesChart(daily) {
 }
 async function dashboard() {
   const d = await api.get("/dashboard"), stat = (t, v, c = "") => h("div", { className: `stat ${c}` }, h("span", {}, t), h("b", {}, v));
-  if (me.role === "orders") return [head("Dashboard"), h("div", { className: "stats" }, stat("Orders today", d.ordersToday), stat("Open orders", d.openOrders), stat("Not accepted in time", d.lateOrders), stat("Came back undelivered", d.notDelivered), stat("Problems to answer", d.problemsOpen), stat("Returns open", d.returnsOpen))];
+  const mine = myPages(), todo = (t, v, page) => mine[page] ? h("a", { href: `#${page}`, className: `stat ${v ? "due" : ""}` }, h("span", {}, t), h("b", {}, v)) : stat(t, v);
+  if (me.role === "orders") return [head("Dashboard"), h("div", { className: "stats work" }, stat("Orders today", d.ordersToday), stat("Open orders", d.openOrders), todo("Not accepted in time", d.lateOrders, "orders"), todo("Came back undelivered", d.notDelivered, "orders"), todo("Problems to answer", d.problemsOpen, "problems"), todo("Returns open", d.returnsOpen, "returns"))];
   return [head("Dashboard"),
     h("div", { className: "stats" }, stat("My commission", inr(d.commission), "hero"), stat("Total sales (delivered)", inr(d.totalSales)), stat("My store sales", inr(d.ownStoreSales)), stat("Vendor earnings", inr(d.vendorEarnings)), stat("Delivery fees", inr(d.deliveryFees)), stat("Long-distance charges", inr(d.rangeFees)), stat("Paid for coupons", inr(d.couponCost)), stat("Paid from wallets", inr(d.walletCost)), stat("Still in wallets", inr(d.walletOpen))),
-    h("div", { className: "card" }, h("h2", {}, "Delivered sales, last 14 days"), salesChart(d.daily)),
-    h("div", { className: "stats" }, stat("Orders today", d.ordersToday), stat("Open orders", d.openOrders), stat("Not accepted in time", d.lateOrders), stat("Came back undelivered", d.notDelivered), stat("Payments to verify", d.paymentsToVerify), stat("Refunds pending", d.refundsPending), stat("Problems to answer", d.problemsOpen), stat("Returns open", d.returnsOpen), stat("Vendors to approve", d.vendorsPending), stat("Long-distance requests", d.rangesPending), stat("Customers", d.customers))];
+    h("div", { className: "card" }, h("h2", {}, `Delivered sales, last ${matchMedia("(max-width:800px)").matches ? 7 : 14} days`), salesChart(d.daily)),
+    h("div", { className: "stats work" }, stat("Orders today", d.ordersToday), stat("Open orders", d.openOrders), todo("Not accepted in time", d.lateOrders, "orders"), todo("Came back undelivered", d.notDelivered, "orders"), todo("Payments to verify", d.paymentsToVerify, "payments"), todo("Refunds pending", d.refundsPending, "refunds"), todo("Problems to answer", d.problemsOpen, "problems"), todo("Returns open", d.returnsOpen, "returns"), todo("Vendors to approve", d.vendorsPending, "vendors"), todo("Long-distance requests", d.rangesPending, "ranges"), stat("Customers", d.customers))];
+}
+
+/* ---------- profit on the goods of my own store ---------- */
+let profitDays = 30;
+async function profit(reload) {
+  const r = await api.get(`/profit?days=${profitDays}`), stat = (t, v, c = "") => h("div", { className: `stat ${c}` }, h("span", {}, t), h("b", {}, v));
+  return [head("Profit", h("select", { "aria-label": "Period", onchange: (e) => { profitDays = Number(e.target.value); reload(); } }, [[1, "Today"], [7, "Last 7 days"], [30, "Last 30 days"], [90, "Last 90 days"], [365, "Last 365 days"]].map(([v, t]) => h("option", { value: v, selected: v === profitDays }, t)))),
+    h("div", { className: "stats" }, stat("Profit on goods", inr(r.profit), "hero"), stat("Sales", inr(r.sales)), stat("Paid for these goods", inr(r.cost)), stat("Profit share", r.sales ? `${Math.round((r.profit * 1000) / r.sales) / 10}%` : "–")),
+    h("p", { className: "muted" }, "My store only: delivered and not refunded. Delivery, coupons, wallet and GST are not taken into account."),
+    r.missing > 0 && h("p", { className: "note" }, `${r.missing} product${r.missing === 1 ? " has" : "s have"} no buying price yet.${r.unknownSales ? ` Sales of ${inr(r.unknownSales)} are left out of the numbers above.` : ""} Add it under Products, or in the Excel file.`),
+    table([["Product", (i) => [h("b", {}, i.name), h("small", {}, i.unit)]], ["Sold", (i) => i.qty, true], ["Sales", (i) => inr(i.sales), true], ["Paid", (i) => i.cost == null ? "Not known" : inr(i.cost), true],
+      ["Profit", (i) => i.profit == null ? "" : h("b", { className: i.profit < 0 ? "loss" : "gain" }, `${inr(i.profit)} (${Math.round((i.profit * 100) / i.sales)}%)`), true]], r.items, "Nothing was delivered in this time")].filter(Boolean);
 }
 
 /** Refund everything that is left, or only some items. The bill, commission, GST and TCS are corrected by the server. */
@@ -267,11 +281,13 @@ const products = list({
   title: "Products", path: "/products", search: "Product or shop",
   render: (rows, draw) => table([
     ["", (p) => p.imageUrl && h("img", { src: p.imageUrl, alt: "" })], ["Product", (p) => [h("b", {}, p.name), h("small", {}, `${[p.brand, p.color, p.unit, p.categoryName].filter(Boolean).join(" · ")} · #${p.id}`)]], ["Shop", (p) => p.storeName],
-    ["Status", (p) => p.isBlocked ? pill("blocked") : p.expiresOn && p.expiresOn < new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10) ? pill("hidden", "Expired") : p.isActive ? pill("active") : pill("hidden")], ["Price", (p) => [inr(p.price), p.price < p.mrp && h("small", {}, `MRP ${inr(p.mrp)}`)], true], ["GST", (p) => p.gstBps == null ? "Not set" : [pct(p.gstBps), h("small", {}, p.hsn && `HSN ${p.hsn}`)], true], ["Stock", (p) => p.stock, true],
+    ["Status", (p) => p.isBlocked ? pill("blocked") : p.expiresOn && p.expiresOn < new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10) ? pill("hidden", "Expired") : p.isActive ? pill("active") : pill("hidden")], ["Price", (p) => [inr(p.price), p.price < p.mrp && h("small", {}, `MRP ${inr(p.mrp)}`)], true], ["Profit each", (p) => p.costPrice === undefined ? "" : p.costPrice === null ? h("small", {}, "No buying price") : [h("b", { className: p.price < p.costPrice ? "loss" : "gain" }, inr(p.price - p.costPrice)), h("small", {}, `Paid ${inr(p.costPrice)}`)], true], ["GST", (p) => p.gstBps == null ? "Not set" : [pct(p.gstBps), h("small", {}, p.hsn && `HSN ${p.hsn}`)], true], ["Stock", (p) => [p.stock, p.maxPerCustomer && h("small", {}, `${p.maxPerCustomer} per customer a day`)], true],
     ["", (p) => actions(
       button("Edit", async () => { const cats = await api.get("/categories"), { gstRates } = await api.get("/settings"); formDialog(`Edit ${p.name}`, [
         { name: "name", label: "Name", value: p.name, required: true }, { name: "categoryId", label: "Category", type: "select", numeric: true, value: p.categoryId, options: cats.map((c) => [c.id, c.name]) }, { name: "unit", label: "Unit / size", value: p.unit, required: true }, { name: "color", label: "Colour", value: p.color }, { name: "brand", label: "Brand", value: p.brand, help: "Name, category, brand, description and GST are changed on all sizes of this product." },
-        { name: "mrp", label: "MRP (₹)", type: "money", value: p.mrp, required: true }, { name: "price", label: "Selling price (₹)", type: "money", value: p.price, required: true }, { name: "stock", label: "Stock", type: "number", value: p.stock, required: true },
+        { name: "mrp", label: "MRP (₹)", type: "money", value: p.mrp, required: true }, { name: "price", label: "Selling price (₹)", type: "money", value: p.price, required: true },
+        ...(p.costPrice === undefined ? [] : [{ name: "costPrice", label: "Buying price (₹)", type: "money", value: p.costPrice, help: "What you pay for one. Customers never see it; it shows your profit." }]),
+        { name: "stock", label: "Stock", type: "number", value: p.stock, required: true }, { name: "maxPerCustomer", label: "Limit per customer and day", type: "number", value: p.maxPerCustomer, max: 50, help: "For offers. Leave empty for no limit." },
         { name: "hsn", label: "HSN code", value: p.hsn, help: "4, 6 or 8 digits" }, { name: "gstBps", label: "GST rate (the price includes it)", type: "select", value: p.gstBps ?? "", options: [["", "Not set"], ...[...new Set([...gstRates, ...(p.gstBps == null ? [] : [p.gstBps])])].map((r) => [r, pct(r)])] },
         { name: "description", label: "Description", type: "textarea", value: p.description },
         { name: "manufacturer", label: "Maker, packer or importer, with address", type: "textarea", value: p.manufacturer, help: "From the pack. Shown to customers." }, { name: "originCountry", label: "Country of origin", value: p.originCountry }, { name: "shelfLife", label: "Best before", value: p.shelfLife, placeholder: "6 months from packing" },
@@ -626,6 +642,9 @@ const log = async (reload) => {
   })(reload);
 };
 
-export const pages = { dashboard: ["Dashboard", dashboard], orders: ["Orders", orders, "lateOrders"], payments: ["Payments", payments, "paymentsToVerify"], refunds: ["Refunds", refunds, "refundsPending"], problems: ["Problems", problems, "problemsOpen"], returns: ["Returns", returns, "returnsOpen"], riders: ["Delivery people", riders], vendors: ["Vendors", vendors, "vendorsPending"], ranges: ["Long distance", ranges, "rangesPending"], products: ["Products", products], categories: ["Categories", categories], areas: ["Delivery areas", areas], slots: ["Delivery times", slots], coupons: ["Coupons", coupons], banners: ["Banners", banners], messages: ["Messages", messages], reviews: ["Reviews", reviews], gst: ["GST reports", gst], customers: ["Customers", customers], email: ["Email", email], push: ["Notification setup", push], connect: ["Payment, SMS & maps", connect], crashes: ["App crashes", crashes], settings: ["Settings", settings], staff: ["Staff", staff], log: ["Change record", log], password: ["My password", myPassword] };
+export const pages = { dashboard: ["Dashboard", dashboard], profit: ["Profit", profit], orders: ["Orders", orders, "lateOrders"], payments: ["Payments", payments, "paymentsToVerify"], refunds: ["Refunds", refunds, "refundsPending"], problems: ["Problems", problems, "problemsOpen"], returns: ["Returns", returns, "returnsOpen"], riders: ["Delivery people", riders], vendors: ["Vendors", vendors, "vendorsPending"], ranges: ["Long distance", ranges, "rangesPending"], products: ["Products", products], categories: ["Categories", categories], areas: ["Delivery areas", areas], slots: ["Delivery times", slots], coupons: ["Coupons", coupons], banners: ["Banners", banners], messages: ["Messages", messages], reviews: ["Reviews", reviews], gst: ["GST reports", gst], customers: ["Customers", customers], email: ["Email", email], push: ["Notification setup", push], connect: ["Payment, SMS & maps", connect], crashes: ["App crashes", crashes], settings: ["Settings", settings], staff: ["Staff", staff], log: ["Change record", log], password: ["My password", myPassword] };
 const FOR = { orders: ["dashboard", "orders", "problems", "returns", "riders", "banners", "reviews", "products", "categories", "customers", "password"], accounts: ["dashboard", "orders", "payments", "refunds", "problems", "returns", "riders", "vendors", "gst", "password"] };
+/** The menu in groups, so that a page is found quickly. */
+export const GROUPS = [["Every day", ["dashboard", "orders", "payments", "refunds", "problems", "returns"]], ["Goods", ["products", "categories", "reviews"]], ["Shops and delivery", ["vendors", "riders", "areas", "slots", "ranges"]],
+  ["Customers and offers", ["customers", "coupons", "banners", "messages"]], ["Money", ["profit", "gst"]], ["Setup", ["settings", "connect", "email", "push", "staff", "log", "crashes", "password"]]];
 export const myPages = () => Object.fromEntries(Object.entries(pages).filter(([k]) => me.role === "owner" || FOR[me.role]?.includes(k)));

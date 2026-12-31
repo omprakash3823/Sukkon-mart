@@ -126,7 +126,7 @@ export const api = {
 export const store = {
   cart: new Map((read("cart") ?? []).map((l) => [l.product.id, l])), place: read("place"), marks: { wished: [], waiting: [] }, listeners: new Set(),
   qty(id) { return this.cart.get(id)?.qty ?? 0; },
-  setQty(product, qty) { qty > 0 ? this.cart.set(product.id, { product, qty: Math.min(qty, 50) }) : this.cart.delete(product.id); this.save(); },
+  setQty(product, qty) { qty > 0 ? this.cart.set(product.id, { product, qty: Math.min(qty, product.maxPerCustomer ?? 50) }) : this.cart.delete(product.id); this.save(); },
   clearCart() { this.cart.clear(); this.save(); },
   save() { write("cart", [...this.cart.values()]); this.listeners.forEach((f) => f()); },
   setPlace(p) { this.place = p; write("place", p); },

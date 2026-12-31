@@ -47,7 +47,7 @@ fun CartQty(product: Product, modifier: Modifier = Modifier, height: androidx.co
     val context = LocalContext.current
     val store = remember { Store.get(context) }
     val cart by store.cart.collectAsStateWithLifecycle()
-    QtyButton(cart[product.id]?.qty ?: 0, if (product.available) min(product.stock, Store.MAX_QTY) else 0, { store.setQty(product, it) }, modifier, height, product.name, whyNot(product))
+    QtyButton(cart[product.id]?.qty ?: 0, if (product.available) min(product.stock, product.maxPerCustomer ?: Store.MAX_QTY) else 0, { store.setQty(product, it) }, modifier, height, product.name, whyNot(product))
 }
 
 @Composable

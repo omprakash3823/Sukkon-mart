@@ -75,7 +75,7 @@ class ShopVm(app: Application) : AndroidViewModel(app) {
     /** What the chosen file would do. Null until it was checked. */
     val importCheck = MutableStateFlow<ImportResult?>(null)
     fun importProducts(file: Uri, check: Boolean, onDone: (ImportResult) -> Unit = {}) = action {
-        val part = filePart(getApplication(), file) ?: run { error.value = "That file couldn't be opened, or it is larger than 5 MB."; return@action }
+        val part = filePart(getApplication(), file) ?: run { error.value = "That file couldn't be opened, or it is larger than 25 MB."; return@action }
         val r = api.importProducts(check, part)
         if (check) importCheck.value = r else { products.refresh(); importCheck.value = null; onDone(r) }
     }

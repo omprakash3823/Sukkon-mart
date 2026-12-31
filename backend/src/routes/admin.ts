@@ -23,6 +23,7 @@ import { adjustWallet } from "../services/wallet.js";
 import { flushPush, notify, pushStatus, savePush, testPush } from "../services/push.js";
 import { addStaff, changeOwnPassword, editStaff, logList, newStaff, recordChanges, requireRole, resetStaffPassword, staffList, updateStaff } from "../services/staff.js";
 import { legalBody, missing, saveLegal } from "../services/legal.js";
+import { profitReport } from "../services/profit.js";
 import { deleteProduct, productBody, updateProduct } from "../services/products.js";
 import { declineBody, declineReturn, finishReplacement, moveReturn, refundReturn, returnList, returnPhoto } from "../services/returns.js";
 import { hideReview, reviewList } from "../services/reviews.js";
@@ -236,11 +237,22 @@ admin.post("/ranges/:id/stop", async (req, res) => {
 /* ---------- products & categories ---------- */
 admin.get("/products", async (req, res) => {
   const { q, page } = listQuery.parse(req.query);
-  res.json(paged(await db.many(
-    `SELECT p.*, to_char(p.expires_on, 'YYYY-MM-DD') AS expires_on, v.store_name, c.name AS category_name FROM products p JOIN vendors v ON v.id=p.vendor_id JOIN categories c ON c.id=p.category_id
-     WHERE NOT p.is_deleted AND (p.name ILIKE $1 OR v.store_name ILIKE $1) ORDER BY p.id DESC LIMIT ${LIMIT + 1} OFFSET $2`, [like(q), (page - 1) * LIMIT])));
+  res.json(paged((await db.many(
+    `SELECT p.*, to_char(p.expires_on, 'YYYY-MM-DD') AS expires_on, v.store_name, v.is_platform_store AS own, c.name AS category_name FROM products p JOIN vendors v ON v.id=p.vendor_id JOIN categories c ON c.id=p.category_id
+     WHERE NOT p.is_deleted AND (p.name ILIKE $1 OR v.store_name ILIKE $1) ORDER BY p.id DESC LIMIT ${LIMIT + 1} OFFSET $2`, [like(q), (page - 1) * LIMIT])).map(({ photoSource: _s, costPrice, own, ...p }) => (own && res.locals.admin.role !== "orders" ? { ...p, costPrice } : p))));
 });
-admin.put("/products/:id", async (req, res) => { res.json(await updateProduct(idParam(req), null, productBody.parse(req.body))); });
+/** What a shop pays for its goods stays with the shop. For your own store the owner sees and changes it. */
+admin.put("/products/:id", async (req, res) => {
+  const id = idParam(req), body = productBody.parse(req.body);
+  const own = res.locals.admin.role !== "orders" && (await db.one("SELECT v.is_platform_store AS own FROM products p JOIN vendors v ON v.id=p.vendor_id WHERE p.id=$1", [id]))?.own;
+  const { costPrice, ...saved } = await updateProduct(id, null, own ? body : { ...body, costPrice: undefined });
+  res.json(own ? { ...saved, costPrice } : saved);
+});
+/** Profit on the goods of your own store. */
+admin.get("/profit", async (req, res) => {
+  const { days } = z.object({ days: z.coerce.number().int().min(1).max(366).default(30) }).parse(req.query);
+  res.json(await profitReport((await db.one("SELECT id FROM vendors WHERE is_platform_store"))!.id, days));
+});
 admin.post("/products/:id/block", async (req, res) => {
   const { blocked } = z.object({ blocked: z.boolean() }).parse(req.body);
   mustChange(await db.run("UPDATE products SET is_blocked=$2 WHERE id=$1", [idParam(req), blocked]), "Product");
