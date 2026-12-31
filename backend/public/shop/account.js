@@ -101,7 +101,7 @@ export async function addressPage({ id }) {
 /* ---------- orders ---------- */
 const STATUS = { awaiting_payment: "Waiting for payment", placed: "Order placed", accepted: "Accepted by store", packed: "Packed", out_for_delivery: "Out for delivery", delivered: "Delivered", cancelled: "Cancelled", refunded: "Refunded" };
 const STEPS = ["placed", "accepted", "packed", "out_for_delivery", "delivered"];
-const PROBLEMS = { missing: "Something is missing", wrong: "Wrong product", damaged: "Damaged or spoiled", expired: "Past its use-by date", late: "Late or not delivered", other: "Something else" };
+const PROBLEMS = { missing: "Something is missing", wrong: "Wrong product", damaged: "Damaged or spoiled", expired: "Past its use-by date", late: "Late or not delivered", payment: "Problem with the payment", other: "Something else" };
 const FAILED = { not_home: "Nobody was at the address", refused: "The customer refused it", address: "The address could not be found", other: "Something else" };
 const RETURNS = { requested: "Waiting for an answer", approved: "Approved, will be collected", collected: "Collected", declined: "Not accepted", withdrawn: "Taken back" };
 const isOpen = (o) => !["delivered", "cancelled", "refunded"].includes(o.status);

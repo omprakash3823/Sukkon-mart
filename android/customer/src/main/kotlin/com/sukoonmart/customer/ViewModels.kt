@@ -11,7 +11,6 @@ import com.sukoonmart.core.data.Pager
 import com.sukoonmart.core.data.imagePart
 import com.sukoonmart.core.net.*
 import com.sukoonmart.core.sukoon
-import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.*
@@ -41,6 +40,10 @@ abstract class BaseVm(app: Application) : AndroidViewModel(app) {
         onDone(r.missing)
     }
     protected val place get() = store.place.value
+    private val token = app.sukoon.session.token
+    protected val loggedIn get() = token.value != null
+    /** Now or as soon as someone logs in: what belongs to an account. */
+    protected fun whenLoggedIn(block: () -> Unit) { viewModelScope.launch { token.filterNotNull().collect { block() } } }
     protected fun pincode() = store.place.value?.pincode ?: "000000"
 }
 
@@ -57,6 +60,8 @@ class LocationVm(app: Application) : BaseVm(app) {
 class HomeVm(app: Application) : BaseVm(app) {
     val home = Loader(viewModelScope) { api.home(pincode(), place?.lat, place?.lng) }
     init { viewModelScope.launch { store.place.filterNotNull().distinctUntilChangedBy { Triple(it.pincode, it.lat, it.lng) }.collect { home.reset(); home.refresh() } } }
+    // Someone who logs in also gets what they bought before.
+    init { viewModelScope.launch { app.sukoon.session.token.drop(1).filterNotNull().collect { home.refresh() } } }
 }
 
 /** How a list of products is sorted and narrowed down. Prices are in paise. */
@@ -67,9 +72,9 @@ data class Filters(val sort: String = "relevance", val brand: String? = null, va
 abstract class ProductListVm(app: Application) : BaseVm(app) {
     val filters = MutableStateFlow(Filters())
     val brands = MutableStateFlow(emptyList<String>())
-    protected suspend fun fetch(page: Int, categoryId: Int? = null, q: String? = null): Page<Product> {
+    protected suspend fun fetch(page: Int, categoryId: Int? = null, q: String? = null, vendorId: Int? = null): Page<Product> {
         val f = filters.value
-        return api.products(pincode(), categoryId, q, page, place?.lat, place?.lng, f.sort, f.brand, f.minPrice, f.maxPrice, f.minDiscount, f.inStock.takeIf { it }).also { if (page == 1) brands.value = it.brands }
+        return api.products(pincode(), categoryId, q, page, place?.lat, place?.lng, f.sort, f.brand, f.minPrice, f.maxPrice, f.minDiscount, f.inStock.takeIf { it }, vendorId).also { if (page == 1) brands.value = it.brands }
     }
     abstract val products: Pager<Product>
     fun filter(f: Filters) { if (f != filters.value) { filters.value = f; products.refresh(clear = true) } }
@@ -98,13 +103,37 @@ class ProductVm(app: Application, state: SavedStateHandle) : BaseVm(app) {
     val id = MutableStateFlow(state.get<Int>("id")!!)
     val product = Loader(viewModelScope) { api.product(id.value) }.also { it.refresh() }
     val similar = Loader(viewModelScope) { api.similar(id.value, pincode(), place?.lat, place?.lng) }.also { it.refresh() }
-    val mine = Loader(viewModelScope) { api.myReview(id.value) }.also { it.refresh() }
+    val together = Loader(viewModelScope) { api.together(id.value, pincode(), place?.lat, place?.lng) }.also { it.refresh() }
+    /** The shop, and whether it comes to this address. */
+    val shop = Loader(viewModelScope) { api.store(product.state.mapNotNull { it.data }.first().vendorId, pincode(), place?.lat, place?.lng) }.also { it.refresh() }
+    val mine = Loader(viewModelScope) { api.myReview(id.value) }
+    init { whenLoggedIn { mine.refresh() } }
     fun choose(variant: Int) { if (variant != id.value) { id.value = variant; product.refresh() } }
     fun reviewed() { mine.refresh(); product.refresh(quiet = true) }
 }
 
 class ReviewsVm(app: Application, state: SavedStateHandle) : BaseVm(app) {
     val reviews = Pager(viewModelScope) { api.reviews(state.get<Int>("id")!!, it) }.also { it.refresh() }
+}
+
+class StoreVm(app: Application, state: SavedStateHandle) : ProductListVm(app) {
+    private val id = state.get<Int>("id")!!
+    val shop = Loader(viewModelScope) { api.store(id, pincode(), place?.lat, place?.lng) }.also { it.refresh() }
+    override val products = Pager(viewModelScope) { fetch(it, vendorId = id) }.also { it.refresh() }
+}
+
+class CouponsVm(app: Application) : BaseVm(app) {
+    val coupons = Loader(viewModelScope) { api.checkoutOptions().coupons }.also { it.refresh() }
+}
+
+class MyReviewsVm(app: Application) : BaseVm(app) {
+    val reviews = Loader(viewModelScope) { app.sukoon.account.myReviews() }
+}
+
+class SupportVm(app: Application) : BaseVm(app) {
+    val support = Loader(viewModelScope) { app.sukoon.account.support() }
+    val config = Loader(viewModelScope) { app.sukoon.account.appConfig() }.also { it.refresh() }
+    fun refresh() { if (loggedIn) support.refresh() }
 }
 
 class WishlistVm(app: Application) : BaseVm(app) {
@@ -122,7 +151,12 @@ class RiderVm(app: Application) : BaseVm(app) {
     fun move(o: RiderOrder, to: String, code: String? = null) = action({ refresh() }) { api.riderStatus(o.id, StatusInput(to, code)); refresh() }
 }
 
+/** A product that costs something else than when it went into the cart. */
+data class PriceChange(val name: String, val was: Int, val now: Int)
+
 class CartVm(app: Application) : BaseVm(app) {
+    /** Said until the customer leaves the cart, so that a higher price is never a surprise. */
+    val changed = MutableStateFlow<Map<Int, PriceChange>>(emptyMap())
     /** The code in use, or "". */
     val coupon = MutableStateFlow("")
     /** Null = as soon as possible. */
@@ -133,6 +167,11 @@ class CartVm(app: Application) : BaseVm(app) {
         val items = store.cart.value.toItems()
         api.quote(QuoteRequest(pincode(), items, place?.lat, place?.lng, coupon.value, slot.value?.let { SlotChoice(it.id, it.date) }, useWallet.value)).also { q ->
             // Refresh the saved copy so prices shown on other screens match the server.
+            q.items.forEach { line ->
+                val now = line.product ?: return@forEach
+                val first = changed.value[now.id]?.was ?: store.cart.value[now.id]?.product?.price ?: return@forEach
+                changed.update { if (first == now.price) it - now.id else it + (now.id to PriceChange(now.name, first, now.price)) }
+            }
             q.items.forEach { line -> line.product?.let { p -> store.cart.value[p.id]?.let { if (it.product != p) store.setQty(p, it.qty) } } }
         }
     }
@@ -153,9 +192,6 @@ class CartVm(app: Application) : BaseVm(app) {
             if (buyerGstin.value.isBlank() && buyerName.value.isBlank() && buyerAddress.value.isBlank()) { buyerGstin.value = u.businessGstin; buyerName.value = u.businessName; buyerAddress.value = u.businessAddress }
         }
     }
-    // Reused until the server gives a definite answer, so retrying after a timeout cannot order twice.
-    private var key = UUID.randomUUID().toString()
-
     @OptIn(FlowPreview::class)
     private val watcher = viewModelScope.launch {
         combine(store.cart.map { it.toItems() }, store.place, coupon, slot, useWallet) { a, b, c, d, e -> Triple(a, b, Triple(c, d, e)) }.distinctUntilChanged().debounce(150)
@@ -165,11 +201,11 @@ class CartVm(app: Application) : BaseVm(app) {
     fun placeOrder(onPlaced: (Order) -> Unit) {
         val q = quote.state.value.data ?: return
         val addressId = store.place.value?.addressId ?: return
-        action(onError = { if (it is retrofit2.HttpException && it.code() < 500) { key = UUID.randomUUID().toString(); if (it.apiCode == "phone_unverified") { error.value = null; checkPhone.value = true } else { quote.refresh(); options.refresh(quiet = true) } } }) {
-            val order = api.placeOrder(PlaceOrder(addressId, q.items.map { CartItem(it.productId, it.qty) }, method.value, q.total, key, note.value,
+        action(onError = { if (it is retrofit2.HttpException && it.code() < 500) { store.orderAnswered(); if (it.apiCode == "phone_unverified") { error.value = null; checkPhone.value = true } else { quote.refresh(); options.refresh(quiet = true) } } }) {
+            val order = api.placeOrder(PlaceOrder(addressId, q.items.map { CartItem(it.productId, it.qty) }, method.value, q.total, store.orderKey(), note.value,
                 if (gstBill.value) buyerGstin.value.trim() else "", if (gstBill.value) buyerName.value.trim() else "", if (gstBill.value) buyerAddress.value.trim() else "",
                 if (q.coupon?.problem == null) q.coupon?.code.orEmpty() else "", slot.value?.let { SlotChoice(it.id, it.date) }, useWallet.value && q.wallet > 0))
-            key = UUID.randomUUID().toString()
+            store.orderAnswered()
             store.clearCart()
             onPlaced(order)
         }
@@ -229,7 +265,7 @@ class WalletVm(app: Application) : BaseVm(app) {
 
 class ProfileVm(app: Application) : BaseVm(app) {
     private val account = app.sukoon.account
-    val user = Loader(viewModelScope) { account.me() }.also { it.refresh() }
+    val user = Loader(viewModelScope) { account.me() }.also { whenLoggedIn { it.refresh() } }
     val config = Loader(viewModelScope) { account.appConfig() }.also { it.refresh() }
     fun save(name: String, onDone: () -> Unit) = action { user.set(account.updateMe(ProfileUpdate(name))); onDone() }
     fun setRefundUpi(upi: String, onDone: () -> Unit) = action { user.set(account.setRefundUpi(UpiInput(upi))); onDone() }

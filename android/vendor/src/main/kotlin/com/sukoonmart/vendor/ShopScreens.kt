@@ -62,7 +62,9 @@ fun EarningsTab(vm: ShopVm) {
                 }
                 item {
                     Panel {
-                        AmountRow("Sales today", rupees(d.todaySales), strong = true); AmountRow("Products", "${d.products}"); AmountRow("Low or out of stock", "${d.lowStock}", color = if (d.lowStock > 0) Brand.Red else Color.Unspecified)
+                        AmountRow("Sales today", rupees(d.todaySales), strong = true); AmountRow("Last 7 days", rupees(d.weekSales)); AmountRow("Last 30 days", rupees(d.monthSales)); AmountRow("Orders delivered in 30 days", "${d.monthOrders}")
+                        HorizontalDivider(Modifier.padding(vertical = Space.s), color = Brand.Line)
+                        AmountRow("Products", "${d.products}"); AmountRow("Low or out of stock", "${d.lowStock}", color = if (d.lowStock > 0) Brand.Red else Color.Unspecified)
                         HorizontalDivider(Modifier.padding(vertical = Space.s), color = Brand.Line)
                         AmountRow("Total sales", rupees(d.totalSales)); AmountRow("Commission and its GST", "-" + rupees(d.totalCommission)); AmountRow("Your earnings", rupees(d.totalEarnings), strong = true, color = Brand.DeepGreen)
                     }

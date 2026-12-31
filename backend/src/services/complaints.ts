@@ -6,18 +6,20 @@ import { flushPush, notify } from "./push.js";
 
 /** A customer reports a problem with one shop's part of an order. The shop sees it, and the admin decides. */
 
-export const KINDS = { missing: "Something is missing", wrong: "Wrong product", damaged: "Damaged or spoiled", expired: "Past its use-by date", late: "Late or not delivered", other: "Something else" } as const;
+export const KINDS = { missing: "Something is missing", wrong: "Wrong product", damaged: "Damaged or spoiled", expired: "Past its use-by date", late: "Late or not delivered", payment: "Problem with the payment", other: "Something else" } as const;
 export const complaintBody = z.object({ vendorOrderId: z.coerce.number().int().positive(), kind: z.enum(Object.keys(KINDS) as [keyof typeof KINDS], { error: "Choose what is wrong" }), detail: f.text("What went wrong", 1000) });
 const DEFAULT_HOURS = 48; // until the owner fills in the legal pages
 
+/** A payment can also go wrong before the shop has the order, or after it was cancelled. */
+const OPEN_TO_REPORT = ["placed", "accepted", "packed", "out_for_delivery", "delivered"], ALSO_FOR_PAYMENT = ["awaiting_payment", "cancelled", "refunded"];
 /** The checks before a photo is stored. The unique index still decides when two reports arrive together. */
-export async function assertMayComplain(orderId: number, userId: number, vendorOrderId: number): Promise<Row> {
+export async function assertMayComplain(orderId: number, userId: number, vendorOrderId: number, kind: keyof typeof KINDS = "other"): Promise<Row> {
   const vo = await db.one(
     `SELECT vo.*, vo.delivered_at < now() - make_interval(hours => coalesce(s.report_problem_hours, ${DEFAULT_HOURS})) AS too_late, coalesce(s.report_problem_hours, ${DEFAULT_HOURS}) AS hours,
        EXISTS (SELECT 1 FROM complaints c WHERE c.vendor_order_id=vo.id AND c.status='open') AS already, (SELECT count(*) FROM complaints c WHERE c.vendor_order_id=vo.id) AS times
      FROM vendor_orders vo JOIN orders o ON o.id=vo.order_id CROSS JOIN settings s WHERE vo.id=$1 AND o.id=$2 AND o.user_id=$3`, [vendorOrderId, orderId, userId]);
   if (!vo) throw notFound("Order");
-  if (!["placed", "accepted", "packed", "out_for_delivery", "delivered"].includes(vo.status)) throw conflict("bad_status", "This part of the order is closed. Please contact support.");
+  if (![...OPEN_TO_REPORT, ...(kind === "payment" ? ALSO_FOR_PAYMENT : [])].includes(vo.status)) throw conflict("bad_status", "This part of the order is closed. Please contact support.");
   if (vo.already) throw conflict("already_reported", "You have already reported a problem. We will answer it here.");
   if (vo.tooLate) throw conflict("too_late", `Problems can be reported here within ${vo.hours} hours of delivery. Please contact support.`);
   if (vo.times >= 5) throw conflict("too_many", "Please contact support about this order.");
@@ -29,7 +31,8 @@ export async function complain(vo: Row, userId: number, b: z.infer<typeof compla
     if (!added) throw conflict("already_reported", "You have already reported a problem. We will answer it here.");
     const { shop, owner } = (await t.one("SELECT v.owner_user_id AS shop, (SELECT owner_user_id FROM vendors WHERE is_platform_store) AS owner FROM vendors v WHERE v.id=$1", [vo.vendorId]))!;
     const note = { side: "shop" as const, orderId: vo.orderId, tag: `problem-${added.id}`, title: "A customer has a problem", body: `${codeOf(vo.orderId)}: ${KINDS[b.kind]}` };
-    for (const to of new Set([shop, owner])) if (to) await notify(t, { ...note, userId: to });
+    // Only you can look into a payment; the shop has nothing to do with it.
+    for (const to of new Set(b.kind === "payment" ? [owner] : [shop, owner])) if (to) await notify(t, { ...note, userId: to });
   });
   void flushPush();
 }

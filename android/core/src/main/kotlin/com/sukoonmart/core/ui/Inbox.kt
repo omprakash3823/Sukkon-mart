@@ -73,6 +73,6 @@ fun BellButton(side: String, onClick: () -> Unit) {
     Poll(30) { round++ }
     LaunchedEffect(round) { if (round > 0) try { count = account.unread()[side] ?: 0 } catch (e: CancellationException) { throw e } catch (_: Exception) {} }
     IconButton(onClick) {
-        BadgedBox({ if (count > 0) Badge(containerColor = Brand.DeepOrange) { Text(if (count > 99) "99+" else "$count") } }) { Icon(Icons.Default.Notifications, tr("Notifications"), tint = Brand.Green) }
+        BadgedBox({ if (count > 0) Badge(containerColor = Brand.DeepOrange) { Text(if (count > 9) "9+" else "$count") } }) { Icon(Icons.Default.Notifications, tr("Notifications"), tint = Brand.Green) }
     }
 }

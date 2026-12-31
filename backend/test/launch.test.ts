@@ -283,10 +283,10 @@ test("a problem with an order: photo stays private, one at a time, answered by t
 });
 
 test("versions and crashes", async () => {
-  assert.deepEqual(await ok("GET", "/app/config"), { minVersion: 0, latestVersion: 0, supportWhatsapp: "", supportPhone: "" });
+  assert.deepEqual(await ok("GET", "/app/config"), { minVersion: 0, latestVersion: 0, supportWhatsapp: "", supportPhone: "", smsLogin: false });
   assert.equal((await call("PUT", "/admin/settings", admin, { ...settings, versions: { min: 12, latest: 11 } })).status, 400, "would lock everyone out");
   await ok("PUT", "/admin/settings", admin, { ...settings, versions: { min: 11, latest: 12 } });
-  assert.deepEqual(await ok("GET", "/app/config"), { minVersion: 11, latestVersion: 12, supportWhatsapp: "", supportPhone: "" });
+  assert.deepEqual(await ok("GET", "/app/config"), { minVersion: 11, latestVersion: 12, supportWhatsapp: "", supportPhone: "", smsLogin: false });
 
   const crash = (msg: string, version = 11) => ({ app: "customer", version, device: "Test", android: "15", trace: `java.lang.IllegalStateException: ${msg}\n\tat com.a.B.c(B.kt:1)\n\tat com.a.D.e(D.kt:2)` });
   await ok("POST", "/app/crash", "", crash("bad me@example.com 9876543210"));

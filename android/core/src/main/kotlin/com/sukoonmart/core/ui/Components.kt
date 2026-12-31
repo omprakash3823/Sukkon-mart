@@ -160,7 +160,7 @@ fun <T> LoadContent(load: Load<T>, onRetry: () -> Unit, modifier: Modifier = Mod
     val data = load.data
     when {
         data != null -> content(data)
-        load.error != null -> Message("That didn't load", load.error, modifier, "Try again", AppIcons.Alert, Tone.Attention, onRetry)
+        load.error != null -> { WhenBackOnline(onRetry); Message("That didn't load", load.error, modifier, "Try again", AppIcons.Alert, Tone.Attention, onRetry) }
         else -> waiting()
     }
 }

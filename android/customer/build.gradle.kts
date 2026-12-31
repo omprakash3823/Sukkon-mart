@@ -15,8 +15,8 @@ android {
         applicationId = "com.sukoonmart.customer"
         minSdk = 26
         targetSdk = 36
-        versionCode = 13
-        versionName = "1.2.0"
+        versionCode = 14
+        versionName = "1.3.0"
     }
     signingConfigs {
         if (!uploadKey.isEmpty) create("upload") {

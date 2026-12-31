@@ -6,6 +6,9 @@ import retrofit2.http.*
 
 interface AccountApi {
     @POST("auth/login") suspend fun login(@Body b: LoginInput): LoginResult
+    /** Only for a number that was confirmed before, and only when [AppConfig.smsLogin] is on. */
+    @POST("auth/phone/code") suspend fun loginCode(@Body b: PhoneNumber): CodeSent
+    @POST("auth/phone") suspend fun loginWithCode(@Body b: PhoneCode): LoginResult
     @POST("auth/signup/code") suspend fun signupCode(@Body b: SignupInput): CodeSent
     @POST("auth/signup") suspend fun signup(@Body b: SignupInput): LoginResult
     @POST("auth/password/code") suspend fun resetCode(@Body b: EmailInput): CodeSent
@@ -25,6 +28,8 @@ interface AccountApi {
     @POST("me/notifications/seen") suspend fun seen(@Body b: SeenInput): Map<String, Int>
     @PUT("me/refund-upi") suspend fun setRefundUpi(@Body b: UpiInput): User
     @PUT("me/offers") suspend fun setOffers(@Body b: OnInput): User
+    @GET("me/support") suspend fun support(): Support
+    @GET("me/reviews") suspend fun myReviews(): MyReviews
     @GET("me/wallet") suspend fun wallet(): Wallet
     @POST("me/push") suspend fun registerPhone(@Body b: PhoneInput): Ok
 }
@@ -36,10 +41,12 @@ interface CustomerApi {
     @GET("products") suspend fun products(
         @Query("pincode") pincode: String, @Query("categoryId") categoryId: Int? = null, @Query("q") q: String? = null, @Query("page") page: Int = 1,
         @Query("lat") lat: Double? = null, @Query("lng") lng: Double? = null, @Query("sort") sort: String? = null, @Query("brand") brand: String? = null,
-        @Query("minPrice") minPrice: Int? = null, @Query("maxPrice") maxPrice: Int? = null, @Query("minDiscount") minDiscount: Int? = null, @Query("inStock") inStock: Boolean? = null,
+        @Query("minPrice") minPrice: Int? = null, @Query("maxPrice") maxPrice: Int? = null, @Query("minDiscount") minDiscount: Int? = null, @Query("inStock") inStock: Boolean? = null, @Query("vendorId") vendorId: Int? = null,
     ): Page<Product>
     @GET("products/{id}") suspend fun product(@Path("id") id: Int): Product
     @GET("products/{id}/similar") suspend fun similar(@Path("id") id: Int, @Query("pincode") pincode: String, @Query("lat") lat: Double? = null, @Query("lng") lng: Double? = null): List<Product>
+    @GET("products/{id}/together") suspend fun together(@Path("id") id: Int, @Query("pincode") pincode: String, @Query("lat") lat: Double? = null, @Query("lng") lng: Double? = null): List<Product>
+    @GET("stores/{id}") suspend fun store(@Path("id") id: Int, @Query("pincode") pincode: String, @Query("lat") lat: Double? = null, @Query("lng") lng: Double? = null): StoreInfo
     @GET("products/{id}/reviews") suspend fun reviews(@Path("id") id: Int, @Query("page") page: Int): Page<Review>
     @GET("products/{id}/my-review") suspend fun myReview(@Path("id") id: Int): MyReview
     @PUT("products/{id}/my-review") suspend fun saveReview(@Path("id") id: Int, @Body b: ReviewInput): MyReview

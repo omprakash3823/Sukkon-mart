@@ -5,6 +5,7 @@ import { ApiError, badRequest, conflict } from "../lib/http.js";
 import { codeEmail, welcomeEmail } from "./emails.js";
 import { revealsCode, sendMail } from "./mailer.js";
 import { getSettings } from "./orders.js";
+import { checkLoginCode } from "./phone.js";
 import { inviter } from "./wallet.js";
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -108,6 +109,11 @@ export async function login(name: string, password: string) {
   if (!passwordMatches(password, u?.passwordHash)) throw badRequest("bad_login", "Wrong mobile number, email or password");
   if (u!.isBlocked) throw blocked();
   return { token: await createSession("user_id", u!.id, 60), user: { id: u!.id, phone: u!.phone, name: u!.name, email: u!.email, businessGstin: u!.businessGstin, businessName: u!.businessName, businessAddress: u!.businessAddress, phoneVerified: u!.phoneVerified, refundUpi: u!.refundUpi, wantsOffers: u!.wantsOffers } };
+}
+
+export async function loginWithSms(phone: string, code: string) {
+  const id = await checkLoginCode(phone, code);
+  return { token: await createSession("user_id", id, 60), user: await db.one(`SELECT ${USER} FROM users WHERE id=$1`, [id]) };
 }
 
 /** Answers the same way whether or not the account exists. */

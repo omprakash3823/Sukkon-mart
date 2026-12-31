@@ -50,7 +50,7 @@ private fun Tabs(vm: ShopVm, openOrders: Int, products: Boolean) {
     val dash by vm.dashboard.state.collectAsStateWithLifecycle()
     Poll(15) { vm.pollOrders() }
     val tabs = listOf(NavTab("Orders", AppIcons.Receipt, dash.data?.newOrders ?: 0), NavTab("Products", AppIcons.Box), NavTab("Earnings", AppIcons.Wallet), NavTab("My shop", AppIcons.Shop))
-    Scaffold(contentWindowInsets = WindowInsets(0), bottomBar = { AppNavBar(tabs, tab) { vm.error.value = null; tab = it } }) { pad ->
+    Scaffold(contentWindowInsets = WindowInsets(0), bottomBar = { Column { OfflineBar(); AppNavBar(tabs, tab) { vm.error.value = null; tab = it } } }) { pad ->
         Box(Modifier.padding(pad).consumeWindowInsets(pad)) {
             places.SaveableStateProvider(tab) { when (tab) { 0 -> OrdersTab(vm) { news = true }; 1 -> ProductsTab(vm); 2 -> EarningsTab(vm); else -> ShopTab(vm) } }
         }

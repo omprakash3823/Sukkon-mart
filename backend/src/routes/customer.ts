@@ -6,7 +6,7 @@ import { deleteWithCode, deleteWithPassword, requestDeleteCode } from "../servic
 import { areaList, serve } from "../services/range.js";
 import { STATES, stateFromPincode } from "../lib/gst.js";
 import { f, idParam, notFound } from "../lib/http.js";
-import { login, logout, requestReset, requestSignup, requireUser, resetPassword, sessionHash, signup, USER, userIdOf } from "../services/auth.js";
+import { login, loginWithSms, logout, requestReset, requestSignup, requireUser, resetPassword, sessionHash, signup, USER, userIdOf } from "../services/auth.js";
 import { home, productPage, productsByIds, searchProducts, similarProducts, SORTS } from "../services/catalog.js";
 import { assertMayComplain, complain, complaintBody, complaintPhoto } from "../services/complaints.js";
 import { crashBody, saveCrash } from "../services/crashes.js";
@@ -14,14 +14,16 @@ import { checkPaid, payLink, webhook } from "../services/gateway.js";
 import { offers } from "../services/coupons.js";
 import { billLink } from "../services/invoices.js";
 import { advance, cancelByCustomer, deliveryFailed, failedBody, getSettings, loadOrders, placeOrder, quote, submitPayment } from "../services/orders.js";
-import { checkPhoneCode, sendPhoneCode } from "../services/phone.js";
+import { checkPhoneCode, sendLoginCode, sendPhoneCode, smsLoginOn } from "../services/phone.js";
 import { pushConfig, registerPhone } from "../services/push.js";
 import { assertMayReturn, requestReturn, returnBody, withdrawReturn } from "../services/returns.js";
-import { myReview, reviewBody, reviewsFor, saveReview } from "../services/reviews.js";
+import { myReview, reviewBody, reviewsBy, reviewsFor, saveReview } from "../services/reviews.js";
 import { inbox, markSeen, sideOf, unread } from "../services/inbox.js";
 import { inviter, walletPage } from "../services/wallet.js";
 import { placeBody, riderEarnings, riderJobs, riderOrders, savePlace } from "../services/riders.js";
+import { boughtTogether, storePage } from "../services/shelves.js";
 import { openSlots, slotChoice, slotStart } from "../services/slots.js";
+import { supportList } from "../services/support.js";
 import { mark, marks, wishlist } from "../services/wishlist.js";
 import { imageUpload, savePrivateImage, sendImage } from "../services/storage.js";
 import { accountLimiter, authLimiter, crashLimiter } from "./limits.js";
@@ -43,6 +45,14 @@ customer.post("/auth/signup", authLimiter, async (req, res) => {
 customer.post("/auth/login", authLimiter, accountLimiter, async (req, res) => {
   const b = z.object({ login: f.text("Mobile number or email"), password: z.string().min(1, "Password is required").max(128) }).parse(req.body);
   res.json(await login(b.login, b.password));
+});
+/** With a code by SMS instead of the password. */
+customer.post("/auth/phone/code", authLimiter, async (req, res) => {
+  res.json({ ok: true, ...(await sendLoginCode(z.object({ phone: f.phone }).parse(req.body).phone)) });
+});
+customer.post("/auth/phone", authLimiter, async (req, res) => {
+  const b = z.object({ phone: f.phone, code }).parse(req.body);
+  res.json(await loginWithSms(b.phone, b.code));
 });
 customer.post("/auth/password/code", authLimiter, async (req, res) => {
   res.json({ ok: true, ...(await requestReset(z.object({ email: f.email }).parse(req.body).email)) });
@@ -70,6 +80,8 @@ customer.put("/me/offers", requireUser, async (req, res) => {
   const { on } = z.object({ on: z.boolean() }).parse(req.body);
   res.json(await db.one(`UPDATE users SET wants_offers=$2 WHERE id=$1 RETURNING ${USER}`, [res.locals.user.id, on]));
 });
+customer.get("/me/support", requireUser, async (_req, res) => { res.json(await supportList(res.locals.user.id)); });
+customer.get("/me/reviews", requireUser, async (_req, res) => { res.json(await reviewsBy(res.locals.user.id)); });
 customer.get("/me/wallet", requireUser, async (_req, res) => { res.json(await walletPage(res.locals.user.id)); });
 
 /* ---------- the list of notifications ---------- */
@@ -109,7 +121,7 @@ customer.post("/account/delete", authLimiter, async (req, res) => {
 /** Asked at every start: is this version still good enough? */
 customer.get("/app/config", async (_req, res) => {
   const s = await getSettings();
-  res.json({ minVersion: s.minAppVersion ?? 0, latestVersion: s.latestAppVersion ?? 0, supportWhatsapp: s.supportWhatsapp, supportPhone: s.supportPhone });
+  res.json({ minVersion: s.minAppVersion ?? 0, latestVersion: s.latestAppVersion ?? 0, supportWhatsapp: s.supportWhatsapp, supportPhone: s.supportPhone, smsLogin: await smsLoginOn() });
 });
 customer.post("/app/crash", crashLimiter, async (req, res) => { await saveCrash(crashBody.parse(req.body)); res.json({ ok: true }); });
 customer.get("/push/config", async (_req, res) => { res.json(await pushConfig()); });
@@ -133,7 +145,8 @@ customer.get("/areas/check", async (req, res) => {
 customer.get("/categories", async (_req, res) => {
   res.json(await db.many("SELECT id, name, image_url, is_food FROM categories WHERE is_active ORDER BY sort_order, name"));
 });
-customer.get("/home", async (req, res) => { const q = placeQuery.parse(req.query); res.json(await home(q.pincode, pointIn(q))); });
+customer.get("/home", async (req, res) => { const q = placeQuery.parse(req.query); res.json(await home(q.pincode, pointIn(q), await userIdOf(req))); });
+customer.get("/stores/:id", async (req, res) => { const q = placeQuery.parse(req.query); res.json(await storePage(idParam(req), q.pincode, pointIn(q))); });
 const price = z.coerce.number().int().min(0).max(100_000_000).optional(); // paise
 customer.get("/products", async (req, res) => {
   const q = placeQuery.extend({
@@ -148,6 +161,7 @@ customer.get("/products/:id", async (req, res) => {
   res.json(await productPage(idParam(req)));
 });
 customer.get("/products/:id/similar", async (req, res) => { const q = placeQuery.parse(req.query); res.json(await similarProducts(idParam(req), q.pincode, pointIn(q))); });
+customer.get("/products/:id/together", async (req, res) => { const q = placeQuery.parse(req.query); res.json(await boughtTogether(idParam(req), q.pincode, pointIn(q))); });
 customer.get("/products/:id/reviews", async (req, res) => { res.json(await reviewsFor(idParam(req), f.page.parse(req.query.page))); });
 customer.get("/products/:id/my-review", requireUser, async (req, res) => { res.json(await myReview(res.locals.user.id, idParam(req))); });
 customer.put("/products/:id/my-review", requireUser, async (req, res) => {
@@ -294,7 +308,7 @@ customer.post("/payments/razorpay", async (req, res) => {
 /* ---------- a problem with an order ---------- */
 customer.post("/orders/:id/problem", requireUser, imageUpload, async (req, res) => {
   const id = idParam(req), uid = res.locals.user.id, b = complaintBody.parse(req.body);
-  const vo = await assertMayComplain(id, uid, b.vendorOrderId); // before writing a file
+  const vo = await assertMayComplain(id, uid, b.vendorOrderId, b.kind); // before writing a file
   await complain(vo, uid, b, req.file ? await savePrivateImage(req.file) : null);
   res.status(201).json(await ownOrder(id, uid));
 });

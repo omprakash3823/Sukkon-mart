@@ -34,11 +34,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sukoonmart.core.net.Product
 import com.sukoonmart.core.ui.*
 import com.sukoonmart.core.ui.Text
+import com.sukoonmart.customer.LocalLogin
 import com.sukoonmart.customer.Store
+import com.sukoonmart.customer.isLoggedIn
 import kotlin.math.min
 
 /** What stands on the button of something that cannot be bought. */
-private fun whyNot(p: Product) = if (p.stock <= 0) "Sold out" else if (!p.here) "Not available" else "Closed"
+internal fun whyNot(p: Product) = if (p.stock <= 0) "Sold out" else if (!p.here) "Not available" else "Closed"
 
 @Composable
 fun CartQty(product: Product, modifier: Modifier = Modifier, height: androidx.compose.ui.unit.Dp = 40.dp) {
@@ -54,7 +56,8 @@ fun WishButton(product: Product, modifier: Modifier = Modifier, onPhoto: Boolean
     val store = remember { Store.get(context) }
     val marks by store.marks.collectAsStateWithLifecycle()
     val on = product.id in marks.wished
-    IconButton({ store.setWished(product.id, !on) }, modifier) {
+    val guest = !isLoggedIn(); val login = LocalLogin.current
+    IconButton({ if (guest) login() else store.setWished(product.id, !on) }, modifier) {
         val back = if (onPhoto) Modifier.size(30.dp).clip(CircleShape).background(Color.White.copy(alpha = .9f)).padding(5.dp) else Modifier
         Icon(if (on) Icons.Default.Favorite else Icons.Default.FavoriteBorder, tr(if (on) "Remove from wish list" else "Add to wish list"), back, if (on) Brand.Red else Brand.Muted)
     }

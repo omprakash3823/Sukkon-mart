@@ -49,6 +49,7 @@ import androidx.navigation.NavHostController
 import coil3.compose.AsyncImage
 import com.sukoonmart.core.net.Banner
 import com.sukoonmart.core.net.Category
+import com.sukoonmart.core.net.StoreInfo
 import com.sukoonmart.core.net.Product
 import com.sukoonmart.core.net.imageUrl
 import com.sukoonmart.core.ui.*
@@ -62,13 +63,14 @@ fun HomeScreen(nav: NavHostController, vm: HomeVm = viewModel()) {
     val load by vm.home.state.collectAsStateWithLifecycle()
     val place by vm.store.place.collectAsStateWithLifecycle()
     val open = { p: Product -> nav.navigate("product/${p.id}") }
+    val guest = !isLoggedIn()
     val across = if (LocalDensity.current.fontScale > 1.2f) 3 else 4 // with large text, four names do not fit
     OnReturn(60_000) { vm.home.refresh(quiet = true) }
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.background(Brush.verticalGradient(listOf(Color(0xFFD3EFBF), Color.White))).statusBarsPadding().padding(start = Space.l, end = Space.l, top = 6.dp, bottom = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Image(painterResource(com.sukoonmart.core.R.drawable.logo_mark), "Sukoon Mart", Modifier.size(44.dp))
-                Column(Modifier.weight(1f).padding(start = Space.s).clip(MaterialTheme.shapes.small).clickable(onClickLabel = tr("Change location")) { nav.navigate("addresses") }.heightIn(min = 48.dp), Arrangement.Center) {
+                Column(Modifier.weight(1f).padding(start = Space.s).clip(MaterialTheme.shapes.small).clickable(onClickLabel = tr("Change location")) { nav.navigate(if (guest) "location" else "addresses") }.heightIn(min = 48.dp), Arrangement.Center) {
                     Text(load.data?.area?.let { "Delivery in ${it.etaMinutes} minutes" } ?: "Sukoon Mart", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Outlined.LocationOn, null, Modifier.size(16.dp), Brand.Green)
@@ -76,7 +78,7 @@ fun HomeScreen(nav: NavHostController, vm: HomeVm = viewModel()) {
                         Icon(Icons.Default.KeyboardArrowDown, null, Modifier.size(20.dp))
                     }
                 }
-                BellButton("customer") { nav.navigate("news") }
+                if (guest) LocalLogin.current.let { login -> TextButton(login) { Text("Log in") } } else BellButton("customer") { nav.navigate("news") }
             }
             Row(
                 Modifier.padding(top = Space.s).fillMaxWidth().clip(MaterialTheme.shapes.medium).background(Color.White).border(1.dp, Brand.Line, MaterialTheme.shapes.medium).clickable(role = Role.Button) { nav.navigate("search") }.heightIn(min = 48.dp).padding(horizontal = 14.dp),
@@ -97,8 +99,16 @@ fun HomeScreen(nav: NavHostController, vm: HomeVm = viewModel()) {
                             repeat(across - row.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
+                    shelf("Buy again", home.buyAgain, open)
                     if (home.deals.isNotEmpty()) item {
                         Column(Modifier.padding(top = Space.m).background(Brand.PeachTint).padding(bottom = Space.l)) { Heading("Best deals today"); ProductRow(home.deals, open) }
+                    }
+                    shelf("Best sellers", home.bestSellers, open)
+                    shelf("Popular this week", home.trending, open)
+                    shelf("You may like", home.recommended, open)
+                    if (home.stores.isNotEmpty()) item {
+                        Heading("Shops near you")
+                        LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { items(home.stores, key = { it.id }) { s -> StoreCard(s) { nav.navigate("store/${s.id}") } } }
                     }
                     items(home.sections, key = { it.category.id }) { s ->
                         Heading(s.category.name, "See all") { nav.navigate("category/${s.category.id}") }
@@ -108,6 +118,17 @@ fun HomeScreen(nav: NavHostController, vm: HomeVm = viewModel()) {
             }
         }
     }
+}
+
+/** A row that is only there when it has something in it. */
+private fun androidx.compose.foundation.lazy.LazyListScope.shelf(title: String, products: List<Product>, open: (Product) -> Unit) { if (products.isNotEmpty()) item(title) { Heading(title); ProductRow(products, open) } }
+@Composable
+private fun StoreCard(s: StoreInfo, onClick: () -> Unit) = Panel(Modifier.width(190.dp).clip(MaterialTheme.shapes.large).clickable(role = Role.Button, onClick = onClick)) {
+    Icon(AppIcons.Shop, null, tint = Brand.Green)
+    Text(s.storeName, Modifier.padding(top = Space.xs), style = MaterialTheme.typography.titleSmall, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    Text(if (s.products == 1) "1 product" else "${s.products} products", color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
+    if (s.isOpen) s.rating?.let { Rating(it, s.ratingCount) } ?: Text("Open now", color = Brand.DeepGreen, style = MaterialTheme.typography.bodySmall)
+    else Text(s.opensAt?.let { "Closed, opens at $it" } ?: "Closed now", color = Brand.Red, style = MaterialTheme.typography.bodySmall)
 }
 
 /** Wide pictures from the admin. They move by themselves, until someone touches them. */
@@ -149,7 +170,7 @@ private fun CategoryTile(c: Category, modifier: Modifier, onClick: () -> Unit) =
 
 /** [none] is shown when there are no products at all. When only the filters leave nothing, it offers to remove those. */
 @Composable
-private fun ProductGrid(vm: ProductListVm, nav: NavHostController, onOpen: () -> Unit = {}, none: @Composable () -> Unit) {
+internal fun ProductGrid(vm: ProductListVm, nav: NavHostController, onOpen: () -> Unit = {}, none: @Composable () -> Unit) {
     val s by vm.products.state.collectAsStateWithLifecycle()
     val filters by vm.filters.collectAsStateWithLifecycle()
     when {
@@ -242,7 +263,7 @@ private fun CategoryChips(list: List<Category>, nav: NavHostController) = FlowRo
 }
 
 @Composable
-fun LocationScreen(onDone: () -> Unit, onBack: (() -> Unit)?, vm: LocationVm = viewModel()) {
+fun LocationScreen(onDone: () -> Unit, onBack: (() -> Unit)?, onLogin: (() -> Unit)? = null, vm: LocationVm = viewModel()) {
     val areas by vm.areas.state.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
@@ -257,6 +278,7 @@ fun LocationScreen(onDone: () -> Unit, onBack: (() -> Unit)?, vm: LocationVm = v
                 Field(pin, { pin = it }, "Or enter your pincode", Modifier.padding(top = 12.dp), KeyboardType.Number, 6, digitsOnly = true, icon = Icons.Outlined.LocationOn)
                 ErrorText(error)
                 PrimaryButton("Continue", { vm.choose(pin, null, onDone = onDone) }, Modifier.fillMaxWidth().padding(top = 8.dp), pin.length == 6, busy)
+                if (onLogin != null) TextButton(onLogin, Modifier.fillMaxWidth()) { Text("Already have an account? Log in") }
                 Text("Areas we serve", Modifier.padding(top = 20.dp), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 if (areas.data == null) if (areas.error != null) { ErrorText(areas.error); TextButton({ vm.areas.refresh() }) { Text("Try again") } } else LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 12.dp))
             }

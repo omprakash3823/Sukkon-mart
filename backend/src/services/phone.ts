@@ -6,7 +6,9 @@ import { ApiError, badRequest, conflict } from "../lib/http.js";
 /** Checks mobile numbers with a code by SMS, through MSG91. Indian law wants the text of the SMS registered (DLT); MSG91 keeps it as a template. */
 
 const MINUTES = 10;
-const hash = (userId: number, phone: string, code: string) => createHash("sha256").update(`phone:${userId}:${phone}:${code}`).digest("hex");
+/** A code to confirm a number cannot be used to log in, and the other way round. */
+type Use = "phone" | "login";
+const hash = (userId: number, phone: string, code: string, use: Use) => createHash("sha256").update(`${use}:${userId}:${phone}:${code}`).digest("hex");
 const keys = () => db.one("SELECT auth_key, template_id FROM sms_settings WHERE id=1");
 export const smsReady = async () => !!(await keys());
 
@@ -18,7 +20,7 @@ async function send(k: Row, phone: string, code: string): Promise<void> {
 }
 
 /** The number may differ from the account's, for someone who mistyped it at sign-up. It only changes once the code is right. */
-export async function sendPhoneCode(user: Row, phone: string): Promise<{ devCode?: string }> {
+export async function sendPhoneCode(user: Row, phone: string, use: Use = "phone"): Promise<{ devCode?: string }> {
   if (await db.one("SELECT 1 FROM users WHERE phone=$1 AND id<>$2", [phone, user.id])) throw conflict("account_exists", "This mobile number belongs to another account");
   const k = await keys();
   if (!k && config.isProd) throw new ApiError(503, "sms_not_ready", "We can't send SMS yet. Please try again later.");
@@ -30,7 +32,7 @@ export async function sendPhoneCode(user: Row, phone: string): Promise<{ devCode
       FROM otp_codes WHERE (phone=$1 OR user_id=$2) AND created_at > now() - interval '1 day'`, [phone, user.id]))!;
     if (n.recent >= 3) throw new ApiError(429, "code_limit", "Too many codes requested. Try again in 10 minutes."); // every SMS costs money
     if (n.today >= 8) throw new ApiError(429, "code_limit", "Too many codes requested today. Try again tomorrow.");
-    return (await t.one("INSERT INTO otp_codes (user_id, phone, code_hash, expires_at) VALUES ($1,$2,$3, now() + make_interval(mins => $4)) RETURNING id", [user.id, phone, hash(user.id, phone, code), MINUTES]))!.id as number;
+    return (await t.one("INSERT INTO otp_codes (user_id, phone, code_hash, expires_at) VALUES ($1,$2,$3, now() + make_interval(mins => $4)) RETURNING id", [user.id, phone, hash(user.id, phone, code, use), MINUTES]))!.id as number;
   });
   if (!k) return { devCode: code };
   try { await send(k, phone, code); }
@@ -42,18 +44,47 @@ export async function sendPhoneCode(user: Row, phone: string): Promise<{ devCode
   return {};
 }
 
-export async function checkPhoneCode(userId: number, phone: string, code: string) {
+/** Counts the guess, and says which code it was when it is right. The caller uses that code up. */
+async function guess(userId: number, phone: string, code: string, use: Use): Promise<number> {
   const row = await db.one(
     `UPDATE otp_codes SET attempts = attempts + 1
      WHERE id = (SELECT id FROM otp_codes WHERE user_id=$1 AND phone=$2 ORDER BY id DESC LIMIT 1) AND consumed_at IS NULL AND expires_at > now() AND attempts < 5
      RETURNING id, code_hash`, [userId, phone]);
   if (!row) throw badRequest("code_expired", "This code has expired. Please request a new one.");
-  if (row.codeHash !== hash(userId, phone, code)) throw badRequest("code_wrong", "Incorrect code");
+  if (row.codeHash !== hash(userId, phone, code, use)) throw badRequest("code_wrong", "Incorrect code");
+  return row.id;
+}
+async function useUp(t: Db, id: number) {
+  if (!(await t.run("UPDATE otp_codes SET consumed_at=now() WHERE id=$1 AND consumed_at IS NULL", [id]))) throw badRequest("code_expired", "This code was already used. Please request a new one.");
+}
+export async function checkPhoneCode(userId: number, phone: string, code: string) {
+  const id = await guess(userId, phone, code, "phone");
   await tx(async (t) => {
-    if (!(await t.run("UPDATE otp_codes SET consumed_at=now() WHERE id=$1 AND consumed_at IS NULL", [row.id]))) throw badRequest("code_expired", "This code was already used. Please request a new one.");
+    await useUp(t, id);
     if (await t.one("SELECT 1 FROM users WHERE phone=$1 AND id<>$2", [phone, userId])) throw conflict("account_exists", "This mobile number belongs to another account");
     await t.run("UPDATE users SET phone=$2, phone_verified_at=now() WHERE id=$1 AND deleted_at IS NULL", [userId, phone]);
   });
+}
+
+/* ---------- logging in with a code ---------- */
+/** Off until you turn it on in Settings. Without SMS it only works on a development server. */
+export const smsLoginOn = async (): Promise<boolean> => (await db.one("SELECT sms_login FROM settings WHERE id=1"))!.smsLogin && (!config.isProd || (await smsReady()));
+/** Only a number that this account confirmed before: until then nobody has shown that it is theirs. */
+const byPhone = (phone: string) => db.one("SELECT id FROM users WHERE phone=$1 AND phone_verified_at IS NOT NULL AND NOT is_blocked AND deleted_at IS NULL", [phone]);
+const loginOff = () => new ApiError(403, "sms_login_off", "Logging in with an SMS code is not available. Please use your password.");
+/** Answers the same way whether or not there is such an account. */
+export async function sendLoginCode(phone: string): Promise<{ devCode?: string }> {
+  if (!(await smsLoginOn())) throw loginOff();
+  const user = await byPhone(phone);
+  return user ? sendPhoneCode(user, phone, "login") : {};
+}
+/** Whose code this is. */
+export async function checkLoginCode(phone: string, code: string): Promise<number> {
+  if (!(await smsLoginOn())) throw loginOff();
+  const user = await byPhone(phone);
+  if (!user) throw badRequest("code_wrong", "Incorrect code");
+  await useUp(db, await guess(user.id, phone, code, "login"));
+  return user.id;
 }
 export const cleanPhoneCodes = () => db.run("DELETE FROM otp_codes WHERE created_at < now() - interval '2 days'");
 

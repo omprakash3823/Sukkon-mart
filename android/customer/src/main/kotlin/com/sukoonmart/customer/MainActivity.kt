@@ -32,6 +32,7 @@ import com.sukoonmart.core.ui.AppNavBar
 import com.sukoonmart.core.ui.InboxScreen
 import com.sukoonmart.core.ui.LoginScreen
 import com.sukoonmart.core.ui.NavTab
+import com.sukoonmart.core.ui.OfflineBar
 import com.sukoonmart.core.ui.SukoonTheme
 import com.sukoonmart.core.ui.UpdateGate
 import com.sukoonmart.customer.screens.*
@@ -58,8 +59,10 @@ private fun Root(tapped: MutableStateFlow<Tapped?>) {
     val token by session.token.collectAsStateWithLifecycle()
     val selling by session.selling.collectAsStateWithLifecycle()
     val place by store.place.collectAsStateWithLifecycle()
+    var asking by rememberSaveable { mutableStateOf(false) }
     // Logged out (by choice, or because the session ended): the next person must not see this cart or address.
-    LaunchedEffect(token) { if (token == null) store.clear() }
+    // A guest who was never logged in keeps theirs, also when they log in.
+    LaunchedEffect(token) { if (token != null) { store.known = true; asking = false } else if (store.known) { store.clear(); asking = true } }
     val target by tapped.collectAsStateWithLifecycle()
     // Delivering needs no address, so this comes before choosing one.
     val rider by store.rider.collectAsStateWithLifecycle()
@@ -78,10 +81,11 @@ private fun Root(tapped: MutableStateFlow<Tapped?>) {
     }
     val t = token
     when {
-        t == null -> LoginScreen(selling, session::setSelling)
-        selling -> VendorHome(t, shopTaps, shopProducts)
+        t == null && selling -> LoginScreen(true, { session.setSelling(it); if (!it) asking = true })
+        t == null && asking -> LoginScreen(false, session::setSelling) { asking = false }
+        t != null && selling -> VendorHome(t, shopTaps, shopProducts)
         riding -> RiderScreen { riding = false }
-        place == null -> LocationScreen(onDone = {}, onBack = null)
+        place == null -> LocationScreen(onDone = {}, onBack = null, onLogin = if (t == null) ({ asking = true }) else null)
         else -> Shop(target?.takeIf { it.side == "customer" }, { riding = true }) { tapped.value = null }
     }
 }
@@ -92,6 +96,11 @@ private val tabs = listOf(
     "orders" to NavTab("Orders", AppIcons.Receipt), "profile" to NavTab("Profile", Icons.Outlined.Person),
 )
 private const val MOVE = 220 // milliseconds from one screen to the next
+/** Opens the login page, and comes back to the page it was called from. */
+val LocalLogin = staticCompositionLocalOf<() -> Unit> { {} }
+@Composable
+fun isLoggedIn(): Boolean = LocalContext.current.sukoon.session.token.collectAsStateWithLifecycle().value != null
+
 private const val SEARCH = "search?q={q}"
 private val idArg = listOf(navArgument("id") { type = NavType.IntType })
 
@@ -101,11 +110,16 @@ private fun Shop(open: Tapped?, onRide: () -> Unit, onOpened: () -> Unit) {
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route
     val current = tabs.indexOfFirst { (to, _) -> to == route || (route == "category/{id}" && to.startsWith("category")) }
-    Scaffold(
+    val guest = !isLoggedIn()
+    val context = LocalContext.current
+    val cart by remember { Store.get(context) }.cart.collectAsStateWithLifecycle()
+    CompositionLocalProvider(LocalLogin provides { nav.navigate("login") { launchSingleTop = true } }) { Scaffold(
         contentWindowInsets = WindowInsets(0),
         bottomBar = {
             Column {
-                if (route in setOf("home", "category/{id}", SEARCH, "wishlist")) CartBar(navBarBelow = current >= 0) { nav.navigate("cart") }
+                val withCart = route in setOf("home", "category/{id}", SEARCH, "wishlist", "store/{id}")
+                OfflineBar(last = current < 0 && !(withCart && cart.isNotEmpty()))
+                if (withCart) CartBar(navBarBelow = current >= 0) { nav.navigate("cart") }
                 if (current >= 0) AppNavBar(tabs.map { it.second }, current) { nav.switchTab(tabs[it].first) }
             }
         },
@@ -122,15 +136,25 @@ private fun Shop(open: Tapped?, onRide: () -> Unit, onOpened: () -> Unit) {
             composable("product/{id}", idArg) { ProductScreen(nav) }
             composable("location") { LocationScreen({ nav.popBackStack() }, { nav.popBackStack() }) }
             composable("cart") { CartScreen(nav) }
+            composable("login") {
+                val session = LocalContext.current.sukoon.session
+                // Also after turning the phone: with a login there is nothing to do here.
+                LaunchedEffect(guest) { if (!guest) nav.popBackStack("login", inclusive = true) }
+                if (guest) LoginScreen(false, session::setSelling) { nav.popBackStack("login", inclusive = true) }
+            }
+            composable("support") { SupportScreen(nav) }
+            composable("coupons") { CouponsScreen(nav) }
+            composable("my-reviews") { MyReviewsScreen(nav) }
+            composable("store/{id}", idArg) { StoreScreen(nav) }
             composable("addresses") { AddressesScreen(nav) }
             composable("news") { InboxScreen("customer", { n -> n.orderId?.let { nav.navigate("order/$it") } ?: n.productId?.let { nav.navigate("product/$it") } }) { nav.popBackStack() } }
             composable("wallet") { WalletScreen(nav) }
-            composable("orders") { OrdersScreen(nav) }
+            composable("orders") { if (guest) GuestPage("Your orders", "You find your orders and deliveries here.", AppIcons.Receipt) else OrdersScreen(nav) }
             composable("order/{id}", idArg) { OrderScreen(nav) }
             composable("pay/{id}", idArg) { PayScreen(nav) }
-            composable("profile") { ProfileScreen(nav, onRide) }
+            composable("profile") { if (guest) GuestProfile(nav) else ProfileScreen(nav, onRide) }
         }
-    }
+    } }
     LaunchedEffect(open) { // after NavHost, which must exist before anything can be opened
         if (open == null) return@LaunchedEffect
         open.orderId?.let { nav.navigate("order/$it") { popUpTo("home"); launchSingleTop = false } }

@@ -468,13 +468,14 @@ admin.put("/settings", async (req, res) => {
       .refine((v) => v.min == null || (v.latest != null && v.latest >= v.min), "The oldest version that still works cannot be newer than the version on Google Play").optional(),
     accept: z.object({ remindMinutes: z.number({ error: "Enter when to remind the shop" }).int().min(1).max(240), cancelMinutes: z.number().int().min(2).max(1440).nullable() })
       .refine((a) => a.cancelMinutes == null || a.cancelMinutes > a.remindMinutes, "The shop must be reminded before the order is cancelled").optional(),
-    alertEmail: z.union([z.literal(""), f.email]).optional(),
+    alertEmail: z.union([z.literal(""), f.email]).optional(), smsLogin: z.boolean().optional(),
     referral: z.object({ reward: f.paise, welcome: f.paise, minOrder: f.paise, walletMaxBps: z.number({ error: "Enter how much of an order the wallet can pay" }).int().min(0).max(9000, "The wallet can pay at most 90% of an order") }).optional(),
     tcsGstin: z.string().trim().toUpperCase().refine((s) => s === "" || isTcsGstin(s), "This TCS GSTIN is not valid. It has a C as the 14th character.").optional(),
   }).refine((s) => !s.upiEnabled || s.upiId, "Enter your UPI ID to accept UPI payments")
     .refine((s) => !s.businessGstin || (s.businessName && s.businessAddress && s.deliveryGstBps != null), "With a GSTIN, also fill in the business name, address and GST rate on delivery")
     .refine((s) => !s.tcsMode || s.tcsMode === "off" || s.tcsGstin, "To collect TCS you need a separate TCS registration. Enter its GSTIN.").parse(req.body);
   if (b.cod && b.cod.phoneCheck !== "off" && !(await smsReady())) throw badRequest("sms_not_ready", "Set up SMS first. Without it nobody can confirm a mobile number, so nobody could order.");
+  if (b.smsLogin && !(await smsReady())) throw badRequest("sms_not_ready", "Set up SMS first. Without it nobody can get a code to log in.");
   await db.run(
     `UPDATE settings SET commission_bps=$1, upi_id=$2, upi_name=$3, upi_qr_url=$4, cod_enabled=$5, upi_enabled=$6, cod_collector=$7, payment_window_minutes=$8, support_phone=$9,
        business_name=coalesce($10,business_name), business_address=coalesce($11,business_address), business_gstin=coalesce($12,business_gstin),
@@ -491,6 +492,7 @@ admin.put("/settings", async (req, res) => {
   if (b.deliveryCode != null) await db.run("UPDATE settings SET delivery_code_enabled=$1", [b.deliveryCode]);
   if (b.returnDays != null || b.supportWhatsapp != null) await db.run("UPDATE settings SET return_days=coalesce($1,return_days), support_whatsapp=coalesce($2,support_whatsapp)", [b.returnDays ?? null, b.supportWhatsapp ?? null]);
   if (b.accept) await db.run("UPDATE settings SET accept_remind_minutes=$1, accept_cancel_minutes=$2", [b.accept.remindMinutes, b.accept.cancelMinutes]);
+  if (b.smsLogin != null) await db.run("UPDATE settings SET sms_login=$1", [b.smsLogin]);
   if (b.alertEmail != null) await db.run("UPDATE settings SET alert_email=$1", [b.alertEmail]);
   if (b.referral) await db.run("UPDATE settings SET referral_reward=$1, referral_welcome=$2, referral_min_order=$3, wallet_max_bps=$4", [b.referral.reward, b.referral.welcome, b.referral.minOrder, b.referral.walletMaxBps]);
   res.json(await getSettings());

@@ -1,5 +1,6 @@
 package com.sukoonmart.core.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -7,14 +8,16 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Place
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
@@ -36,19 +39,34 @@ private fun worldY(lat: Double, zoom: Int): Double { val r = Math.toRadians(lat.
 /** A place to show on a map. */
 class MapPin(val lat: Double, val lng: Double, val icon: ImageVector, val color: Color)
 
+/** Kilometres in a straight line. The road is longer, so never show this as a time. */
+fun straightKm(aLat: Double, aLng: Double, bLat: Double, bLng: Double): Double {
+    val dLat = Math.toRadians(bLat - aLat); val dLng = Math.toRadians(bLng - aLng)
+    val h = sin(dLat / 2).pow(2) + cos(Math.toRadians(aLat)) * cos(Math.toRadians(bLat)) * sin(dLng / 2).pow(2)
+    return 2 * 6371 * asin(sqrt(h.coerceIn(0.0, 1.0)))
+}
+private fun distanceLabel(km: Double) = if (km < .95) "About ${(km * 10).roundToInt().coerceAtLeast(1) * 100} m away in a straight line" else "About ${"%.1f".format(java.util.Locale.ENGLISH, km)} km away in a straight line"
+private fun seenLabel(iso: String): String { val s = secondsSince(iso) ?: return ""; return if (s < 60) "Seen just now" else "Seen ${s / 60} min ago" }
+
 /** A small picture of the map with the delivery person, and the customer's address when its place is known. Pressing it opens the phone's map app. */
 @Composable
 fun RiderMap(rider: RiderPlace, homeLat: Double?, homeLng: Double?, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     Column(modifier) {
-        PlacesMap(MapPin(rider.lat, rider.lng, Icons.Default.Place, Brand.Green), if (homeLat != null && homeLng != null) MapPin(homeLat, homeLng, Icons.Default.Home, Brand.DeepOrange) else null, "Map with the delivery person") { openMap(context, rider.lat, rider.lng, "") }
-        Text("Seen at ${formatTime(rider.seenAt).substringAfter(", ")}", color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
+        // Goes on counting while no new place arrives.
+        val tick by produceState(0) { while (true) { kotlinx.coroutines.delay(15_000); value++ } }
+        val seen = remember(rider.seenAt, tick) { seenLabel(rider.seenAt) }
+        PlacesMap(MapPin(rider.lat, rider.lng, AppIcons.Scooter, Brand.Green), if (homeLat != null && homeLng != null) MapPin(homeLat, homeLng, Icons.Default.Home, Brand.DeepOrange) else null, "Map with the delivery person", line = true) { openMap(context, rider.lat, rider.lng, "") }
+        Row(Modifier.fillMaxWidth().padding(top = Space.xs), Arrangement.spacedBy(Space.s)) {
+            Text(if (homeLat != null && homeLng != null) distanceLabel(straightKm(rider.lat, rider.lng, homeLat, homeLng)) else "", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+            Text(seen, color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
+        }
     }
 }
 
-/** A small picture of the map with one or two places on it, [first] on top. */
+/** A small picture of the map with one or two places on it, [first] on top. A dashed [line] joins them; it is not the road. */
 @Composable
-fun PlacesMap(first: MapPin, second: MapPin?, what: String, modifier: Modifier = Modifier, height: Dp = 220.dp, onClick: () -> Unit) {
+fun PlacesMap(first: MapPin, second: MapPin?, what: String, modifier: Modifier = Modifier, height: Dp = 220.dp, line: Boolean = false, onClick: () -> Unit) {
     val context = LocalContext.current
     BoxWithConstraints(modifier.fillMaxWidth().height(height).clip(MaterialTheme.shapes.medium).background(Brand.Line).clickable(onClick = onClick).semantics { contentDescription = tr(what) }) {
         val w = maxWidth.value; val h = maxHeight.value
@@ -59,6 +77,10 @@ fun PlacesMap(first: MapPin, second: MapPin?, what: String, modifier: Modifier =
         for (x in floor(cx / TILE).toInt()..floor((cx + w) / TILE).toInt()) for (y in floor(cy / TILE).toInt()..floor((cy + h) / TILE).toInt()) key(zoom, x, y) {
             // Measured without limits: a tile larger than the map would otherwise be centred in it, away from the pins.
             AsyncImage(tile(context, zoom, x, y), null, Modifier.offset((x * TILE - cx).dp, (y * TILE - cy).dp).wrapContentSize(Alignment.TopStart, unbounded = true).size(TILE.dp))
+        }
+        if (line && second != null) Canvas(Modifier.fillMaxSize()) {
+            fun at(p: MapPin) = Offset((worldX(p.lng, zoom) - cx).dp.toPx(), (worldY(p.lat, zoom) - cy).dp.toPx())
+            drawLine(Brand.DeepGreen, at(first), at(second), 3.dp.toPx(), StrokeCap.Round, PathEffect.dashPathEffect(floatArrayOf(8.dp.toPx(), 8.dp.toPx())))
         }
         listOfNotNull(second, first).forEach { Pin(it.icon, it.color, (worldX(it.lng, zoom) - cx).dp, (worldY(it.lat, zoom) - cy).dp) }
         Text("© OpenStreetMap", Modifier.align(Alignment.BottomEnd).background(Color.White.copy(alpha = .8f)).padding(horizontal = 4.dp), style = MaterialTheme.typography.labelSmall)

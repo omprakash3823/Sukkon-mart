@@ -48,7 +48,20 @@ class Store private constructor(private val context: Context) {
     fun addRecent(text: String) { val t = text.trim(); if (t.length >= 2) setRecent((listOf(t) + _recent.value.filterNot { it.equals(t, ignoreCase = true) }).take(8)) }
     fun clearRecent() = setRecent(emptyList())
     private fun setRecent(list: List<String>) { _recent.value = list; prefs.edit { putString("recent", AppJson.encodeToString(list)) } }
-    fun clear() { clearCart(); clearRecent(); setPlace(null); _marks.value = Marks(); _rider.value = false }
+    /** Someone was logged in on this phone. What is saved is theirs then, and not a guest's. */
+    var known: Boolean
+        get() = prefs.getBoolean("known", false)
+        set(on) = prefs.edit { putBoolean("known", on) }
+
+    /** The key of an order that the server has not answered yet. It outlives the app, so that trying again after a lost connection cannot order twice. */
+    fun orderKey(): String {
+        val saved = prefs.getString("orderKey", null)
+        if (saved != null && System.currentTimeMillis() - prefs.getLong("orderKeyAt", 0) in 0..KEY_LIVES) return saved
+        return java.util.UUID.randomUUID().toString().also { prefs.edit(commit = true) { putString("orderKey", it); putLong("orderKeyAt", System.currentTimeMillis()) } }
+    }
+    fun orderAnswered() = prefs.edit { remove("orderKey"); remove("orderKeyAt") }
+
+    fun clear() { known = false; orderAnswered(); clearCart(); clearRecent(); setPlace(null); _marks.value = Marks(); _rider.value = false }
 
     /** Saved and awaited products, kept by the server. Every heart in the app shows this one copy. */
     private val _marks = MutableStateFlow(Marks())
@@ -72,6 +85,7 @@ class Store private constructor(private val context: Context) {
 
     companion object {
         const val MAX_QTY = 50
+        private const val KEY_LIVES = 30 * 60_000L // later, the same cart is a new order
         @Volatile private var instance: Store? = null
         fun get(context: Context) = instance ?: synchronized(this) { instance ?: Store(context.applicationContext).also { instance = it } }
         private var apiInstance: CustomerApi? = null

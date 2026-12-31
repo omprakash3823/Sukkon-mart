@@ -595,7 +595,7 @@ export async function loadOrders(where: string, params: unknown[], opts: { limit
       if (opts.audience === "admin") return vo;
       const seen = Object.fromEntries(Object.entries(vo).filter(([k]) => !/commission|earning|^net|CodeTries/i.test(k))); // between you and the shop
       if (vo.status !== "out_for_delivery") delete seen.rider; // the number is only for this delivery
-      return { ...seen, returnUntil: canReturnUntil(vo, o.returnDays), deliveryCode: vo.status === "out_for_delivery" && o.codeEnabled ? vo.deliveryCode : null };
+      return { ...seen, riderChosen: !!vo.rider && ["accepted", "packed", "out_for_delivery"].includes(vo.status), returnUntil: canReturnUntil(vo, o.returnDays), deliveryCode: vo.status === "out_for_delivery" && o.codeEnabled ? vo.deliveryCode : null };
     });
     const askUpi = o.paymentMethod !== "online" && !o.refundUpi && o.vendorOrders.some((vo: Row) => vo.refunds?.some((r: Row) => r.status === "pending"));
     return { ...order, needsRefundUpi: askUpi, vendorOrders: vos, status: overallStatus(vos), payable: vos.filter((v) => v.status !== "cancelled").reduce((a, v) => a + v.total, 0) };

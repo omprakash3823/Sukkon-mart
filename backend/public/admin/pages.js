@@ -95,7 +95,7 @@ const failedDialog = (v, draw) => formDialog(`${v.storeName}: not delivered`, [
 const NEXT = { placed: "accepted", accepted: "packed", packed: "out_for_delivery", out_for_delivery: "delivered" };
 const PAID = { cod: "Cash on delivery", online: "Online", upi: "UPI" }, howPaid = (o) => o.paymentMethod === "cod" ? PAID.cod : `${PAID[o.paymentMethod]} ${o.paymentStatus}`;
 const mapLink = (a) => h("a", { href: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(a.lat != null ? `${a.lat},${a.lng}` : `${a.line1}, ${a.city} ${a.pincode}`)}`, target: "_blank", rel: "noopener" }, "Open in Maps");
-const PROBLEM = { missing: "Something is missing", wrong: "Wrong product", damaged: "Damaged or spoiled", expired: "Past its use-by date", late: "Late or not delivered", other: "Something else" };
+const PROBLEM = { missing: "Something is missing", wrong: "Wrong product", damaged: "Damaged or spoiled", expired: "Past its use-by date", late: "Late or not delivered", payment: "Problem with the payment", other: "Something else" };
 const reason = (title, yes, fn) => formDialog(title, [{ name: "reason", label: "Reason", required: true }], yes, fn);
 const orders = list({
   title: "Orders", path: "/orders", search: "Order no. or full mobile", statuses: ["late", "failed", "awaiting_payment", "placed", "accepted", "packed", "out_for_delivery", "delivered", "cancelled", "refunded"],
@@ -347,6 +347,7 @@ async function settings(reload) {
     { name: "upiEnabled", label: "Accept UPI", type: "check", value: s.upiEnabled }, { name: "codEnabled", label: "Accept cash on delivery", type: "check", value: s.codEnabled },
     { name: "codMaxOpen", label: "Cash orders one customer may have at the same time", type: "number", value: s.codMaxOpen, max: 50, help: "Protects shops from false orders. Leave empty for no limit." }, { name: "codMaxAmount", label: "Highest amount for a cash order (₹)", type: "money", value: s.codMaxAmount, help: "Leave empty for no limit" },
     { name: "phoneCheck", label: "Check the customer's mobile number with an SMS code", type: "select", value: s.phoneCheck, options: [["off", "No"], ["cod", "Before the first cash order"], ["all", "Before the first order"]], help: "Set up Online payment & SMS first. Turn this on when customers have app 1.0.0 or newer." },
+    { name: "smsLogin", label: "Customers may log in with an SMS code", type: "check", value: s.smsLogin, help: "Only for numbers that were confirmed with an SMS code before. Everyone can still use the password. Every code costs you one SMS. Needs app 1.3.0 or newer." },
     { name: "codCollector", label: "Who keeps the cash on COD orders?", type: "select", value: s.codCollector, options: [["vendor", "The shop delivers and keeps the cash (owes you commission + delivery fee)"], ["platform", "You collect the cash (you owe the shop its earning)"]] },
     { name: "paymentWindowMinutes", label: "Minutes to pay before a UPI or online order is cancelled", type: "number", value: s.paymentWindowMinutes, required: true }, { name: "supportPhone", label: "Support mobile (shown to customers)", value: s.supportPhone },
     { name: "supportWhatsapp", label: "WhatsApp number for support", value: s.supportWhatsapp, help: "10 digits. The app then shows a WhatsApp button. Leave empty for no button." },

@@ -54,7 +54,15 @@ import kotlinx.serialization.Serializable
 /** The products this person saved, and those they are waiting for. */
 @Serializable data class Marks(val wished: List<Int> = emptyList(), val waiting: List<Int> = emptyList())
 @Serializable data class HomeSection(val category: Category, val products: List<Product>)
-@Serializable data class Home(val area: Area? = null, val categories: List<Category>, val deals: List<Product>, val sections: List<HomeSection>, val banners: List<Banner> = emptyList())
+@Serializable data class Home(val area: Area? = null, val categories: List<Category>, val deals: List<Product>, val sections: List<HomeSection>, val banners: List<Banner> = emptyList(),
+    /** Follow from real orders. Empty when there is nothing true to show; [buyAgain] and [recommended] only after logging in. */
+    val bestSellers: List<Product> = emptyList(), val trending: List<Product> = emptyList(), val buyAgain: List<Product> = emptyList(), val recommended: List<Product> = emptyList(), val stores: List<StoreInfo> = emptyList(),
+)
+/** A shop as customers see it. [here] and [etaMinutes] are about the customer's address, and only known on the shop's own page. */
+@Serializable data class StoreInfo(
+    val id: Int, val storeName: String, val isOpen: Boolean = true, val opensAt: String? = null, val rating: Double? = null, val ratingCount: Int = 0, val products: Int = 0,
+    val here: Boolean = true, val etaMinutes: Int? = null, val fssai: String = "",
+)
 
 @Serializable data class AddressInput(
     val label: String, val recipient: String, val phone: String, val line1: String, val landmark: String,
@@ -100,6 +108,8 @@ import kotlinx.serialization.Serializable
     val id: Int, val status: String, val storeName: String, val storePhone: String = "", val subtotal: Int, val deliveryShare: Int, val total: Int,
     val cancelReason: String = "", val items: List<OrderItem>, val events: List<OrderEvent> = emptyList(), val refunds: List<Refund>? = null, val removals: List<Removal>? = null, val deliveryCode: String? = null, val complaints: List<Complaint>? = null,
     val rider: RiderInfo? = null, val returns: List<ReturnInfo>? = null, val returnUntil: String? = null, val deliveryProblem: String? = null,
+    /** Someone will bring it. Who, the customer sees once it is on the way. */
+    val riderChosen: Boolean = false,
 )
 @Serializable data class RiderInfo(val id: Int, val name: String, val phone: String, val own: Boolean = false, val place: RiderPlace? = null)
 @Serializable data class RiderPlace(val lat: Double, val lng: Double, val seenAt: String)
@@ -108,7 +118,19 @@ import kotlinx.serialization.Serializable
     val isOpen get() = status in listOf("requested", "approved", "collected")
 }
 /** A problem the customer reported. [reply] is the answer, once [status] is no longer "open". */
-@Serializable data class Complaint(val id: Int, val kind: String, val detail: String, val status: String, val reply: String = "", val hasPhoto: Boolean = false)
+@Serializable data class Complaint(val id: Int, val kind: String, val detail: String, val status: String, val reply: String = "", val hasPhoto: Boolean = false, val createdAt: String = "")
+/** What a customer asked about, over all orders. */
+@Serializable data class Support(val problems: List<SupportItem> = emptyList(), val returns: List<SupportItem> = emptyList(), val refunds: List<SupportRefund> = emptyList())
+/** A problem or a return. [kind] and [status] mean the same as in [Complaint] and [ReturnInfo]. */
+@Serializable data class SupportItem(
+    val id: Int, val kind: String, val detail: String = "", val status: String, val reply: String = "", val createdAt: String, val orderId: Int, val orderCode: String, val storeName: String = "", val items: String? = null,
+)
+@Serializable data class SupportRefund(
+    val id: Int, val amount: Int, val status: String, val reference: String = "", val reason: String = "", val detail: String = "", val createdAt: String, val paymentMethod: String = "", val orderId: Int, val orderCode: String,
+)
+/** What this person rated, and what was delivered but not rated yet. */
+@Serializable data class MyReviews(val mine: List<RatedProduct> = emptyList(), val waiting: List<RatedProduct> = emptyList())
+@Serializable data class RatedProduct(val productId: Int, val name: String, val imageUrl: String? = null, val rating: Int = 0, val body: String = "")
 /** What of an old order can be bought now. */
 @Serializable data class Again(val items: List<AgainItem>, val missing: List<String> = emptyList())
 @Serializable data class AgainItem(val product: Product, val qty: Int)
@@ -159,7 +181,7 @@ import kotlinx.serialization.Serializable
 @Serializable data class OpenInput(val isOpen: Boolean)
 @Serializable data class Dashboard(
     val newOrders: Int, val activeOrders: Int, val products: Int, val lowStock: Int, val todaySales: Long, val totalSales: Long,
-    val totalCommission: Long, val totalEarnings: Long, val balance: Long,
+    val totalCommission: Long, val totalEarnings: Long, val balance: Long, val weekSales: Long = 0, val monthSales: Long = 0, val monthOrders: Int = 0,
 )
 /** What Sukoon Mart billed the shop for a month ("2026-12") of commission. */
 @Serializable data class CommissionBill(val id: Int, val number: String, val kind: String, val period: String, val total: Int)
@@ -221,7 +243,7 @@ import kotlinx.serialization.Serializable
 @Serializable data class PushConfig(val projectId: String, val appId: String, val apiKey: String, val senderId: String)
 @Serializable data class PushSetup(val config: PushConfig? = null)
 @Serializable data class PhoneInput(val token: String)
-@Serializable data class AppConfig(val minVersion: Int = 0, val latestVersion: Int = 0, val supportWhatsapp: String = "", val supportPhone: String = "")
+@Serializable data class AppConfig(val minVersion: Int = 0, val latestVersion: Int = 0, val supportWhatsapp: String = "", val supportPhone: String = "", val smsLogin: Boolean = false)
 @Serializable data class CrashReport(val app: String, val version: Int, val device: String, val android: String, val trace: String)
 @Serializable data class PhoneNumber(val phone: String)
 @Serializable data class PhoneCode(val phone: String, val code: String)

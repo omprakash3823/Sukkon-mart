@@ -42,6 +42,16 @@ export async function saveReview(userId: number, productId: number, b: z.infer<t
     await recount(t, g);
   });
 }
+/** What this person wrote, and what they received but have not rated yet. */
+export async function reviewsBy(userId: number) {
+  const [mine, waiting] = await Promise.all([
+    db.many("SELECT r.group_id AS product_id, p.name, p.image_url, r.rating, r.body, r.updated_at AS created_at FROM reviews r JOIN products p ON p.id=r.group_id WHERE r.user_id=$1 ORDER BY r.updated_at DESC LIMIT 100", [userId]),
+    db.many(`SELECT p.group_id AS product_id, (array_agg(i.name ORDER BY i.id DESC))[1] AS name, (array_agg(i.image_url ORDER BY i.id DESC))[1] AS image_url, max(vo.delivered_at) AS delivered_at
+      FROM order_items i JOIN products p ON p.id=i.product_id JOIN vendor_orders vo ON vo.id=i.vendor_order_id JOIN orders o ON o.id=vo.order_id JOIN vendors v ON v.id=vo.vendor_id
+      WHERE o.user_id=$1 AND vo.status='delivered' AND v.owner_user_id<>$1 AND NOT EXISTS (SELECT 1 FROM reviews r WHERE r.user_id=$1 AND r.group_id=p.group_id) GROUP BY p.group_id ORDER BY max(vo.delivered_at) DESC LIMIT 30`, [userId]),
+  ]);
+  return { mine, waiting };
+}
 export async function removeReviewsOf(t: Db, userId: number) {
   for (const { groupId } of await t.many("DELETE FROM reviews WHERE user_id=$1 RETURNING group_id", [userId])) await recount(t, groupId);
 }

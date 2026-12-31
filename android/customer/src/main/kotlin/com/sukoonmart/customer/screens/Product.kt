@@ -12,6 +12,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -53,6 +54,9 @@ fun ProductScreen(nav: NavHostController, vm: ProductVm = viewModel()) {
     val load by vm.product.state.collectAsStateWithLifecycle()
     val similar by vm.similar.state.collectAsStateWithLifecycle()
     val mine by vm.mine.state.collectAsStateWithLifecycle()
+    val together by vm.together.state.collectAsStateWithLifecycle()
+    val shop by vm.shop.state.collectAsStateWithLifecycle()
+    val place by vm.store.place.collectAsStateWithLifecycle()
     val markError by vm.store.markError.collectAsStateWithLifecycle()
     var rating by rememberSaveable { mutableStateOf(false) }
     if (rating) load.data?.let { p -> ReviewDialog(p.id, p.name, { rating = false }) { rating = false; vm.reviewed() } }
@@ -66,7 +70,8 @@ fun ProductScreen(nav: NavHostController, vm: ProductVm = viewModel()) {
                 BadgedBox({ if (count > 0) Badge(containerColor = Brand.DeepOrange, contentColor = Color.White) { Text(if (count > 99) "99+" else "$count") } }) { Icon(AppIcons.Bag, tr("View cart")) }
             }
         }
-        LoadContent(load, { vm.product.refresh() }, waiting = { SkeletonProduct() }) { p ->
+        LoadContent(load, { vm.product.refresh() }, waiting = { SkeletonProduct() }) { found ->
+            val p = if (shop.data?.here == false) found.copy(here = false) else found
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = Space.l)) {
                 key(p.id) { Photos(p) }
                 Column(Modifier.padding(horizontal = Space.l).padding(top = Space.m), Arrangement.spacedBy(Space.s)) {
@@ -78,6 +83,7 @@ fun ProductScreen(nav: NavHostController, vm: ProductVm = viewModel()) {
                     Text(listOfNotNull(if (p.mrp > p.price) "You save ${rupees(p.mrp - p.price)}" else null, "Inclusive of all taxes").joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = Brand.Muted)
                     when {
                         p.stock == 0 -> Pill("Out of stock", Tone.Bad)
+                        !p.here -> Pill("Does not deliver to your address", Tone.Bad)
                         !p.vendorOpen -> {
                             Pill(p.opensAt?.let { "Store is closed, opens at $it" } ?: "Store is closed right now", Tone.Bad)
                             if (p.vendorTakesLater) Notice("You can order now and choose a later delivery time in the cart.", Tone.Good)
@@ -85,16 +91,24 @@ fun ProductScreen(nav: NavHostController, vm: ProductVm = viewModel()) {
                         p.stock <= 5 -> Pill("Only ${p.stock} left", Tone.Attention)
                         else -> Pill("In stock", Tone.Good)
                     }
+                    if (p.available) shop.data?.etaMinutes?.let { minutes ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(AppIcons.Scooter, null, Modifier.size(20.dp), Brand.Green)
+                            Text("Delivery in about $minutes minutes", style = MaterialTheme.typography.titleSmall)
+                            Text(place?.label.orEmpty(), Modifier.weight(1f), Brand.Muted, MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                     ErrorText(load.error ?: markError)
                     if (p.variants.size > 1) Options(p, vm::choose)
                     Panel(Modifier.padding(top = Space.s)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(Space.m)) {
+                        Row(Modifier.clickable(onClickLabel = tr("See this shop"), role = Role.Button) { nav.navigate("store/${p.vendorId}") }, Arrangement.spacedBy(Space.m), Alignment.CenterVertically) {
                             Icon(AppIcons.Shop, null, tint = Brand.Green)
-                            Column {
+                            Column(Modifier.weight(1f)) {
                                 Text("Sold by", color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
                                 Row(verticalAlignment = Alignment.CenterVertically) { Text(p.vendorName, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleSmall); p.vendorRating?.let { Text("  ★ $it", color = Brand.Muted, style = MaterialTheme.typography.bodyMedium) } }
                                 Text(p.categoryName, color = Brand.Muted, style = MaterialTheme.typography.bodySmall); if (p.fssai.isNotBlank()) Text("FSSAI ${p.fssai}", color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
                             }
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = Brand.Muted)
                         }
                         HorizontalDivider(Modifier.padding(vertical = Space.m), color = Brand.Line)
                         Row(horizontalArrangement = Arrangement.spacedBy(Space.m)) {
@@ -113,6 +127,10 @@ fun ProductScreen(nav: NavHostController, vm: ProductVm = viewModel()) {
                     if (p.ratingCount == 0) Text("No ratings yet. Customers can rate it after delivery.", color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
                     p.reviews.forEach { ReviewRow(it) }
                     if (p.ratingCount > p.reviews.size) TextButton({ nav.navigate("reviews/${p.id}") }) { Text("See all reviews") }
+                }
+                together.data?.takeIf { it.isNotEmpty() }?.let { list ->
+                    SectionHeader("Often bought together", Modifier.padding(start = Space.l, top = Space.m))
+                    ProductRow(list) { nav.navigate("product/${it.id}") }
                 }
                 similar.data?.takeIf { it.isNotEmpty() }?.let { list ->
                     SectionHeader("Similar products", Modifier.padding(start = Space.l, top = Space.m))
@@ -135,7 +153,7 @@ private fun BuyBar(p: Product, store: Store, loading: Boolean, onCart: () -> Uni
         else {
             Column(Modifier.widthIn(max = 140.dp)) { PriceRow(p.price, p.mrp); Text(p.label, color = Brand.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             // Not while another size is loading: this would still add the old one.
-            PrimaryButton(if (p.available) "Add to cart" else "Closed", { store.setQty(p, 1) }, Modifier.weight(1f), p.available && !loading, icon = AppIcons.Bag.takeIf { _ -> p.available })
+            PrimaryButton(if (p.available) "Add to cart" else whyNot(p), { store.setQty(p, 1) }, Modifier.weight(1f), p.available && !loading, icon = AppIcons.Bag.takeIf { _ -> p.available })
         }
     }
 }
@@ -186,7 +204,8 @@ private fun TellMe(p: Product, store: Store) {
     val marks by store.marks.collectAsStateWithLifecycle()
     val on = p.id in marks.waiting
     if (on) AskForNotifications()
-    SecondaryButton(if (on) "We will tell you when it is back. Press to stop." else "Tell me when it is back", { store.setWaiting(p.id, !on) }, Modifier.fillMaxWidth(), icon = Icons.Outlined.Notifications)
+    val guest = !isLoggedIn(); val login = LocalLogin.current
+    SecondaryButton(if (on) "We will tell you when it is back. Press to stop." else "Tell me when it is back", { if (guest) login() else store.setWaiting(p.id, !on) }, Modifier.fillMaxWidth(), icon = Icons.Outlined.Notifications)
 }
 
 @Composable

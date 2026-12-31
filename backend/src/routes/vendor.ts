@@ -127,6 +127,9 @@ vendor.get("/dashboard", async (_req, res) => {
       (SELECT count(*) FROM products WHERE vendor_id=$1 AND NOT is_deleted AND stock <= 5) AS low_stock,
       (SELECT coalesce(sum(net_sales),0) FROM vendor_orders WHERE vendor_id=$1 AND status='delivered'
          AND (delivered_at AT TIME ZONE 'Asia/Kolkata')::date = (now() AT TIME ZONE 'Asia/Kolkata')::date) AS today_sales,
+      (SELECT coalesce(sum(net_sales),0) FROM vendor_orders WHERE vendor_id=$1 AND status='delivered' AND delivered_at > now() - interval '7 days') AS week_sales,
+      (SELECT coalesce(sum(net_sales),0) FROM vendor_orders WHERE vendor_id=$1 AND status='delivered' AND delivered_at > now() - interval '30 days') AS month_sales,
+      (SELECT count(*) FROM vendor_orders WHERE vendor_id=$1 AND status='delivered' AND delivered_at > now() - interval '30 days') AS month_orders,
       (SELECT coalesce(sum(amount) FILTER (WHERE type IN ('sale','sale_reversal')),0) FROM vendor_ledger WHERE vendor_id=$1) AS total_sales,
       (SELECT coalesce(-sum(amount) FILTER (WHERE type LIKE 'commission%'),0) FROM vendor_ledger WHERE vendor_id=$1) AS total_commission,
       (SELECT coalesce(sum(amount) FILTER (WHERE type LIKE 'sale%' OR type LIKE 'commission%'),0) FROM vendor_ledger WHERE vendor_id=$1) AS total_earnings,

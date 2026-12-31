@@ -20,6 +20,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -71,6 +72,9 @@ fun CartScreen(nav: NavHostController, vm: CartVm = viewModel()) {
     val slot by vm.slot.collectAsStateWithLifecycle()
     val useWallet by vm.useWallet.collectAsStateWithLifecycle()
     val options by vm.options.state.collectAsStateWithLifecycle()
+    val changed by vm.changed.collectAsStateWithLifecycle()
+    val guest = !isLoggedIn(); val login = LocalLogin.current
+    val toPlace = { nav.navigate(if (guest) "location" else "addresses") }
     val gstBill by vm.gstBill.collectAsStateWithLifecycle()
     val buyerGstin by vm.buyerGstin
     val buyerName by vm.buyerName
@@ -84,13 +88,20 @@ fun CartScreen(nav: NavHostController, vm: CartVm = viewModel()) {
             LaunchedEffect(methods) { if (method !in methods) methods.firstOrNull()?.let { vm.method.value = it } }
             LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(Space.m), verticalArrangement = Arrangement.spacedBy(Space.m)) {
                 q.freeAbove?.takeIf { q.subtotal > 0 }?.let { item { FreeDelivery(q.subtotal, it, q.deliveryFee == 0) } }
+                changed.filterKeys { it in cart }.values.takeIf { it.isNotEmpty() }?.let { list -> item { Notice(tr("Prices changed since you added these") + ": " + list.joinToString(", ") { "${it.name} ${rupees(it.was)} → ${rupees(it.now)}" }, Tone.Attention) } }
                 val shops = cart.values.groupBy { it.product.vendorName }
                 items(shops.entries.toList(), key = { it.key }) { (shop, lines) -> ShopLines(shop, lines, q) { vm.store.setQty(it, 0) } }
                 item {
                     Panel {
-                        PanelTitle(Icons.Outlined.LocationOn, if (place?.addressId == null) "Add a delivery address" else "Delivering to", if (place?.addressId == null) "Choose" else "Change") { nav.navigate("addresses") }
+                        PanelTitle(Icons.Outlined.LocationOn, if (place?.addressId == null && !guest) "Add a delivery address" else "Delivering to", if (place?.addressId == null && !guest) "Choose" else "Change") { toPlace() }
                         Text(place?.label.orEmpty(), color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
                         Field(note, { vm.note.value = it }, "Note for the store (optional)", Modifier.padding(top = Space.s), max = 200)
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(Space.s)) {
+                            listOf("Leave it at the door", "Call when you arrive", "Please don't ring the bell").map { tr(it) }.forEach { wish ->
+                                val on = wish in note
+                                FilterChip(on, { vm.note.value = if (on) note.replace(wish, "").replace(". .", ".").trim(' ', '.') else listOf(note.trim().trimEnd('.'), wish).filter { it.isNotBlank() }.joinToString(". ").take(200) }, { Text(wish) })
+                            }
+                        }
                     }
                 }
                 options.data?.slots?.takeIf { it.isNotEmpty() }?.let { slots -> item { SlotPanel(slots, slot, q.needsSlot || slot != null && cart.values.any { !it.product.vendorOpen }) { vm.slot.value = it } } }
@@ -146,6 +157,7 @@ fun CartScreen(nav: NavHostController, vm: CartVm = viewModel()) {
                     // Faded while it may not be right any more.
                     Column(Modifier.alpha(if (load.loading || load.error != null) .4f else 1f)) { Text("To pay", color = Brand.Muted, style = MaterialTheme.typography.bodySmall); Text(rupees(q.total), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1) }
                     if (load.error != null) PrimaryButton("Try again", { vm.quote.refresh() }, Modifier.weight(1f), busy = load.loading)
+                    else if (guest) PrimaryButton("Log in to order", login, Modifier.weight(1f))
                     else if (place?.addressId == null) PrimaryButton("Choose delivery address", { nav.navigate("addresses") }, Modifier.weight(1f))
                     else PrimaryButton(if (method != "cod") "Continue to pay" else "Place order", { order() }, Modifier.weight(1f), q.canCheckout && method in methods && gstReady && !load.loading, busy || load.loading)
                 }
@@ -238,8 +250,7 @@ private fun CouponPanel(q: Quote, code: String, offers: List<Coupon>, loading: B
                 Column(Modifier.weight(1f)) {
                     Text(c.code, color = Brand.DeepGreen, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     if (c.title.isNotBlank()) Text(c.title, style = MaterialTheme.typography.bodySmall)
-                    val off = if (c.kind == "percent") "${plainRupees(c.value)}% off" else "${rupees(c.value)} off"
-                    Text(listOfNotNull(off, c.maxDiscount?.let { "at most ${rupees(it)}" }, c.minSubtotal.takeIf { it > 0 }?.let { "from ${rupees(it)}" }, "first order only".takeIf { c.firstOrderOnly }, c.endsOn?.let { "until ${dayLabel(it)}" }).joinToString(" · "), color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
+                    Text(couponTerms(c), color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
                 }
                 TextButton({ onUse(c.code) }) { Text("Use") }
             }
@@ -273,12 +284,9 @@ private fun PayOption(icon: ImageVector, title: String, body: String, selected: 
 
 /** The payment itself happens on Razorpay's page in the browser. This screen waits for the server to see the money. */
 @Composable
-private fun OnlinePay(o: Order, busy: Boolean, error: String?, vm: OrderVm, onClose: () -> Unit) {
+private fun OnlinePay(o: Order, busy: Boolean, error: String?, vm: OrderVm) {
     val context = LocalContext.current
     var opened by rememberSaveable { mutableStateOf(false) }
-    val close by rememberUpdatedState(onClose)
-    LaunchedEffect(o.needsPayment) { if (!o.needsPayment) close() }
-    if (!o.needsPayment) return
     Poll(4) { vm.checkPaid() }
     Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Panel {
@@ -290,9 +298,18 @@ private fun OnlinePay(o: Order, busy: Boolean, error: String?, vm: OrderVm, onCl
         }
         if (opened) Panel {
             Row(verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp); Text("Waiting for your payment…", Modifier.padding(start = 12.dp), fontWeight = FontWeight.SemiBold) }
+            Text("Did the payment fail? Open the payment page again.", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
             Text("This page goes on by itself. If money left your account but the order is cancelled, you get it back.", Modifier.padding(top = 8.dp), color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
         }
     }
+}
+
+/** How a payment stands once there is nothing more to pay. It says only what the server has confirmed. */
+@Composable
+private fun PayResult(o: Order, onOpen: () -> Unit) = when {
+    o.status == "cancelled" -> Message("This order was cancelled", "It was not paid in time, or it was cancelled. If money left your account, you get it back.", action = "View order", icon = Icons.Default.Close, tone = Tone.Bad, onAction = onOpen)
+    o.status == "awaiting_payment" -> Message("We are checking your payment", "Thank you. Your order starts once we have confirmed it. We will tell you.", action = "View order", icon = AppIcons.Clock, tone = Tone.Attention, onAction = onOpen)
+    else -> Message("Payment received", "Your order has been sent to the shop.", action = "View order", icon = Icons.Default.Check, onAction = onOpen)
 }
 
 @Composable
@@ -304,13 +321,15 @@ fun PayScreen(nav: NavHostController, vm: OrderVm = viewModel()) {
     var utr by rememberSaveable { mutableStateOf("") }
     var shot by rememberSaveable { mutableStateOf<Uri?>(null) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { if (it != null) shot = it }
-    LaunchedEffect(Unit) { vm.order.refresh() }
+    // The time to pay can run out while this page is open.
+    Poll(15) { vm.order.refresh(quiet = load.data != null) }
     Column(Modifier.fillMaxSize().background(Brand.Canvas).imePadding()) {
         BackBar(if (load.data?.paymentMethod == "online") "Pay online" else "Pay by UPI", { nav.popBackStack() })
         LoadContent(load, { vm.order.refresh() }, waiting = { SkeletonList() }) { o ->
-            if (o.paymentMethod == "online") { OnlinePay(o, busy, error, vm) { nav.popBackStack() }; return@LoadContent }
+            if (!o.needsPayment) { PayResult(o) { nav.popBackStack() }; return@LoadContent }
+            if (o.paymentMethod == "online") { OnlinePay(o, busy, error, vm); return@LoadContent }
             val upi = o.upi
-            if (!o.needsPayment || upi == null) { Message("No payment needed", "This order is ${statusLabel(o.status).lowercase()}.", action = "View order", icon = Icons.Default.Check) { nav.popBackStack() }; return@LoadContent }
+            if (upi == null) { Message("UPI is not available right now", "Please try again later or contact us.", action = "View order", icon = AppIcons.Alert, tone = Tone.Attention) { nav.popBackStack() }; return@LoadContent }
             Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (o.paymentStatus == "rejected") { Notice("Your last payment was not accepted", Tone.Bad); o.payment?.note?.takeIf { it.isNotBlank() }?.let { Panel { Text(it) } } }
                 Panel {
@@ -329,7 +348,7 @@ fun PayScreen(nav: NavHostController, vm: OrderVm = viewModel()) {
                     shot?.let { AsyncImage(it, "Your screenshot", Modifier.padding(vertical = 8.dp).height(160.dp).clip(MaterialTheme.shapes.medium)) }
                     SecondaryButton(if (shot == null) "Add payment screenshot" else "Change screenshot", { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, Modifier.fillMaxWidth().padding(top = Space.xs), icon = AppIcons.Camera)
                     ErrorText(error)
-                    PrimaryButton("Submit payment details", { vm.pay(utr.trim(), shot) { nav.popBackStack() } }, Modifier.fillMaxWidth().padding(top = 8.dp), utr.trim().length >= 10, busy)
+                    PrimaryButton("Submit payment details", { vm.pay(utr.trim(), shot) {} }, Modifier.fillMaxWidth().padding(top = 8.dp), utr.trim().length >= 10, busy)
                     Text("We check every payment by hand. Your order starts once it is confirmed.", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = Brand.Muted)
                 }
             }
