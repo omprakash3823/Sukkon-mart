@@ -29,6 +29,7 @@ import { hideReview, reviewList } from "../services/reviews.js";
 import { pickupPhoto } from "../services/pickup.js";
 import { addRider, assignBody, assignRider, cashBody, payBody, payRider, rateBody, riderBody, riderChange, riderList, setRate, setRiderActive, takeCash } from "../services/riders.js";
 import { slotBody } from "../services/slots.js";
+import { mapsStatus, saveMaps } from "../services/ways.js";
 import { imageUpload, savePublicImage, sendImage } from "../services/storage.js";
 import { adminAccountLimiter, adminLoginLimiter } from "./limits.js";
 
@@ -513,6 +514,11 @@ admin.put("/sms", async (req, res) => {
   res.json(await smsStatus());
 });
 admin.post("/sms/test", adminLoginLimiter, async (req, res) => { await testSms(z.object({ phone: f.phone }).parse(req.body).phone); res.json({ ok: true }); });
+admin.get("/maps", async (_req, res) => { res.json(await mapsStatus()); });
+admin.put("/maps", async (req, res) => {
+  await saveMaps(z.object({ apiKey: z.union([z.literal(""), z.string().trim().regex(/^[A-Za-z0-9_-]{30,100}$/, "Copy the whole key from Google")]) }).parse(req.body).apiKey);
+  res.json(await mapsStatus());
+});
 admin.get("/gateway", async (_req, res) => { res.json(await gatewayStatus()); });
 admin.put("/gateway", async (req, res) => {
   await saveGateway(z.object({ keyId: z.string().trim().regex(/^rzp_(test|live)_[A-Za-z0-9]{8,40}$/, "The key ID starts with rzp_live_ or rzp_test_"), keySecret: z.string().trim().max(100).default(""), enabled: z.boolean() }).parse(req.body));

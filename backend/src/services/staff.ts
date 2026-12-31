@@ -37,7 +37,7 @@ export function requireRole(req: Request, res: Response, next: NextFunction) {
 
 /* ---------- the record of changes ---------- */
 const QUIET = /\/(invoice|link|connect|uploads|reach)$/; // these change nothing worth recording
-const SECRET = /^current$|password|secret|serviceaccount|googleservices|authkey/i;
+const SECRET = /^current$|password|secret|serviceaccount|googleservices|authkey|apikey/i;
 const clean = (v: any): any => v && typeof v === "object" && !Array.isArray(v)
   ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, SECRET.test(k) ? "(hidden)" : clean(x)])) : typeof v === "string" && v.length > 300 ? `${v.slice(0, 300)}…` : v;
 

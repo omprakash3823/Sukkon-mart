@@ -42,7 +42,9 @@ import com.sukoonmart.core.net.RiderOrder
 import com.sukoonmart.core.net.RiderState
 import com.sukoonmart.core.ui.*
 import com.sukoonmart.core.ui.Text
+import com.sukoonmart.customer.BuildConfig
 import com.sukoonmart.customer.RiderVm
+import com.sukoonmart.customer.Road
 import com.sukoonmart.customer.RidingService
 import java.io.File
 
@@ -50,7 +52,9 @@ import java.io.File
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RiderScreen(vm: RiderVm = viewModel(), onBack: (() -> Unit)?, onShop: () -> Unit) {
-    val here by vm.here.collectAsStateWithLifecycle()
+    val asked by vm.here.collectAsStateWithLifecycle()
+    val shared by RidingService.place.collectAsStateWithLifecycle()
+    val here = listOfNotNull(asked, shared).maxByOrNull { it.elapsedRealtimeNanos }
     val me by vm.me.state.collectAsStateWithLifecycle()
     val open by vm.open.state.collectAsStateWithLifecycle()
     val done by vm.done.state.collectAsStateWithLifecycle()
@@ -86,6 +90,33 @@ fun RiderScreen(vm: RiderVm = viewModel(), onBack: (() -> Unit)?, onShop: () -> 
             "failed" -> NotDeliveredSheet(o.code, { ask = "" }) { problem, note -> vm.failed(o, problem, note) }
         }
     }
+    val leave = { o: RiderOrder ->
+        if (o.pickupCheck) { vm.error.value = null; about = o.id; ask = "start" }
+        // Without a photo there is no sheet that asks about it, so ask the first time.
+        else { if (!RidingService.decided(context)) share(true); vm.move(o, "out_for_delivery") }
+    }
+    val fail = { o: RiderOrder -> vm.error.value = null; about = o.id; ask = "failed" }
+    val finish = { o: RiderOrder -> about = o.id; ask = "delivered" }
+    // Once an order is on the way, its map opens by itself, but only once: after going back it stays closed.
+    var riding by rememberSaveable { mutableIntStateOf(0) }
+    var opened by rememberSaveable { mutableIntStateOf(0) }
+    val onWay = open.data?.firstOrNull { it.status == "out_for_delivery" }?.id
+    LaunchedEffect(onWay) { if (onWay != null && onWay != opened) { opened = onWay; riding = onWay } }
+    open.data?.firstOrNull { it.id == riding }?.let { o ->
+        Poll(5, located) { if (located) vm.locate() }
+        BackHandler { riding = 0 }
+        val roads by vm.roads.collectAsStateWithLifecycle()
+        val at by rememberUpdatedState(here)
+        if (BuildConfig.GOOGLE_MAP) Poll(5, o.id, o.status, here != null) { at?.let { vm.keepRoad(o, it) } }
+        val now by produceState(0) { while (true) { kotlinx.coroutines.delay(15_000); value++ } }
+        LiveJob(o, here, roads[o.id], { riding = 0 }) {
+            roads[o.id]?.let { Text(wayLabel(it, now), color = Brand.Ink, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
+            if (error != null && ask != "start") ErrorText(error)
+            if (!located) SecondaryButton("Allow location", locate, Modifier.fillMaxWidth(), icon = Icons.Outlined.LocationOn)
+            Job(o, here, busy, { leave(o) }, { fail(o) }, null) { finish(o) }
+        }
+        return
+    }
     Column(Modifier.fillMaxSize().background(Brand.Canvas)) {
         BackBar("My deliveries", onBack) { BellButton("rider") { page = "news" } }
         PrimaryTabRow(if (past) 1 else 0, containerColor = Color.White) { Tab(!past, { past = false }, text = { Text("To deliver") }); Tab(past, { past = true }, text = { Text("Delivered") }) }
@@ -104,7 +135,7 @@ fun RiderScreen(vm: RiderVm = viewModel(), onBack: (() -> Unit)?, onShop: () -> 
                     list == null && open.error != null -> item { Message("That didn't load", open.error!!, Modifier.fillParentMaxHeight(.6f), "Try again", AppIcons.Alert, Tone.Attention) { vm.refresh() } }
                     list == null -> item { SkeletonList(Modifier.fillParentMaxHeight(.6f), 3) }
                     list.isEmpty() -> item { Message("Nothing to deliver now", "New deliveries appear here by themselves.", Modifier.fillParentMaxHeight(.6f), icon = AppIcons.Scooter) }
-                    else -> items(list, key = { it.id }) { o -> Job(o, here, busy, { if (o.pickupCheck) { vm.error.value = null; about = o.id; ask = "start" } else vm.move(o, "out_for_delivery") }, { vm.error.value = null; about = o.id; ask = "failed" }) { about = o.id; ask = "delivered" } }
+                    else -> items(list, key = { it.id }) { o -> Job(o, here, busy, { leave(o) }, { fail(o) }, { riding = o.id }) { finish(o) } }
                 }
             } else when {
                 done.items.isEmpty() && done.loading -> item { SkeletonList(Modifier.fillParentMaxHeight(.6f), 3) }
@@ -140,8 +171,26 @@ private fun Summary(m: RiderState, sharing: Boolean, onShare: (Boolean) -> Unit,
     SettingsRow(Icons.Outlined.LocationOn, "Show customers where I am", Modifier.toggleable(sharing, role = Role.Switch, onValueChange = onShare), "Only while an order is on the way, also when you use another app.", end = { Switch(sharing, null) })
 }
 
+private fun shopPin(o: RiderOrder) = if (o.storeLat != null && o.storeLng != null) MapPin(o.storeLat!!, o.storeLng!!, AppIcons.Shop, Brand.Green) else null
+private fun homePin(o: RiderOrder) = o.address?.let { a -> if (a.lat != null && a.lng != null) MapPin(a.lat!!, a.lng!!, Icons.Default.Home, Brand.DeepOrange) else null }
+
+/** One delivery on a map over the whole screen: this phone, and where to go next. */
 @Composable
-private fun Job(o: RiderOrder, here: Location?, busy: Boolean, onLeave: () -> Unit, onFailed: () -> Unit, onDelivered: () -> Unit) = Panel {
+private fun LiveJob(o: RiderOrder, here: Location?, road: Road?, onBack: () -> Unit, sheet: @Composable ColumnScope.() -> Unit) {
+    val context = LocalContext.current
+    val left = o.status == "out_for_delivery"
+    val goal = if (left) homePin(o) else shopPin(o)
+    MapWithSheet(onBack, { covered ->
+        val me = here?.let { val (lat, lng) = gliding(it.latitude, it.longitude); MapPin(lat, lng, AppIcons.Scooter, Brand.Ink) }
+        // Before the goods are collected, the customer's address shows where it goes after the shop.
+        val pins = listOfNotNull(me, goal, homePin(o).takeIf { !left })
+        TripMap(pins, "Show the way", if (me != null && goal != null) listOf(Leg(me, goal, road)) else emptyList(), live = me != null, bottom = covered)
+    }, { Button({ if (left) openMap(context, o.address?.lat, o.address?.lng, o.address?.oneLine.orEmpty()) else openMap(context, o.storeLat, o.storeLng, o.storeAddress) }, elevation = ButtonDefaults.buttonElevation(4.dp)) { Icon(AppIcons.Way, null, Modifier.size(20.dp)); Text("Start navigation", Modifier.padding(start = Space.s)) } }, sheet)
+}
+
+/** Without [onMap] it lies on the map already, and shows only the next stop. */
+@Composable
+private fun Job(o: RiderOrder, here: Location?, busy: Boolean, onLeave: () -> Unit, onFailed: () -> Unit, onMap: (() -> Unit)?, onDelivered: () -> Unit) = Panel {
     val context = LocalContext.current
     val gap = Modifier.padding(top = Space.m)
     val left = o.status == "out_for_delivery" // the shop is done, the customer is next
@@ -149,21 +198,22 @@ private fun Job(o: RiderOrder, here: Location?, busy: Boolean, onLeave: () -> Un
     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(Space.s), Alignment.CenterVertically) { Text(o.code, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold); StatusPill(o.status) }
     if (o.slotStart != null && o.slotEnd != null) Notice("Deliver ${slotLabel(o.slotStart!!, o.slotEnd!!)}", Tone.Info, gap, AppIcons.Clock)
     if (o.status == "packed") o.deliveryProblem?.let { Notice("Not delivered: ${notDeliveredLabel(it)}. Ask the shop if you should try again.", Tone.Bad, gap) }
-    Stop(AppIcons.Shop, "Collect from", o.storeName, o.storeAddress, !left, o.address != null, { toShop() }) { dial(context, o.storePhone) }
+    if (onMap != null || !left) Stop(AppIcons.Shop, "Collect from", o.storeName, o.storeAddress, !left, o.address != null, { toShop() }) { dial(context, o.storePhone) }
     o.address?.let { a ->
         val toCustomer = { openMap(context, a.lat, a.lng, a.oneLine) }
+        if (onMap == null && left) Spacer(Modifier.height(Space.m)) // the shop is not above it
         Stop(Icons.Outlined.Home, "Bring to", a.recipient, a.oneLine, left, false, { toCustomer() }) { dial(context, a.phone) }
-        val shop = if (o.storeLat != null && o.storeLng != null) MapPin(o.storeLat!!, o.storeLng!!, AppIcons.Shop, Brand.Green) else null
-        val home = if (a.lat != null && a.lng != null) MapPin(a.lat!!, a.lng!!, Icons.Default.Home, Brand.DeepOrange) else null
+        val shop = shopPin(o); val home = homePin(o)
         val me = here?.let { MapPin(it.latitude, it.longitude, AppIcons.Scooter, Brand.Ink) }
         val goal = if (left) home else shop
         // From here to the next stop. Without this phone's place: from the shop to the customer.
-        if (goal != null && (me ?: shop) != null) PlacesMap(me ?: shop!!, if (me != null) goal else home, "Show the way", gap, if (left) 240.dp else 180.dp, line = me != null) { if (left) toCustomer() else toShop() }
-        if (goal != null && me != null) Row(Modifier.padding(top = Space.s), Arrangement.spacedBy(Space.s), Alignment.CenterVertically) {
+        if (onMap != null && goal != null && (me ?: shop) != null) PlacesMap(me ?: shop!!, if (me != null) goal else home, "Show the way", gap, if (left) 240.dp else 180.dp, line = me != null, onClick = onMap)
+        // On the live map with a road, the way by road is said above.
+        if (goal != null && me != null && !(onMap == null && BuildConfig.GOOGLE_MAP)) Row(Modifier.padding(top = Space.s), Arrangement.spacedBy(Space.s), Alignment.CenterVertically) {
             Text(if (left) "To the customer" else "To the shop", style = MaterialTheme.typography.titleSmall)
             Text(distanceLabel(straightKm(me.lat, me.lng, goal.lat, goal.lng)), Modifier.weight(1f), Brand.Muted, MaterialTheme.typography.bodySmall)
         }
-        SecondaryButton(if (left) "Show the way to the customer" else "Show the way to the shop", { if (left) toCustomer() else toShop() }, gap.fillMaxWidth(), icon = Icons.Default.LocationOn)
+        if (onMap != null) SecondaryButton(if (left) "Show the way to the customer" else "Show the way to the shop", { if (left) toCustomer() else toShop() }, gap.fillMaxWidth(), icon = Icons.Default.LocationOn)
     }
     Text(o.items, gap, style = MaterialTheme.typography.bodyMedium)
     if (o.note.isNotBlank()) Notice("Note: ${o.note}", Tone.Attention, gap, AppIcons.Chat)

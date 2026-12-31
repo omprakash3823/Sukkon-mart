@@ -98,7 +98,7 @@ private fun OrderCard(o: Order, busy: Boolean, onOpen: () -> Unit, onPay: () -> 
         else Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = Brand.Muted)
     }
 }
-private fun headline(o: Order) = if (o.status == "awaiting_payment" && o.paymentStatus == "submitted") "Checking payment" else statusLabel(o.status)
+internal fun headline(o: Order) = if (o.status == "awaiting_payment" && o.paymentStatus == "submitted") "Checking payment" else statusLabel(o.status)
 
 @Composable
 fun OrderScreen(nav: NavHostController, vm: OrderVm = viewModel()) {
@@ -121,12 +121,11 @@ fun OrderScreen(nav: NavHostController, vm: OrderVm = viewModel()) {
     val coming = load.data?.vendorOrders.orEmpty().any { it.rider?.place != null }
     Poll(if (coming) 6 else 12, coming) { if (load.data?.isOpen != false) vm.order.refresh(quiet = load.data != null) }
     if (confirm) ConfirmDialog("Cancel this order?", "This cancels every item in the order.", "Cancel order", { confirm = false }) { vm.cancel("Cancelled by customer") }
-    Column(Modifier.fillMaxSize().background(Brand.Canvas)) {
-        BackBar(load.data?.code ?: "Order", { nav.popBackStack() }) { IconButton({ vm.order.refresh() }, enabled = !load.loading) { Icon(Icons.Default.Refresh, tr("Refresh")) } }
-        WhenBackOnline { vm.order.refresh() }
-        LoadContent(load, { vm.order.refresh() }, waiting = { SkeletonList() }) { o ->
-            Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(Space.m), verticalArrangement = Arrangement.spacedBy(Space.m)) {
-                Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(if (o.status == "cancelled") Brand.Red else if (o.needsPayment) Brand.DeepOrange else Brand.Green).padding(Space.l), Arrangement.spacedBy(Space.m), Alignment.CenterVertically) {
+    WhenBackOnline { vm.order.refresh() }
+    val live = load.data?.takeIf(::showsLive)
+    /** Everything about the order. On the live map, [LiveOrder] already says how it stands and who brings it. */
+    val details: @Composable ColumnScope.(Order, Boolean) -> Unit = { o, onMap ->
+                if (!onMap) Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(if (o.status == "cancelled") Brand.Red else if (o.needsPayment) Brand.DeepOrange else Brand.Green).padding(Space.l), Arrangement.spacedBy(Space.m), Alignment.CenterVertically) {
                     Box(Modifier.size(44.dp).clip(CircleShape).background(Color.White.copy(alpha = .18f)), Alignment.Center) { Icon(statusIcon(o), null, tint = Color.White) }
                     Column {
                         Text(headline(o), color = Color.White, style = MaterialTheme.typography.titleLarge)
@@ -146,7 +145,7 @@ fun OrderScreen(nav: NavHostController, vm: OrderVm = viewModel()) {
                     Text("Where should we send your refund?", color = Brand.DeepOrange, fontWeight = FontWeight.Bold)
                     RefundUpiField("", busy, vm::setRefundUpi)
                 }
-                o.vendorOrders.forEach { s -> ShopPart(s, o.address, o.paymentMethod != "cod", busy, { vm.error.value = null; returning = s.id }, vm::withdrawReturn, { rating = it }) { vm.error.value = null; problem = s.id } }
+                o.vendorOrders.forEach { s -> ShopPart(s, o.address, o.paymentMethod != "cod", busy, onMap, { vm.error.value = null; returning = s.id }, vm::withdrawReturn, { rating = it }) { vm.error.value = null; problem = s.id } }
                 if (!o.isOpen) PrimaryButton("Order again", { vm.orderAgain(o.id) { gone -> if (gone.isEmpty()) nav.navigate("cart") else missing = gone } }, Modifier.fillMaxWidth(), busy = busy)
                 Panel {
                     CardTitle(AppIcons.Receipt, "Bill")
@@ -168,15 +167,22 @@ fun OrderScreen(nav: NavHostController, vm: OrderVm = viewModel()) {
                     if (o.supportWhatsapp.isNotBlank()) SettingsRow(AppIcons.Chat, "WhatsApp support") { if (!openWhatsApp(context, o.supportWhatsapp, "Order ${o.code}: ")) vm.error.value = "No app found to open WhatsApp." }
                     if (o.supportPhone.isNotBlank()) SettingsRow(Icons.Outlined.Phone, "Call support", body = o.supportPhone) { context.startActivity(Intent(Intent.ACTION_DIAL, "tel:${o.supportPhone}".toUri())) }
                 }
-                val live = o.vendorOrders.filter { it.status != "cancelled" }
-                if (o.paymentStatus != "submitted" && live.isNotEmpty() && live.all { it.status == "placed" || it.status == "awaiting_payment" })
+                val left = o.vendorOrders.filter { it.status != "cancelled" }
+                if (o.paymentStatus != "submitted" && left.isNotEmpty() && left.all { it.status == "placed" || it.status == "awaiting_payment" })
                     SecondaryButton("Cancel order", { confirm = true }, Modifier.fillMaxWidth(), enabled = !busy, danger = true)
-            }
+    }
+    val roads by vm.roads.collectAsStateWithLifecycle()
+    if (BuildConfig.GOOGLE_MAP) Poll(5, coming) { if (coming) vm.keepRoads() }
+    if (live != null) { LiveOrder(live, roads, { nav.popBackStack() }) { details(live, true) }; return }
+    Column(Modifier.fillMaxSize().background(Brand.Canvas)) {
+        BackBar(load.data?.code ?: "Order", { nav.popBackStack() }) { IconButton({ vm.order.refresh() }, enabled = !load.loading) { Icon(Icons.Default.Refresh, tr("Refresh")) } }
+        LoadContent(load, { vm.order.refresh() }, waiting = { SkeletonList() }) { o ->
+            Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(Space.m), verticalArrangement = Arrangement.spacedBy(Space.m)) { details(o, false) }
         }
     }
 }
 
-private fun statusIcon(o: Order) = when (o.status) {
+internal fun statusIcon(o: Order) = when (o.status) {
     "delivered" -> Icons.Default.Check; "cancelled" -> Icons.Default.Close; "out_for_delivery" -> AppIcons.Scooter; "packed" -> AppIcons.Box; "accepted" -> AppIcons.Shop; "refunded" -> AppIcons.Return
     "awaiting_payment" -> AppIcons.Wallet; else -> AppIcons.Receipt
 }
@@ -184,11 +190,10 @@ private fun statusIcon(o: Order) = when (o.status) {
 private fun CardTitle(icon: ImageVector, text: String) = Row(Modifier.padding(bottom = Space.s), Arrangement.spacedBy(Space.m), Alignment.CenterVertically) {
     Icon(icon, null, tint = Brand.Green); Text(text, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
 }
-private val steps = listOf("placed", "accepted", "packed", "out_for_delivery", "delivered")
+internal val steps = listOf("placed", "accepted", "packed", "out_for_delivery", "delivered")
 
 @Composable
-private fun ShopPart(s: ShopOrder, address: Address, prepaid: Boolean, busy: Boolean, onReturn: () -> Unit, onWithdraw: (Int) -> Unit, onRate: (OrderItem) -> Unit, onProblem: () -> Unit) = Panel {
-    val context = LocalContext.current
+private fun ShopPart(s: ShopOrder, address: Address, prepaid: Boolean, busy: Boolean, onMap: Boolean, onReturn: () -> Unit, onWithdraw: (Int) -> Unit, onRate: (OrderItem) -> Unit, onProblem: () -> Unit) = Panel {
     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(Space.m), Alignment.CenterVertically) { 
         Icon(AppIcons.Shop, null, tint = Brand.Green)
         // The status moves below a long name.
@@ -201,19 +206,8 @@ private fun ShopPart(s: ShopOrder, address: Address, prepaid: Boolean, busy: Boo
     if (s.status == "accepted" || s.status == "packed" && s.deliveryProblem == null) Text(
         if (s.riderChosen) "A delivery person has been chosen. You see who it is when your order leaves the shop." else if (s.status == "accepted") "The shop is getting your order ready." else "Packed and waiting to be picked up.",
         Modifier.padding(top = Space.xs), color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
-    s.deliveryCode?.let { code ->
-        Column(Modifier.padding(top = Space.s).fillMaxWidth().clip(MaterialTheme.shapes.medium).background(Brand.LeafTint).padding(Space.l), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("Delivery code", color = Brand.DeepGreen, style = MaterialTheme.typography.titleSmall)
-            Text(code.toList().joinToString(" "), color = Brand.DeepGreen, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-            Text("Tell it to the delivery person only after you have received your order.", style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
-        }
-    }
-    s.rider?.let { r ->
-        Row(Modifier.padding(top = Space.m), Arrangement.spacedBy(Space.m), Alignment.CenterVertically) {
-            Box(Modifier.size(40.dp).clip(CircleShape).background(Brand.LeafTint), Alignment.Center) { Icon(AppIcons.Scooter, null, tint = Brand.DeepGreen) }
-            Column(Modifier.weight(1f)) { Text("Delivery person", color = Brand.Muted, style = MaterialTheme.typography.bodySmall); Text(r.name, style = MaterialTheme.typography.titleSmall) }
-            FilledTonalIconButton({ dial(context, r.phone) }, Modifier.size(48.dp), colors = IconButtonDefaults.filledTonalIconButtonColors(Brand.LeafTint, Brand.DeepGreen)) { Icon(Icons.Default.Call, tr("Call ${r.name}")) }
-        }
+    if (!onMap) { DeliveryCode(s, Modifier.padding(top = Space.s)); Bringer(s, Modifier.padding(top = Space.m)) }
+    if (!onMap) s.rider?.let { r ->
         val at = r.place
         if (at != null) RiderMap(at, address.lat, address.lng, Modifier.padding(top = Space.m))
         else Text("Their location is not shared right now. You can call them.", Modifier.padding(top = Space.s), color = Brand.Muted, style = MaterialTheme.typography.bodySmall)

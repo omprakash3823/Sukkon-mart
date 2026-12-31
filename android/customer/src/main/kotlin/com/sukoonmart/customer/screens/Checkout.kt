@@ -70,6 +70,7 @@ fun CartScreen(nav: NavHostController, vm: CartVm = viewModel()) {
     if (checkPhone) PhoneCheckDialog({ vm.checkPhone.value = false }) { vm.checkPhone.value = false; order() }
     val coupon by vm.coupon.collectAsStateWithLifecycle()
     val slot by vm.slot.collectAsStateWithLifecycle()
+    val later by vm.later.collectAsStateWithLifecycle()
     val useWallet by vm.useWallet.collectAsStateWithLifecycle()
     val options by vm.options.state.collectAsStateWithLifecycle()
     val changed by vm.changed.collectAsStateWithLifecycle()
@@ -85,12 +86,16 @@ fun CartScreen(nav: NavHostController, vm: CartVm = viewModel()) {
         if (cart.isEmpty()) { Message("Your cart is empty", "Add a few things and they will show up here.", action = "Start shopping", icon = AppIcons.Bag) { nav.openTab("home") }; return@Column }
         LoadContent(load, { vm.quote.refresh() }, Modifier.weight(1f), { SkeletonList(Modifier.weight(1f)) }) { q ->
             val methods = listOfNotNull("cod".takeIf { q.codEnabled }, "online".takeIf { q.onlineEnabled }, "upi".takeIf { q.upiEnabled })
+            // Only a chosen time is possible while a shop is closed.
+            val closed = q.needsSlot || slot != null && cart.values.any { !it.product.vendorOpen }
+            LaunchedEffect(closed) { if (closed && !later) vm.schedule() }
             LaunchedEffect(methods) { if (method !in methods) methods.firstOrNull()?.let { vm.method.value = it } }
             LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(Space.m), verticalArrangement = Arrangement.spacedBy(Space.m)) {
                 q.freeAbove?.takeIf { q.subtotal > 0 }?.let { item { FreeDelivery(q.subtotal, it, q.deliveryFee == 0) } }
                 changed.filterKeys { it in cart }.values.takeIf { it.isNotEmpty() }?.let { list -> item { Notice(tr("Prices changed since you added these") + ": " + list.joinToString(", ") { "${it.name} ${rupees(it.was)} → ${rupees(it.now)}" }, Tone.Attention) } }
                 val shops = cart.values.groupBy { it.product.vendorName }
                 items(shops.entries.toList(), key = { it.key }) { (shop, lines) -> ShopLines(shop, lines, q) { vm.store.setQty(it, 0) } }
+                item { WhenPanel(options, q.etaMinutes, later, slot, closed, vm::getNow, vm::schedule) { vm.slot.value = it } }
                 item {
                     Panel {
                         PanelTitle(Icons.Outlined.LocationOn, if (place?.addressId == null && !guest) "Add a delivery address" else "Delivering to", if (place?.addressId == null && !guest) "Choose" else "Change") { toPlace() }
@@ -104,7 +109,6 @@ fun CartScreen(nav: NavHostController, vm: CartVm = viewModel()) {
                         }
                     }
                 }
-                options.data?.slots?.takeIf { it.isNotEmpty() }?.let { slots -> item { SlotPanel(slots, slot, q.needsSlot || slot != null && cart.values.any { !it.product.vendorOpen }) { vm.slot.value = it } } }
                 item { CouponPanel(q, coupon, options.data?.coupons.orEmpty(), load.loading) { vm.coupon.value = it } }
                 item {
                     Panel {
@@ -147,6 +151,7 @@ fun CartScreen(nav: NavHostController, vm: CartVm = viewModel()) {
                 val missing = when {
                     !q.needsSlot && q.items.any { it.problem != null } -> "Some products cannot be bought now. Change or remove them above."
                     q.needsSlot -> if (slot == null) "A shop is closed now. Choose a delivery time above." else "A shop is closed at this time. Choose another delivery time above."
+                    later && slot == null -> "Choose a delivery time above, or Get it now."
                     q.subtotal < q.minOrder -> "Minimum order here is ${rupees(q.minOrder)}"
                     methods.isEmpty() -> "No payment method is available right now"
                     !gstReady -> "Enter your 15-character GSTIN, business name and registered address with pincode"
@@ -159,7 +164,7 @@ fun CartScreen(nav: NavHostController, vm: CartVm = viewModel()) {
                     if (load.error != null) PrimaryButton("Try again", { vm.quote.refresh() }, Modifier.weight(1f), busy = load.loading)
                     else if (guest) PrimaryButton("Log in to order", login, Modifier.weight(1f))
                     else if (place?.addressId == null) PrimaryButton("Choose delivery address", { nav.navigate("addresses") }, Modifier.weight(1f))
-                    else PrimaryButton(if (method != "cod") "Continue to pay" else "Place order", { order() }, Modifier.weight(1f), q.canCheckout && method in methods && gstReady && !load.loading, busy || load.loading)
+                    else PrimaryButton(if (method != "cod") "Continue to pay" else "Place order", { order() }, Modifier.weight(1f), q.canCheckout && (!later || slot != null) && method in methods && gstReady && !load.loading, busy || load.loading)
                 }
             }
         }
@@ -259,16 +264,32 @@ private fun CouponPanel(q: Quote, code: String, offers: List<Coupon>, loading: B
     }
 }
 
+/** Right away, or at a time the customer chooses. */
 @Composable
-private fun SlotPanel(slots: List<Slot>, chosen: Slot?, closed: Boolean, onChoose: (Slot?) -> Unit) = Panel {
+private fun WhenPanel(options: com.sukoonmart.core.data.Load<CheckoutOptions>, eta: Int, later: Boolean, chosen: Slot?, closed: Boolean, onNow: () -> Unit, onLater: () -> Unit, onChoose: (Slot) -> Unit) = Panel {
+    val slots = options.data?.slots
     PanelTitle(AppIcons.Clock, "When should it come?")
-    if (!closed || chosen == null) FilterChip(chosen == null, { onChoose(null) }, { Text("As soon as possible") }, enabled = !closed)
-    slots.groupBy { it.date }.forEach { (date, list) ->
-        Text(when (date) { java.time.LocalDate.now().toString() -> "Today"; java.time.LocalDate.now().plusDays(1).toString() -> "Tomorrow"; else -> dayLabel(date) }, Modifier.padding(top = Space.xs), color = Brand.Muted, style = MaterialTheme.typography.titleSmall)
+    Row(Modifier.fillMaxWidth().padding(top = Space.s).height(IntrinsicSize.Min), Arrangement.spacedBy(Space.s)) {
+        WhenCard(AppIcons.Scooter, "Get it now", if (closed) "A shop is closed now" else "In about $eta minutes, live on the map", !later, !closed, Modifier.weight(1f), onNow)
+        WhenCard(AppIcons.Clock, "Schedule delivery", if (slots?.isEmpty() == true) "No delivery times right now" else chosen?.let { slotLabel(it.startsAt, it.endsAt) } ?: "Choose a day and time", later, slots?.isEmpty() != true, Modifier.weight(1f), onLater)
+    }
+    if (later && slots == null) { if (options.loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = Space.m)) else ErrorText(options.error) }
+    if (later) slots.orEmpty().groupBy { it.date }.forEach { (date, list) ->
+        Text(when (date) { java.time.LocalDate.now().toString() -> "Today"; java.time.LocalDate.now().plusDays(1).toString() -> "Tomorrow"; else -> dayLabel(date) }, Modifier.padding(top = Space.m), color = Brand.Muted, style = MaterialTheme.typography.titleSmall)
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
             list.forEach { s -> FilterChip(chosen?.id == s.id && chosen.date == s.date, { onChoose(s) }, { Text(slotLabel(s.startsAt, s.endsAt).substringAfter(", ") + if (s.isFull) " (full)" else "") }, enabled = !s.isFull) }
         }
     }
+}
+@Composable
+private fun WhenCard(icon: ImageVector, title: String, body: String, selected: Boolean, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) = Column(
+    modifier.fillMaxHeight().alpha(if (enabled) 1f else .5f).clip(MaterialTheme.shapes.medium).background(if (selected) Brand.LeafTint else Color.White).border(if (selected) 2.dp else 1.dp, if (selected) Brand.Green else Brand.Line, MaterialTheme.shapes.medium)
+        .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick).padding(Space.m),
+    Arrangement.spacedBy(Space.xs),
+) {
+    Icon(icon, null, tint = Brand.Green)
+    Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+    Text(body, style = MaterialTheme.typography.bodySmall, color = Brand.Muted)
 }
 
 @Composable

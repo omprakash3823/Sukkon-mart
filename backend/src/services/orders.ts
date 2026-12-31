@@ -578,7 +578,7 @@ export async function loadOrders(where: string, params: unknown[], opts: { limit
   const rows = await db.many(
     `SELECT o.*, 'SM' || (100000 + o.id) AS code, u.phone AS customer_phone, u.name AS customer_name, u.refund_upi, (SELECT delivery_code_enabled FROM settings) AS code_enabled, (SELECT return_days FROM settings) AS return_days,
        (SELECT json_agg(x ORDER BY x.id) FROM (
-          SELECT vo.*, v.store_name, ow.phone AS store_phone,
+          SELECT vo.*, v.store_name, v.lat AS store_lat, v.lng AS store_lng, ow.phone AS store_phone,
             (SELECT json_build_object('id', d.id, 'name', d.name, 'phone', du.phone, 'own', d.vendor_id IS NOT NULL, 'place', (SELECT json_build_object('lat', w.lat, 'lng', w.lng, 'seenAt', w.seen_at) FROM rider_places w WHERE w.user_id=d.user_id AND vo.status='out_for_delivery' AND w.seen_at > now() - interval '15 minutes'))
                FROM riders d JOIN users du ON du.id=d.user_id WHERE d.id=vo.delivery_partner_id) AS rider,
             ${RETURNS} AS returns,

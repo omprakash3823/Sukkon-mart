@@ -25,6 +25,7 @@ import { placeBody, riderEarnings, riderJobs, riderOrders, savePlace } from "../
 import { boughtTogether, storePage } from "../services/shelves.js";
 import { openSlots, slotChoice, slotStart } from "../services/slots.js";
 import { supportList } from "../services/support.js";
+import { wayForRider, waysToCustomer } from "../services/ways.js";
 import { mark, marks, wishlist } from "../services/wishlist.js";
 import { imageUpload, savePrivateImage, sendImage } from "../services/storage.js";
 import { accountLimiter, authLimiter, crashLimiter } from "./limits.js";
@@ -350,5 +351,7 @@ customer.post("/rider/orders/:id/failed", requireUser, async (req, res) => {
   await deliveryFailed(idParam(req), "rider", failedBody.parse(req.body), undefined, res.locals.user.id);
   res.json({ ok: true });
 });
+customer.get("/orders/:id/ways", requireUser, async (req, res) => { res.json(await waysToCustomer(idParam(req), res.locals.user.id)); });
+customer.post("/rider/orders/:id/way", requireUser, async (req, res) => { res.json(await wayForRider(idParam(req), res.locals.user.id, placeBody.parse(req.body))); });
 customer.get("/rider/earnings", requireUser, async (req, res) => { res.json(await riderEarnings(res.locals.user.id, f.page.parse(req.query.page))); });
 customer.post("/rider/place", requireUser, async (req, res) => { res.json(await savePlace(res.locals.user.id, placeBody.parse(req.body))); });

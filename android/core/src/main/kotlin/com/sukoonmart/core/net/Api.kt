@@ -82,6 +82,8 @@ interface CustomerApi {
     @POST("rider/orders/{id}/failed") suspend fun riderFailed(@Path("id") id: Int, @Body b: FailedInput): Ok
     @Multipart @POST("rider/orders/{id}/start") suspend fun riderStart(@Path("id") id: Int, @Part image: MultipartBody.Part): Ok
     @GET("rider/earnings") suspend fun riderEarnings(@Query("page") page: Int = 1): RiderEarnings
+    @GET("orders/{id}/ways") suspend fun ways(@Path("id") id: Int): Ways
+    @POST("rider/orders/{id}/way") suspend fun riderWay(@Path("id") id: Int, @Body b: PlaceInput): Ways
     @POST("rider/place") suspend fun ridingAt(@Body b: PlaceInput): PlaceAnswer
     @GET("rider/orders") suspend fun riderOrders(@Query("tab") tab: String, @Query("page") page: Int): Page<RiderOrder>
     @POST("rider/orders/{id}/status") suspend fun riderStatus(@Path("id") id: Int, @Body b: StatusInput): Ok

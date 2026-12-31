@@ -2,6 +2,7 @@ import { z } from "zod";
 import { db, type Row } from "../db.js";
 import { f } from "../lib/http.js";
 import { getSettings } from "./orders.js";
+import { mapsStatus } from "./ways.js";
 
 /**
  * The public legal pages. They describe what this app does, so when the app starts to collect, share or keep
@@ -31,7 +32,7 @@ const esc = (v: unknown) => String(v).replace(/[&<>"']/g, (c) => `&#${c.charCode
 const ul = (...items: (string | false | null | undefined)[]) => `<ul>${items.filter(Boolean).map((i) => `<li>${i}</li>`).join("")}</ul>`;
 const plural = (n: string, one: string) => `${n} ${one}${n === "1" ? "" : "s"}`;
 
-type Ctx = { s: Row; v: (key: string) => string; mail: (key: string) => string; tel: (key: string) => string; support: string };
+type Ctx = { s: Row; v: (key: string) => string; mail: (key: string) => string; tel: (key: string) => string; support: string; maps: boolean };
 type Page = { title: string; body: (c: Ctx) => string };
 
 const officer = ({ v, mail, tel }: Ctx) => `<p>${v("grievanceName")}, ${v("grievanceRole")}<br>Phone: ${tel("grievancePhone")}<br>Email: ${mail("grievanceEmail")}<br>${v("businessName")}, ${v("businessAddress")}</p>
@@ -63,7 +64,7 @@ export const PAGES: Record<string, Page> = {
     "<b>The delivery person</b> sees the name, phone number, address, items and note of the order while they deliver it. You see their name and phone number while your order is on its way, and on a map where they are if they allow it.",
     "<b>Everyone</b> can read a review, with your first name.",
     "<b>Customers</b> see a shop's name. For food they also see its FSSAI number. Its bills also show the owner's name, address and GST number.",
-    "<b>Companies that work for us</b>: the hosting company that runs our server and database, the company that sends our emails, Google (Firebase) for notifications, Razorpay for online payments and refunds, MSG91 for SMS codes, and OpenStreetMap for the map of your delivery, which receives your internet (IP) address and the part of the map you look at. Your phone's own address service, usually Google's, turns your location into an address. They may process data outside India.",
+    `<b>Companies that work for us</b>: the hosting company that runs our server and database, the company that sends our emails, Google (Firebase) for notifications, Razorpay for online payments and refunds, MSG91 for SMS codes, and OpenStreetMap for the map of your delivery, which receives your internet (IP) address and the part of the map you look at.${c.maps ? " Google Maps shows the live map and works out the road and the arrival time. For that it receives the places of the shop, the delivery person and your address, but not your name or number, and your internet (IP) address. <a href=\"https://maps.google.com/help/terms_maps/\">Google's terms</a> and <a href=\"https://policies.google.com/privacy\">privacy policy</a> apply to it." : ""} Your phone's own address service, usually Google's, turns your location into an address. They may process data outside India.`,
     "<b>Your UPI app and bank</b>, when you pay by UPI. Their own privacy policies apply.",
     "<b>Authorities</b>, when the law requires it, for example GST returns.")}
 <h2>How long we keep it</h2>${ul(
@@ -161,6 +162,7 @@ ${c.s.returnDays ? `<h2>Returns and replacements</h2><p>You can ask to return or
 };
 
 export async function legalPage(key: string): Promise<string> {
+  const { configured: maps } = await mapsStatus();
   const page = PAGES[key]!, s = await getSettings(), blanks = missing(s).length > 0;
   const blank = (k: string) => s[k] == null || s[k] === "", v = (k: string) => (blank(k) ? `<mark>[${esc(NEEDED[k])}]</mark>` : esc(s[k]));
   const mail = (k: string) => (blank(k) ? v(k) : `<a href="mailto:${esc(s[k])}">${esc(s[k])}</a>`), tel = (k: string) => (blank(k) ? v(k) : `<a href="tel:+91${esc(s[k])}">+91 ${esc(s[k])}</a>`);
@@ -180,7 +182,7 @@ export async function legalPage(key: string): Promise<string> {
     ${blanks ? '<p class="draft">Draft: the marked details are still to be filled in.</p>' : ""}
     <h1>${page.title}</h1>
     <p class="muted">Last updated: ${date}</p>
-    ${page.body({ s, v, mail, tel, support: `${mail("supportEmail")} or ${tel("supportPhone")}` })}
+    ${page.body({ s, v, mail, tel, support: `${mail("supportEmail")} or ${tel("supportPhone")}`, maps })}
     <nav aria-label="More pages">${Object.entries(PAGES).map(([k, p]) => `<a href="/${k}"${k === key ? ' aria-current="page"' : ""}>${p.title}</a>`).join("")}<a href="/delete-account">Delete account</a></nav>
   </main>
 </body>

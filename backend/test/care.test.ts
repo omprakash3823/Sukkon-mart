@@ -146,8 +146,10 @@ test("a delivery that did not succeed goes back to the shop, then out again or c
 
   // Where the rider is: only this customer, only now.
   assert.deepEqual(await ok("POST", "/rider/place", rider, { lat: 28.6, lng: 77.2 }), { active: true });
-  const place = (await ok("GET", `/orders/${o.id}`, cust)).vendorOrders[0].rider.place;
+  await mod.db.run("UPDATE vendors SET lat=28.63, lng=77.21 WHERE id=(SELECT vendor_id FROM vendor_orders WHERE id=$1)", [id]);
+  const part = (await ok("GET", `/orders/${o.id}`, cust)).vendorOrders[0], place = part.rider.place;
   assert.deepEqual([place.lat, place.lng], [28.6, 77.2]);
+  assert.deepEqual([part.storeLat, part.storeLng], [28.63, 77.21], "the live map shows the shop");
   await mod.db.run("UPDATE rider_places SET seen_at = now() - interval '20 minutes'");
   assert.equal((await ok("GET", `/orders/${o.id}`, cust)).vendorOrders[0].rider.place, null, "an old place is not shown");
   await ok("POST", "/rider/place", rider, { lat: 28.6, lng: 77.2 });

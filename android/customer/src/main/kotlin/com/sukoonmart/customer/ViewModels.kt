@@ -153,6 +153,9 @@ class RiderVm(app: Application) : BaseVm(app) {
     /** Where this phone is, to say how far the next stop is. It stays on the phone. */
     val here = MutableStateFlow<Location?>(null)
     fun locate() { viewModelScope.launch { currentLocation(getApplication())?.takeIf { SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos < 600_000_000_000 }?.let { here.value = it } } }
+    private val trip = Trip(viewModelScope)
+    val roads = trip.roads
+    fun keepRoad(o: RiderOrder, at: Location) = trip.keep(o.id to (o.status == "out_for_delivery"), roads.value[o.id]?.let { ahead(it.dots, Dot(at.latitude, at.longitude)).second > OFF_ROAD_METERS } == true) { api.riderWay(o.id, PlaceInput(at.latitude, at.longitude)) }
     /** The shop has given the goods. The photo starts the delivery. */
     fun start(o: RiderOrder, photo: Uri, onDone: () -> Unit) = action({ refresh() }) {
         val part = imagePart(getApplication(), photo) ?: run { error.value = "That image couldn't be opened. Please choose another."; return@action }
@@ -173,6 +176,10 @@ class CartVm(app: Application) : BaseVm(app) {
     val coupon = MutableStateFlow("")
     /** Null = as soon as possible. */
     val slot = MutableStateFlow<Slot?>(null)
+    /** The customer wants to choose a time. Until they have, the order must not go out as one for right now. */
+    val later = MutableStateFlow(false)
+    fun getNow() { later.value = false; slot.value = null }
+    fun schedule() { later.value = true; if (options.state.value.data == null) options.refresh() }
     val useWallet = MutableStateFlow(false)
     val options = Loader(viewModelScope) { api.checkoutOptions().also { o -> if (slot.value != null && o.slots.none { it.id == slot.value?.id && it.date == slot.value?.date && !it.isFull }) slot.value = null } }.also { it.refresh() }
     val quote = Loader(viewModelScope) {
@@ -247,6 +254,13 @@ class OrdersVm(app: Application) : BaseVm(app) {
 class OrderVm(app: Application, state: SavedStateHandle) : BaseVm(app) {
     private val id = state.get<Int>("id")!!
     val order = Loader(viewModelScope) { api.order(id) }
+    private val trip = Trip(viewModelScope)
+    val roads = trip.roads
+    /** While someone is on the way and shows where they are. */
+    fun keepRoads() {
+        val coming = order.state.value.data?.vendorOrders.orEmpty().filter { it.status == "out_for_delivery" && it.rider?.place != null }
+        if (coming.isNotEmpty()) trip.keep(coming.map { it.id }, coming.any { s -> roads.value[s.id]?.let { ahead(it.dots, Dot(s.rider!!.place!!.lat, s.rider!!.place!!.lng)).second > OFF_ROAD_METERS } == true }) { api.ways(id) }
+    }
     fun setRefundUpi(upi: String) = action { getApplication<Application>().sukoon.account.setRefundUpi(UpiInput(upi)); order.refresh() }
     fun cancel(reason: String) = action({ order.refresh() }) { order.set(api.cancelOrder(id, ReasonInput(reason))) }
     fun bill(open: (String) -> Unit) = action { open(api.bill(id).path) }

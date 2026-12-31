@@ -14,12 +14,19 @@ Object.assign(process.env, {
 /* Stand-ins for MSG91 and Razorpay. */
 let sms: { mobile: string; otp: string; key: string }[] = [], smsAnswer: object = { type: "success" };
 const links = new Map<string, any>(), refundsMade = new Map<string, any>();
-let razorpayDown = false;
+let razorpayDown = false, googleDown = false;
+const googleAsked: any[] = [], MAPS_KEY = "AIza" + "k".repeat(35);
 const pay = (id: string, amount?: number) => { const l = links.get(id); Object.assign(l, { status: "paid", amount_paid: amount ?? l.amount, payments: [{ payment_id: `pay_${id}`, status: "captured" }] }); };
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async (input: any, init?: any) => {
   const u = new URL(String(input));
   if (u.host === "control.msg91.com") { sms.push({ mobile: u.searchParams.get("mobile")!, otp: u.searchParams.get("otp")!, key: init.headers.authkey }); return Response.json(smsAnswer); }
+  if (u.host === "routes.googleapis.com") {
+    if (googleDown) throw new Error("connection refused");
+    if (init.headers["x-goog-api-key"] !== MAPS_KEY) return Response.json({ error: { message: "API key not valid" } }, { status: 400 });
+    const b = JSON.parse(init.body); googleAsked.push([b.origin.location.latLng, b.destination.location.latLng]);
+    return Response.json({ routes: [{ duration: "420s", distanceMeters: 2100, polyline: { encodedPolyline: "_p~iF~ps|U_ulLnnqC" } }] });
+  }
   if (u.host !== "api.razorpay.com") return realFetch(input, init);
   if (razorpayDown) throw new Error("connection refused");
   if (init.headers.authorization !== `Basic ${Buffer.from("rzp_test_abcdefgh:right").toString("base64")}`) return Response.json({ error: { description: "Authentication failed" } }, { status: 401 });
@@ -245,6 +252,47 @@ test("online payment: unpaid orders end and their page closes; money that still 
   pay(w.link.id, 100); await gateway.sweepLinks();
   assert.equal((await ok("GET", `/orders/${w.o.id}`, cust)).status, "awaiting_payment");
   w.link.status = "cancelled"; await gateway.sweepLinks(); await ok("POST", `/orders/${w.o.id}/cancel`, cust, {});
+});
+
+test("the road and the time: from Google, only for those of this order, not too often, and never in the way", async () => {
+  await ok("PUT", "/admin/settings", admin, { ...settings, cod });
+  await ok("POST", "/admin/riders", admin, { phone: "9222222222", name: "R" });
+  await mod.db.run("UPDATE vendors SET lat=28.66, lng=77.2 WHERE id=$1", [shopId]);
+  const rider = (await ok("GET", "/admin/riders", admin)).find((r: any) => r.phone === "9222222222"), o = (await place()).body, id = o.vendorOrders[0].id;
+  const to = (status: string) => ok("POST", `/admin/vendor-orders/${id}/status`, admin, { status }), here = { lat: 28.65, lng: 77.15 };
+  await to("accepted"); await ok("POST", `/admin/vendor-orders/${id}/rider`, admin, { riderId: rider.id });
+  assert.deepEqual(await ok("POST", `/rider/orders/${id}/way`, other, here), { items: [] }, "not set up");
+
+  assert.equal(await code("PUT", "/admin/maps", admin, { apiKey: "AIza" + "x".repeat(35) }), "maps_failed");
+  assert.deepEqual(await ok("GET", "/admin/maps", admin), { configured: false });
+  const policy = async () => (await (await realFetch(`${root}/privacy`)).text()).includes("Google Maps shows");
+  assert.equal(await policy(), false);
+  assert.deepEqual(await ok("PUT", "/admin/maps", admin, { apiKey: MAPS_KEY }), { configured: true }, "the key is not sent back");
+  assert.equal(await policy(), true);
+  assert.equal(JSON.stringify(await mod.db.many("SELECT * FROM admin_log")).includes(MAPS_KEY), false, "nor written in the record of changes");
+
+  googleAsked.length = 0;
+  const way = { id, seconds: 420, meters: 2100, line: "_p~iF~ps|U_ulLnnqC" }, ll = (latitude: number, longitude: number) => ({ latitude, longitude });
+  assert.deepEqual(await ok("POST", `/rider/orders/${id}/way`, other, here), { items: [way] });
+  assert.equal((await call("POST", `/rider/orders/${id}/way`, cust, here)).status, 404, "not their delivery");
+  await to("packed"); await to("out_for_delivery");
+  assert.deepEqual(await ok("GET", `/orders/${o.id}/ways`, cust), { items: [] }, "the place is not shared");
+  assert.deepEqual(await ok("POST", `/rider/orders/${id}/way`, other, here), { items: [way] }, "the next stop does not wait");
+  await ok("POST", "/rider/place", other, { lat: 28.64, lng: 77.2 });
+  assert.deepEqual(await ok("GET", `/orders/${o.id}/ways`, cust), { items: [way] });
+  assert.deepEqual(await ok("GET", `/orders/${o.id}/ways`, cust), { items: [] }, "asked again at once");
+  assert.equal((await call("GET", `/orders/${o.id}/ways`, other)).status, 404, "not their order");
+  assert.deepEqual(googleAsked, [[ll(28.65, 77.15), ll(28.66, 77.2)], [ll(28.65, 77.15), ll(28.63, 77.22)], [ll(28.64, 77.2), ll(28.63, 77.22)]]);
+
+  const second = (await place()).body, sid = second.vendorOrders[0].id;
+  await ok("POST", `/admin/vendor-orders/${sid}/status`, admin, { status: "accepted" }); await ok("POST", `/admin/vendor-orders/${sid}/rider`, admin, { riderId: rider.id });
+  googleDown = true;
+  assert.deepEqual(await ok("POST", `/rider/orders/${sid}/way`, other, here), { items: [] }, "Google is down");
+  googleDown = false;
+  await to("delivered");
+  assert.equal((await call("POST", `/rider/orders/${id}/way`, other, here)).status, 404);
+  for (const status of ["packed", "out_for_delivery", "delivered"]) await ok("POST", `/admin/vendor-orders/${sid}/status`, admin, { status });
+  assert.deepEqual(await ok("PUT", "/admin/maps", admin, { apiKey: "" }), { configured: false });
 });
 
 test("a problem with an order: photo stays private, one at a time, answered by the admin, gone with the account", async () => {

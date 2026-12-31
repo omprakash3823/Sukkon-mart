@@ -110,6 +110,8 @@ import kotlinx.serialization.Serializable
     val rider: RiderInfo? = null, val returns: List<ReturnInfo>? = null, val returnUntil: String? = null, val deliveryProblem: String? = null,
     /** Someone will bring it. Who, the customer sees once it is on the way. */
     val riderChosen: Boolean = false,
+    /** Where the shop is, for the map. */
+    val storeLat: Double? = null, val storeLng: Double? = null,
 )
 @Serializable data class RiderInfo(val id: Int, val name: String, val phone: String, val own: Boolean = false, val place: RiderPlace? = null)
 @Serializable data class RiderPlace(val lat: Double, val lng: Double, val seenAt: String)
@@ -214,6 +216,9 @@ import kotlinx.serialization.Serializable
 @Serializable data class RiderPay(val id: Int, val amount: Int, val note: String = "", val createdAt: String, val worksFor: String = "", val orderCode: String? = null)
 @Serializable data class PlaceInput(val lat: Double, val lng: Double)
 @Serializable data class PickupCode(val code: String)
+/** The road to the next stop, by Google. [line] is an encoded polyline. It may only be shown on a Google map. */
+@Serializable data class Way(val id: Int, val seconds: Int, val meters: Int, val line: String)
+@Serializable data class Ways(val items: List<Way> = emptyList())
 @Serializable data class PlaceAnswer(val active: Boolean)
 /** [problem] is not_home, refused, address or other. */
 @Serializable data class FailedInput(val problem: String, val note: String)

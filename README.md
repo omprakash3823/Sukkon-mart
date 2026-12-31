@@ -183,8 +183,9 @@ Order states: `awaiting_payment > placed > accepted > packed > out_for_delivery 
 
 ## Online payment, SMS codes and cash limits
 
-- **Online payment**: enter your Razorpay keys under **Online payment & SMS**. The customer pays on Razorpay's page in the browser. The server asks Razorpay itself whether the money came, so a faked message changes nothing; the webhook only makes it faster. An order paid after it was cancelled goes to **Refunds**, where **Refund online** sends the money back.
+- **Online payment**: enter your Razorpay keys under **Payment, SMS & maps**. The customer pays on Razorpay's page in the browser. The server asks Razorpay itself whether the money came, so a faked message changes nothing; the webhook only makes it faster. An order paid after it was cancelled goes to **Refunds**, where **Refund online** sends the money back.
 - **SMS codes**: enter your MSG91 key and template there, send a test, then choose in **Settings** who must confirm a mobile number. Needs DLT registration.
+- **Google Maps** (optional): the live map shows the road and the arrival time in today's traffic. Two keys: one for the server (Routes API), entered on the same page, and one for the app (Maps SDK for Android, restricted to `com.sukoonmart.customer` and the SHA-1 of your signing key), as `sukoon.mapsKey=...` in `android/local.properties` or with `-Psukoon.mapsKey=...`. Without the app's key the app uses OpenStreetMap and a straight line, because Google does not allow its routes on other maps.
 - **Cash orders**: a customer may have 3 open ones at first (**Settings**). You can also set a highest amount, or stop cash orders for one person under **Customers**.
 
 ## App versions, crashes and language

@@ -124,11 +124,12 @@ export async function reviewDialog(id, name) {
 }
 
 /* ---------- cart ---------- */
-const co = { coupon: "", slot: null, wallet: false, method: "", note: "", gst: false, gstin: "", business: "", businessAddress: "", key: newKey() };
+const co = { coupon: "", slot: null, later: false, wallet: false, method: "", note: "", gst: false, gstin: "", business: "", businessAddress: "", key: newKey() };
 export async function cartPage() {
   if (!store.cart.size) return panel(h("h1", {}, "Your cart is empty"), h("p", {}, "Add a few things and they will show up here."), h("a", { className: "btn primary", href: "#/" }, "Start shopping"));
   const options = await api.get("/checkout/options").catch(() => ({ coupons: [], slots: [] }));
   if (co.slot && !options.slots.some((s) => s.id === co.slot.id && s.date === co.slot.date && !s.isFull)) co.slot = null;
+  if (!options.slots.length) co.later = false;
   const el = div("cart"), body = div(""), foot = div("checkout");
   const slotOf = () => co.slot && { id: co.slot.id, date: co.slot.date };
   let turn = 0;
@@ -150,7 +151,7 @@ export async function cartPage() {
     try {
       const o = await api.post("/orders", { addressId: store.place.addressId, items: store.items(), paymentMethod: co.method, expectedTotal: q.total, idempotencyKey: co.key, note: co.note.trim(), couponCode: q.coupon && !q.coupon.problem ? q.coupon.code : "", slot: slotOf(), useWallet: co.wallet && q.wallet > 0,
         buyerGstin: co.gst ? co.gstin.trim().toUpperCase() : "", buyerName: co.gst ? co.business.trim() : "", buyerAddress: co.gst ? co.businessAddress.trim() : "" });
-      Object.assign(co, { key: newKey(), coupon: "", slot: null, wallet: false, note: "", method: "" });
+      Object.assign(co, { key: newKey(), coupon: "", slot: null, later: false, wallet: false, note: "", method: "" });
       store.clearCart();
       go(o.status === "awaiting_payment" ? `#/pay/${o.id}` : `#/order/${o.id}`);
     } catch (e) {
@@ -165,6 +166,8 @@ export async function cartPage() {
     const shops = Map.groupBy ? Map.groupBy(store.cart.values(), (l) => l.product.vendorName) : [...store.cart.values()].reduce((m, l) => m.set(l.product.vendorName, [...(m.get(l.product.vendorName) ?? []), l]), new Map());
     const closed = [...store.cart.values()].some((l) => !l.product.vendorOpen), line = (a, b, c) => div(`line ${c ?? ""}`, h("span", {}, a), h("span", {}, b));
     const chip = (text, on, pick, disabled) => h("button", { type: "button", className: "chip", "aria-pressed": String(on), disabled, onclick: () => { pick(); load(); } }, text);
+    const whenCard = (title, text, on, pick, disabled) => h("button", { type: "button", "aria-pressed": String(on), disabled, onclick: () => { pick(); load(); } }, h("b", {}, title), h("small", {}, text));
+    if (closed && options.slots.length) co.later = true; // only a chosen time is possible
     const code = field("Coupon code", { value: "", maxLength: 20, autocapitalize: "characters" }), use = (c) => { co.coupon = c.trim().toUpperCase(); load(); };
     const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }), tomorrow = new Date(Date.now() + 864e5).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
     body.replaceChildren(
@@ -180,8 +183,9 @@ export async function cartPage() {
         (q.walletUsable > 0 || co.wallet) && h("label", { className: "line good" }, h("span", {}, `Use ${rs(q.walletUsable)} from your wallet`), h("input", { type: "checkbox", checked: co.wallet, onchange: (e) => { co.wallet = e.target.checked; load(); } })), q.wallet > 0 && line("Wallet", `-${rs(q.wallet)}`, "good"),
         line("To pay", rs(q.total), "total"), q.savings > 0 && h("p", { className: "good" }, `You save ${rs(q.savings)} on this order`)),
       panel(div("line", div("", h("b", {}, store.place.addressId ? "Delivering to" : "Add a delivery address"), muted(store.place.label)), h("a", { className: "btn", href: "#/addresses" }, store.place.addressId ? "Change" : "Choose"))),
-      ...(options.slots.length ? [panel(h("h2", {}, "When should it come?"), !(closed && co.slot) && chip("As soon as possible", !co.slot, () => (co.slot = null), closed),
-        [...options.slots.reduce((m, s) => m.set(s.date, [...(m.get(s.date) ?? []), s]), new Map())].map(([d, list]) => [muted(d === today ? "Today" : d === tomorrow ? "Tomorrow" : day(d)), div("chips", list.map((s) => chip(slotText(s.startsAt, s.endsAt).split(", ").slice(1).join(", ") + (s.isFull ? " (full)" : ""), co.slot?.id === s.id && co.slot?.date === s.date, () => (co.slot = s), s.isFull)))]))] : []),
+      panel(h("h2", {}, "When should it come?"), div("when", whenCard("Get it now", closed ? "A shop is closed now" : `In about ${q.etaMinutes} minutes, live on the map`, !co.later, () => { co.later = false; co.slot = null; }, closed),
+        whenCard("Schedule delivery", !options.slots.length ? "No delivery times right now" : co.slot ? slotText(co.slot.startsAt, co.slot.endsAt) : "Choose a day and time", co.later, () => (co.later = true), !options.slots.length)),
+        co.later && [...options.slots.reduce((m, s) => m.set(s.date, [...(m.get(s.date) ?? []), s]), new Map())].map(([d, list]) => [muted(d === today ? "Today" : d === tomorrow ? "Tomorrow" : day(d)), div("chips", list.map((s) => chip(slotText(s.startsAt, s.endsAt).split(", ").slice(1).join(", ") + (s.isFull ? " (full)" : ""), co.slot?.id === s.id && co.slot?.date === s.date, () => (co.slot = s), s.isFull)))])),
       panel(h("h2", {}, "Pay with"), methods.length ? choices("method", methods, co.method, (m) => { co.method = m; finish(q, methods); }) : h("p", { className: "bad" }, "No payment method is available right now"), q.codLimit && muted(`Cash on delivery is only for orders up to ${rs(q.codLimit)}`),
         field("Note for the store (optional)", { value: co.note, maxLength: 200, oninput: (e) => (co.note = e.target.value) })),
       panel(h("label", { className: "line" }, h("span", {}, h("b", {}, "Buying for a business?"), h("small", {}, "Get a bill with your GSTIN")), h("input", { type: "checkbox", checked: co.gst, onchange: (e) => { co.gst = e.target.checked; draw(q); } })),
@@ -191,10 +195,10 @@ export async function cartPage() {
   };
   const finish = (q, methods) => {
     const gstReady = !co.gst || (co.gstin.trim().length === 15 && co.business.trim().length >= 3 && /\b[1-9]\d{5}\b/.test(co.businessAddress));
-    const say = [q.subtotal < q.minOrder && `Minimum order here is ${rs(q.minOrder)}`, q.needsSlot && (options.slots.length ? (co.slot ? "A shop is closed at this time. Choose another delivery time above." : "A shop is closed now. Choose a delivery time above.") : "A shop is closed now."), !gstReady && "Enter your 15-character GSTIN, business name and registered address with pincode"].filter(Boolean);
+    const say = [q.subtotal < q.minOrder && `Minimum order here is ${rs(q.minOrder)}`, q.needsSlot && (options.slots.length ? (co.slot ? "A shop is closed at this time. Choose another delivery time above." : "A shop is closed now. Choose a delivery time above.") : "A shop is closed now."), !q.needsSlot && co.later && !co.slot && "Choose a delivery time above, or Get it now.", !gstReady && "Enter your 15-character GSTIN, business name and registered address with pincode"].filter(Boolean);
     foot.replaceChildren(...say.map((t) => h("p", { className: "warn" }, t)),
       !session.token ? h("a", { className: "btn primary wide", href: "#/login?next=cart" }, "Log in to order") : !store.place.addressId ? h("a", { className: "btn primary wide", href: "#/addresses" }, "Choose delivery address")
-        : button(co.method === "cod" ? `Place order · ${rs(q.total)}` : `Continue to pay ${rs(q.total)}`, () => place(q), "primary wide", { disabled: !q.canCheckout || !co.method || !gstReady || !methods.length }));
+        : button(co.method === "cod" ? `Place order · ${rs(q.total)}` : `Continue to pay ${rs(q.total)}`, () => place(q), "primary wide", { disabled: !q.canCheckout || (co.later && !co.slot) || !co.method || !gstReady || !methods.length }));
   };
   el.append(h("h1", {}, "Your cart"), body, foot);
   body.append(muted("Loading…"));

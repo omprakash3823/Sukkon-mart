@@ -24,6 +24,7 @@ import com.sukoonmart.core.net.PlaceInput
 import com.sukoonmart.core.sukoon
 import com.sukoonmart.core.ui.tr
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
 
 /**
  * Shows the customer where the delivery person is, also while they look at Google Maps for the way.
@@ -32,7 +33,7 @@ import kotlinx.coroutines.*
 class RidingService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var last: Location? = null
-    private val listener = LocationListenerCompat { l -> if (last == null || l.accuracy <= last!!.accuracy * 2 || l.time - last!!.time > 30_000) last = l }
+    private val listener = LocationListenerCompat { l -> if (last == null || l.accuracy <= last!!.accuracy * 2 || l.time - last!!.time > 30_000) { last = l; place.value = l } }
 
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -61,6 +62,7 @@ class RidingService : Service() {
     }
     override fun onDestroy() {
         running = false
+        place.value = null
         scope.cancel()
         runCatching { getSystemService(LocationManager::class.java).removeUpdates(listener) }
     }
@@ -74,8 +76,12 @@ class RidingService : Service() {
     companion object {
         private const val CHANNEL = "riding"
         private var running = false
+        /** Where this phone is while it is shared, for the map on this phone. */
+        val place = MutableStateFlow<Location?>(null)
         private fun prefs(c: Context) = c.getSharedPreferences("riding", Context.MODE_PRIVATE)
         fun wanted(c: Context) = prefs(c).getBoolean("share", false)
+        /** They have been asked, whatever they answered. */
+        fun decided(c: Context) = prefs(c).contains("share")
         fun setWanted(c: Context, on: Boolean) { prefs(c).edit { putBoolean("share", on) }; if (!on) c.stopService(Intent(c, RidingService::class.java)) }
         /** Android lets the app see where this phone is. */
         fun mayLocate(c: Context) = listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION).any { ContextCompat.checkSelfPermission(c, it) == PackageManager.PERMISSION_GRANTED }
