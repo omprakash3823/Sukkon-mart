@@ -25,7 +25,8 @@ import kotlinx.serialization.Serializable
 @Serializable data class ProfileUpdate(val name: String)
 
 @Serializable data class Area(val id: Int, val name: String, val city: String, val pincode: String, val etaMinutes: Int)
-@Serializable data class AreaCheck(val serviceable: Boolean, val area: Area? = null)
+/** [place] is the middle of the pincode, also where nobody delivers. */
+@Serializable data class AreaCheck(val serviceable: Boolean, val area: Area? = null, val place: PlaceInput? = null)
 @Serializable data class Category(val id: Int, val name: String, val imageUrl: String? = null, val isFood: Boolean = false)
 @Serializable data class Product(
     val id: Int, val name: String, val unit: String, val mrp: Int, val price: Int, val stock: Int,

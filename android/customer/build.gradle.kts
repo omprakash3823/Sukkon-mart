@@ -18,8 +18,8 @@ android {
         applicationId = "com.sukoonmart.customer"
         minSdk = 26
         targetSdk = 36
-        versionCode = 16
-        versionName = "1.5.0"
+        versionCode = 17
+        versionName = "1.6.0"
         manifestPlaceholders["mapsKey"] = mapsKey
         buildConfigField("boolean", "GOOGLE_MAP", "${mapsKey.isNotBlank()}")
     }

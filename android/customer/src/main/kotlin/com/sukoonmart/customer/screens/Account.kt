@@ -304,7 +304,7 @@ fun AddressesScreen(nav: NavHostController, vm: AddressVm = viewModel()) {
     val error by vm.error.collectAsStateWithLifecycle()
     var editing by rememberSaveable(stateSaver = jsonSaver<Address?>()) { mutableStateOf(null) }
     var deleting by rememberSaveable(stateSaver = jsonSaver<Address?>()) { mutableStateOf(null) }
-    editing?.let { a -> AddressForm(vm, a, place?.pincode.orEmpty(), onClose = { editing = null }, onSaved = { editing = null; if (a.id == 0 && vm.store.place.value?.addressId != null) nav.popBackStack() }); return }
+    editing?.let { a -> AddressForm(vm, a, place?.pincode.orEmpty(), onClose = { editing = null }, onSaved = { editing = null; if ((a.id == 0 || a.lat == null) && vm.store.place.value?.addressId != null) nav.popBackStack() }); return }
     deleting?.let { a -> ConfirmDialog("Delete this address?", a.oneLine, "Delete", { deleting = null }) { vm.delete(a) } }
     Column(Modifier.fillMaxSize().background(Brand.Canvas)) {
         BackBar("Delivery address", { nav.popBackStack() })
@@ -317,13 +317,14 @@ fun AddressesScreen(nav: NavHostController, vm: AddressVm = viewModel()) {
                 } }
                 items(list, key = { it.id }) { a ->
                     val on = a.id == place?.addressId
-                    Panel(Modifier.clip(MaterialTheme.shapes.large).then(if (on) Modifier.border(2.dp, Brand.Green, MaterialTheme.shapes.large) else Modifier).clickable(enabled = a.serviceable) { vm.select(a); nav.popBackStack() }) {
+                    Panel(Modifier.clip(MaterialTheme.shapes.large).then(if (on) Modifier.border(2.dp, Brand.Green, MaterialTheme.shapes.large) else Modifier).clickable(enabled = a.serviceable) { if (a.lat == null) editing = a else { vm.select(a); nav.popBackStack() } }) {
                         Row(horizontalArrangement = Arrangement.spacedBy(Space.m)) {
                             Icon(if (a.label == "Home") Icons.Outlined.Home else if (a.label == "Work") AppIcons.Bank else Icons.Outlined.LocationOn, null, tint = if (a.serviceable) Brand.Green else Brand.Muted)
                             Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s)) { Text(a.label, style = MaterialTheme.typography.titleMedium); if (on) StatusPill("approved", "Selected") }
                                 Text("${a.recipient}, ${a.phone}", style = MaterialTheme.typography.bodyMedium); Text(a.oneLine, color = Brand.Muted, style = MaterialTheme.typography.bodyMedium)
                                 if (!a.serviceable) Text("We don't deliver here yet", color = Brand.Red, style = MaterialTheme.typography.bodyMedium)
+                                else if (a.lat == null) Text("Press here to set its place on the map", color = Brand.DeepOrange, style = MaterialTheme.typography.titleSmall)
                             }
                             IconButton({ editing = a }) { Icon(Icons.Outlined.Edit, tr("Edit ${a.label}"), tint = Brand.Green) }
                             IconButton({ deleting = a }) { Icon(Icons.Outlined.Delete, tr("Delete ${a.label}"), tint = Brand.Muted) }
@@ -345,12 +346,24 @@ private fun AddressForm(vm: AddressVm, a: Address, pincode: String, onClose: () 
     val busy by vm.busy.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
     var f by rememberSaveable(stateSaver = jsonSaver<AddressInput>()) { mutableStateOf(AddressInput(a.label.ifBlank { "Home" }, a.recipient, a.phone, a.line1, a.landmark, a.city, a.pincode.ifBlank { pincode }, a.lat, a.lng)) }
-    androidx.activity.compose.BackHandler(onBack = onClose)
+    var picking by rememberSaveable { mutableStateOf(false) }
+    /** The pincode under the pin, when the phone knows it. */
+    var pinned by rememberSaveable { mutableStateOf("") }
+    // What is typed stays; the pin only fills what is empty.
+    val take = { p: com.sukoonmart.core.data.Place -> pinned = p.pincode; f = f.copy(line1 = f.line1.ifBlank { p.line }, city = f.city.ifBlank { p.city }, pincode = f.pincode.ifBlank { p.pincode }, lat = p.lat, lng = p.lng) }
     LaunchedEffect(Unit) { vm.error.value = null }
+    if (picking) { PickPlace(f.lat?.let { lat -> f.lng?.let { lat to it } }, { vm.near(f.pincode) }, { picking = false }) { take(it); picking = false }; return }
+    androidx.activity.compose.BackHandler(onBack = onClose)
     Column(Modifier.fillMaxSize().imePadding()) {
         BackBar(if (a.id == 0) "New address" else "Edit address", onClose)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            UseLocationButton(Modifier.fillMaxWidth(), { vm.error.value = it }) { p -> f = f.copy(line1 = f.line1.ifBlank { p.line }, city = p.city.ifBlank { f.city }, pincode = p.pincode.ifBlank { f.pincode }, lat = p.lat, lng = p.lng) }
+            UseLocationButton(Modifier.fillMaxWidth(), { vm.error.value = it }) { p -> f = f.copy(city = "", pincode = ""); take(p); f = f.copy(city = f.city.ifBlank { a.city }, pincode = f.pincode.ifBlank { a.pincode.ifBlank { pincode } }) }
+            val lat = f.lat; val lng = f.lng
+            if (lat != null && lng != null) {
+                PlacesMap(MapPin(lat, lng, Icons.Default.Home, Brand.DeepOrange), null, "Your place on the map", height = 160.dp) { picking = true }
+                TextButton({ picking = true }, Modifier.align(Alignment.End)) { Text("Move the pin") }
+            } else SecondaryButton("Choose on the map", { picking = true }, Modifier.fillMaxWidth(), icon = Icons.Outlined.LocationOn)
+            if (pinned.length == 6 && f.pincode.length == 6 && pinned != f.pincode) Notice("The pin is in $pinned, but the address says ${f.pincode}. Please check both.", Tone.Attention)
             SectionHeader("Delivery address")
             Field(f.line1, { f = f.copy(line1 = it) }, "House no., building, street", singleLine = false)
             Field(f.landmark, { f = f.copy(landmark = it) }, "Landmark (optional)", max = 120)
@@ -363,7 +376,8 @@ private fun AddressForm(vm: AddressVm, a: Address, pincode: String, onClose: () 
         }
         BottomActionBar {
             ErrorText(error)
-            PrimaryButton("Save address", { vm.save(a.id.takeIf { it != 0 }, f, onSaved) }, Modifier.fillMaxWidth(), f.line1.isNotBlank() && f.city.isNotBlank() && f.pincode.length == 6 && f.recipient.isNotBlank() && f.phone.length == 10, busy)
+            // Without the pin nobody can be led there, so it comes first.
+            PrimaryButton(if (f.lat == null) "Next: your place on the map" else "Save address", { if (f.lat == null) picking = true else vm.save(a.id.takeIf { it != 0 }, f, onSaved) }, Modifier.fillMaxWidth(), f.line1.isNotBlank() && f.city.isNotBlank() && f.pincode.length == 6 && f.recipient.isNotBlank() && f.phone.length == 10, busy)
         }
     }
 }

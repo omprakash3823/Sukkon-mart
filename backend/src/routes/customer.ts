@@ -6,6 +6,7 @@ import { deleteWithCode, deleteWithPassword, requestDeleteCode } from "../servic
 import { areaList, serve } from "../services/range.js";
 import { STATES, stateFromPincode } from "../lib/gst.js";
 import { f, idParam, notFound } from "../lib/http.js";
+import { PINCODES } from "../lib/pincodes.js";
 import { login, loginWithSms, logout, requestReset, requestSignup, requireUser, resetPassword, sessionHash, signup, USER, userIdOf } from "../services/auth.js";
 import { home, productPage, productsByIds, searchProducts, similarProducts, SORTS } from "../services/catalog.js";
 import { assertMayComplain, complain, complaintBody, complaintPhoto } from "../services/complaints.js";
@@ -142,7 +143,8 @@ customer.get("/areas", async (_req, res) => {
 });
 customer.get("/areas/check", async (req, res) => {
   const q = placeQuery.parse(req.query), { area } = await serve(q.pincode, pointIn(q));
-  res.json({ serviceable: !!area, area });
+  const middle = PINCODES.get(q.pincode); // where the map opens to choose the exact place
+  res.json({ serviceable: !!area, area, place: middle ? { lat: middle.lat, lng: middle.lng } : null });
 });
 customer.get("/categories", async (_req, res) => {
   res.json(await db.many("SELECT id, name, image_url, is_food FROM categories WHERE is_active ORDER BY sort_order, name"));

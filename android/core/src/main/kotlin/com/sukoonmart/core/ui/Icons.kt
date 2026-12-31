@@ -28,6 +28,7 @@ object AppIcons {
     val Return by icon("M9 14l-5 -5l5 -5 M4 9h10a5.5 5.5 0 0 1 0 11h-3")
     val Camera by icon("M5 7h2l2 -3h6l2 3h2a2 2 0 0 1 2 2v9a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-9a2 2 0 0 1 2 -2z M12 13m-3.5 0a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0")
     val Document by icon("M14 3v5h5 M6 3h8l5 5v12a1 1 0 0 1 -1 1h-12a1 1 0 0 1 -1 -1v-16a1 1 0 0 1 1 -1z M9 13h6 M9 17h6")
+    val Minus by icon("M5 12h14")
     val Target by icon("M12 12m-6 0a6 6 0 1 0 12 0a6 6 0 1 0 -12 0 M12 12h0.01 M12 3v3 M12 18v3 M3 12h3 M18 12h3")
     val Way by icon("M20 4l-6.5 16l-3 -6.5l-6.5 -3z")
     val Logout by icon("M14 8v-3a1 1 0 0 0 -1 -1h-7a1 1 0 0 0 -1 1v14a1 1 0 0 0 1 1h7a1 1 0 0 0 1 -1v-3 M10 12h11 M18 9l3 3l-3 3")

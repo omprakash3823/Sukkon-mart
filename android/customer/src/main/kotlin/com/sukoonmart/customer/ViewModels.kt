@@ -232,6 +232,13 @@ class CartVm(app: Application) : BaseVm(app) {
 }
 
 class AddressVm(app: Application) : BaseVm(app) {
+    /** Where the map opens for a new address: the place they chose for shopping when it has the same pincode, otherwise the middle of the pincode. */
+    suspend fun near(pincode: String): Pair<Double, Double>? {
+        val p = place
+        if (p?.lat != null && p.lng != null && (p.pincode == pincode || pincode.length != 6)) return p.lat to p.lng
+        val code = if (pincode.length == 6) pincode else p?.pincode ?: return null
+        return try { api.checkArea(code).place?.let { it.lat to it.lng } } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+    }
     val addresses = Loader(viewModelScope) { api.addresses() }.also { it.refresh() }
     fun select(a: Address) = store.setPlace(DeliverTo(a.pincode, "${a.label} · ${a.line1}", a.id, a.lat, a.lng))
     fun save(id: Int?, input: AddressInput, onDone: () -> Unit) = action {

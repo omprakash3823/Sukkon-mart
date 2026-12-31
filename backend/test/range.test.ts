@@ -196,6 +196,8 @@ test("reject, free approval, and GST with a monthly bill", async () => {
 
 test("a pincode opens by itself when a shop is near enough", async () => {
   const check = async (pin: string, at?: { lat: number; lng: number }) => (await ok("GET", `/areas/check?pincode=${pin}${at ? `&lat=${at.lat}&lng=${at.lng}` : ""}`));
+  assert.deepEqual((await check("843108")).place && Object.keys((await check("843108")).place), ["lat", "lng"], "the map can open there");
+  assert.equal((await check("999999")).place, null);
   const auto = { areas: true, deliveryFee: 3000, freeAbove: 50000, minOrder: 0, etaMinutes: 40, ownRadiusKm: 50 };
   await ok("PUT", "/admin/settings", admin, { ...settings, auto });
   const { active } = (await me()).range;

@@ -12,9 +12,9 @@ import com.sukoonmart.core.data.Place
 import com.sukoonmart.core.data.currentPlace
 import kotlinx.coroutines.launch
 
-/** Asks for permission, finds the phone and hands back its address. Reused by customer addresses and shop registration. */
+/** Asks for permission, finds the phone and hands back its address. Says whether it is busy, and how to start it. */
 @Composable
-fun UseLocationButton(modifier: Modifier = Modifier, onError: (String) -> Unit, onPlace: (Place) -> Unit) {
+fun findMe(onError: (String) -> Unit, onPlace: (Place) -> Unit): Pair<Boolean, () -> Unit> {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
@@ -27,5 +27,12 @@ fun UseLocationButton(modifier: Modifier = Modifier, onError: (String) -> Unit, 
             if (place == null) onError("Couldn't find your location. Turn on location or type the pincode.") else onPlace(place)
         }
     }
-    SecondaryButton(if (busy) "Finding you…" else "Use my current location", { ask.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) }, modifier, enabled = !busy, icon = Icons.Outlined.LocationOn)
+    return busy to { ask.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) }
+}
+
+/** [findMe] as a button. Reused by customer addresses and shop registration. */
+@Composable
+fun UseLocationButton(modifier: Modifier = Modifier, onError: (String) -> Unit, onPlace: (Place) -> Unit) {
+    val (busy, find) = findMe(onError, onPlace)
+    SecondaryButton(if (busy) "Finding you…" else "Use my current location", find, modifier, enabled = !busy, icon = Icons.Outlined.LocationOn)
 }

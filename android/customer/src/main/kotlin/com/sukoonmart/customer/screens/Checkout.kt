@@ -164,6 +164,7 @@ fun CartScreen(nav: NavHostController, vm: CartVm = viewModel()) {
                     if (load.error != null) PrimaryButton("Try again", { vm.quote.refresh() }, Modifier.weight(1f), busy = load.loading)
                     else if (guest) PrimaryButton("Log in to order", login, Modifier.weight(1f))
                     else if (place?.addressId == null) PrimaryButton("Choose delivery address", { nav.navigate("addresses") }, Modifier.weight(1f))
+                    else if (place?.lat == null) PrimaryButton("Set your place on the map", { nav.navigate("addresses") }, Modifier.weight(1f)) // saved before the map was asked for
                     else PrimaryButton(if (method != "cod") "Continue to pay" else "Place order", { order() }, Modifier.weight(1f), q.canCheckout && (!later || slot != null) && method in methods && gstReady && !load.loading, busy || load.loading)
                 }
             }

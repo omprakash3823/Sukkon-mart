@@ -35,12 +35,16 @@ data class Place(val lat: Double, val lng: Double, val line: String, val city: S
 /** Current position and its address, using only the platform APIs. Call after location permission is granted. */
 suspend fun currentPlace(context: Context): Place? {
     val location = currentLocation(context) ?: return null
+    return placeAt(context, location.latitude, location.longitude)
+}
+/** The address of a point on the map, as far as the phone knows it. */
+suspend fun placeAt(context: Context, lat: Double, lng: Double): Place {
     val address: Address? = withContext(Dispatchers.IO) {
         @Suppress("DEPRECATION") // the replacement needs API 33
-        runCatching { Geocoder(context, Locale.ENGLISH).getFromLocation(location.latitude, location.longitude, 1)?.firstOrNull() }.getOrNull()
+        runCatching { Geocoder(context, Locale.ENGLISH).getFromLocation(lat, lng, 1)?.firstOrNull() }.getOrNull()
     }
     val line = listOfNotNull(address?.subThoroughfare, address?.thoroughfare, address?.subLocality).joinToString(", ")
-    return Place(location.latitude, location.longitude, line, address?.locality.orEmpty(), address?.postalCode.orEmpty())
+    return Place(lat, lng, line, address?.locality.orEmpty(), address?.postalCode.orEmpty())
 }
 
 /** Call after location permission is granted. Asks every enabled provider at once and takes the first answer: indoors GPS may never reply, on some phones network won't. */
