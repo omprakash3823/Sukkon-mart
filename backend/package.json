@@ -16,6 +16,7 @@
     "seed:demo": "tsx src/seedDemo.ts",
     "mail:test": "tsx src/mailTest.ts",
     "admin:password": "tsx src/adminPassword.ts",
+    "test:data": "tsx src/testData.ts",
     "hindi": "node scripts/hindi.mjs",
     "test": "tsx --test test/*.test.ts"
   },

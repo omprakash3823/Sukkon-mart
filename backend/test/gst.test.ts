@@ -64,6 +64,7 @@ before(async () => {
   await c.end();
   mod = await import("../src/db.js");
   await (await import("../src/migrations.js")).runMigrations();
+  await (await import("../src/db.js")).db.run("UPDATE settings SET own_radius_km=NULL"); // no limit for the own store, so that it is not in the way here
   await mod.db.run("UPDATE settings SET cod_max_open=NULL"); // one customer orders a lot here; launch.test.ts checks the limit
   server = (await import("../src/app.js")).createApp().listen(0);
   await new Promise((r) => server.once("listening", r));

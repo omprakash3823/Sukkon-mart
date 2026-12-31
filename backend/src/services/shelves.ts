@@ -1,6 +1,6 @@
 import { db, type Row } from "../db.js";
 import { notFound } from "../lib/http.js";
-import { oneEach, PRODUCT_COLUMNS, PRODUCT_FROM, visible } from "./catalog.js";
+import { oneEach, onePerItem, PRODUCT_COLUMNS, PRODUCT_FROM, visible } from "./catalog.js";
 import { serve, type Point } from "./range.js";
 
 /** Rows of products and shops that follow from real orders. A row with nothing true to say stays empty, and the app then leaves it out. */
@@ -13,21 +13,21 @@ const canBuy = () => `${visible("$1")} AND p.stock > 0 AND shop_open(v)`;
 
 /** One buyer is not a trend, so at least two different people must have bought it. */
 const popular = (shops: number[], days: number, limit: number) => db.many(
-  `SELECT x.* FROM (${oneEach(canBuy())}) x JOIN (SELECT s.group_id, count(DISTINCT o.user_id) AS people, sum(i.qty - i.refunded_qty) AS pieces FROM ${SALES}
-     WHERE o.created_at > now() - make_interval(days => $2) GROUP BY s.group_id HAVING count(DISTINCT o.user_id) >= 2) t ON t.group_id=x.group_id
-   ORDER BY t.people DESC, t.pieces DESC, x.id LIMIT $3`, [shops, days, limit]);
+  `SELECT * FROM (${onePerItem(`SELECT x.*, t.people, t.pieces FROM (${oneEach(canBuy())}) x JOIN (SELECT s.group_id, count(DISTINCT o.user_id) AS people, sum(i.qty - i.refunded_qty) AS pieces FROM ${SALES}
+     WHERE o.created_at > now() - make_interval(days => $2) GROUP BY s.group_id HAVING count(DISTINCT o.user_id) >= 2) t ON t.group_id=x.group_id`)}) z
+   ORDER BY z.people DESC, z.pieces DESC, z.id LIMIT $3`, [shops, days, limit]);
 
 /** The very size and colour this person had delivered: most often first, then the latest. */
 const buyAgain = (shops: number[], userId: number) => db.many(
-  `SELECT ${PRODUCT_COLUMNS} FROM (SELECT i.product_id, count(DISTINCT o.id) AS times, max(o.id) AS latest FROM ${SALES} WHERE o.user_id=$2 AND vo.status='delivered' GROUP BY i.product_id) t
-     JOIN ${PRODUCT_FROM} ON p.id=t.product_id WHERE ${canBuy()} ORDER BY t.times DESC, t.latest DESC, p.id LIMIT ${SIZE}`, [shops, userId]);
+  `SELECT * FROM (${onePerItem(`SELECT ${PRODUCT_COLUMNS}, true AS can_buy, t.times, t.latest FROM (SELECT i.product_id, count(DISTINCT o.id) AS times, max(o.id) AS latest FROM ${SALES} WHERE o.user_id=$2 AND vo.status='delivered' GROUP BY i.product_id) t
+     JOIN ${PRODUCT_FROM} ON p.id=t.product_id WHERE ${canBuy()}`)}) z ORDER BY z.times DESC, z.latest DESC, z.id LIMIT ${SIZE}`, [shops, userId]);
 
-/** From the categories this person buys or saves, what they do not have yet: the best rated first. */
+/** From the categories this person buys or saves, what they do not have yet, also not from another shop: the best rated first. Twice as many as are shown (see home). */
 const recommended = (shops: number[], userId: number) => db.many(
-  `WITH had AS (SELECT DISTINCT s.group_id, s.category_id FROM ${SALES} WHERE o.user_id=$2),
+  `WITH had AS (SELECT DISTINCT s.group_id, s.category_id, lower(s.name) AS name FROM ${SALES} WHERE o.user_id=$2),
      likes AS (SELECT category_id FROM had UNION SELECT q.category_id FROM wishlist w JOIN products q ON q.id=w.product_id WHERE w.user_id=$2)
-   SELECT * FROM (${oneEach(`${canBuy()} AND p.category_id IN (SELECT category_id FROM likes) AND p.group_id NOT IN (SELECT group_id FROM had)`)}) x
-   ORDER BY x.rating_avg DESC NULLS LAST, x.rating_count DESC, (x.mrp - x.price)::float / x.mrp DESC, x.id LIMIT ${SIZE}`, [shops, userId]);
+   SELECT * FROM (${onePerItem(oneEach(`${canBuy()} AND p.category_id IN (SELECT category_id FROM likes) AND p.group_id NOT IN (SELECT group_id FROM had) AND lower(p.name) NOT IN (SELECT name FROM had)`))}) x
+   ORDER BY x.rating_avg DESC NULLS LAST, x.rating_count DESC, (x.image_url IS NULL), (x.mrp - x.price)::float / x.mrp DESC, x.id LIMIT ${SIZE * 2}`, [shops, userId]);
 
 const STORE = `v.id, v.store_name, shop_open(v) AS is_open, CASE WHEN v.is_open AND NOT shop_open(v) THEN to_char(date '2000-01-01' + v.open_time, 'FMHH12:MI AM') END AS opens_at,
   (SELECT round(avg(r.rating),1) FROM reviews r JOIN products g ON g.id=r.group_id WHERE g.vendor_id=v.id AND NOT r.is_hidden) AS rating,
@@ -41,8 +41,8 @@ export async function shelves(shops: number[], userId: number | null) {
   const [bestSellers, week, again, forYou, near] = await Promise.all([
     popular(shops, 90, SIZE), popular(shops, 7, SIZE * 2), userId ? buyAgain(shops, userId) : [], userId ? recommended(shops, userId) : [], stores(shops),
   ]);
-  const best = new Set(bestSellers.map((p) => p.groupId));
-  return { bestSellers, trending: week.filter((p) => !best.has(p.groupId)).slice(0, SIZE), buyAgain: again, recommended: forYou, stores: near };
+  const key = (p: Row) => [p.name, p.unit, p.color, p.brand].join("\n").toLowerCase(), best = new Set(bestSellers.map(key));
+  return { bestSellers, trending: week.filter((p) => !best.has(key(p))).slice(0, SIZE), buyAgain: again, recommended: forYou, stores: near };
 }
 
 /** One shop's page. Its products come from the ordinary product list. [here] says whether it delivers to this address. */
@@ -59,6 +59,6 @@ export async function boughtTogether(id: number, pincode: string, point: Point |
   if (!p) throw notFound("Product");
   const { shops } = await serve(pincode, point);
   return db.many(
-    `SELECT x.* FROM (${oneEach(`${canBuy()} AND p.group_id<>$2`)}) x JOIN (SELECT s.group_id, count(DISTINCT o.id) AS n FROM ${SALES}
-       WHERE o.id IN (SELECT o.id FROM ${SALES} WHERE s.group_id=$2) GROUP BY s.group_id HAVING count(DISTINCT o.id) >= 2) t ON t.group_id=x.group_id ORDER BY t.n DESC, x.id LIMIT ${SIZE}`, [shops, p.groupId]);
+    `SELECT * FROM (${onePerItem(`SELECT x.*, t.n FROM (${oneEach(`${canBuy()} AND p.group_id<>$2`)}) x JOIN (SELECT s.group_id, count(DISTINCT o.id) AS n FROM ${SALES}
+       WHERE o.id IN (SELECT o.id FROM ${SALES} WHERE s.group_id=$2) GROUP BY s.group_id HAVING count(DISTINCT o.id) >= 2) t ON t.group_id=x.group_id`)}) z ORDER BY z.n DESC, z.id LIMIT ${SIZE}`, [shops, p.groupId]);
 }

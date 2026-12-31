@@ -360,9 +360,9 @@ async function settings(reload) {
   const [s, legal] = await Promise.all([api.get("/settings"), api.get("/legal")]);
   return [head("Settings"), h("div", { className: "card" }, formEl([
     { name: "commissionBps", label: "Global commission %", type: "percent", value: s.commissionBps, required: true, help: "Used for every vendor without their own rate. Changes apply to new orders only." },
-    { name: "maxRadiusKm", label: "How far other shops may deliver (km)", type: "number", value: s.maxRadiusKm, max: 100, required: true, help: "Each shop can choose less. For more, it applies and you decide the charge under Long distance. Your own store has no limit." },
+    { name: "maxRadiusKm", label: "How far other shops may deliver (km)", type: "number", value: s.maxRadiusKm, max: 100, required: true, help: "Each shop can choose less. For more, it applies and you decide the charge under Long distance." },
     { name: "autoAreas", label: "Open a pincode by itself when a shop is near enough", type: "check", value: s.autoAreas },
-    { name: "ownRadiusKm", label: "How far my own store delivers in those pincodes (km)", type: "number", value: s.ownRadiusKm, help: "Leave empty for no limit. Areas you added yourself are always included." },
+    { name: "ownRadiusKm", label: "How far my own store delivers (km)", type: "number", value: s.ownRadiusKm, help: "Measured from the store's place under Vendors, like for every other shop. Leave empty for no limit." },
     { name: "autoDeliveryFee", label: "Delivery fee in those pincodes (₹)", type: "money", value: s.autoDeliveryFee, required: true }, { name: "autoFreeAbove", label: "Free delivery above (₹)", type: "money", value: s.autoFreeAbove, help: "Leave empty to always charge" },
     { name: "autoMinOrder", label: "Minimum order (₹)", type: "money", value: s.autoMinOrder, required: true }, { name: "autoEtaMinutes", label: "Delivery time (minutes)", type: "number", value: s.autoEtaMinutes, required: true },
     { name: "upiId", label: "Your UPI ID", value: s.upiId, help: "Customers pay this ID. UPI stays unavailable in the app until it is set." }, { name: "upiName", label: "Name shown in UPI apps", value: s.upiName, required: true },

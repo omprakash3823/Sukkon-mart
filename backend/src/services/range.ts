@@ -28,14 +28,17 @@ function otherState(v: Row, area: Row): boolean {
 /** Until someone sets the exact place of a shop or an area, the middle of its pincode has to do. */
 const placeOf = (r: Row): Point | null => pointOf(r as Point) ?? pointOf(PINCODES.get(r.pincode));
 
-/** The single definition of where a shop delivers. */
+/** Where the goods go: the customer's exact place, or the middle of the area when that is not known or was clearly taken somewhere else. */
+function target(area: Row, customer: Point | null): { exact: Point | null; to: Point | null } {
+  const centre = placeOf(area), exact = customer && !(centre && kmBetween(customer, centre) > WRONG_PLACE_KM) ? customer : null;
+  return { exact, to: exact ?? centre };
+}
+/** The single definition of where a shop delivers. Your own store follows the same rule, with its own distance from the settings (null = no limit). */
 function delivers(v: Row, area: Row, s: Row, customer: Point | null = null): boolean {
   if (otherState(v, area)) return false;
-  if (v.isPlatformStore && (!area.auto || s.ownRadiusKm == null)) return true;
-  const shop = placeOf(v), centre = placeOf(area);
-  const exact = customer && !(centre && kmBetween(customer, centre) > WRONG_PLACE_KM) ? customer : null;
+  if (v.isPlatformStore && s.ownRadiusKm == null) return true;
+  const shop = placeOf(v), { exact, to } = target(area, customer);
   if (!shop || (!exact && v.pincode === area.pincode)) return v.pincode === area.pincode;
-  const to = exact ?? centre;
   return !!to && kmBetween(shop, to) <= (v.isPlatformStore ? s.ownRadiusKm : reachKm(v, s.maxRadiusKm));
 }
 const settingsOf = async (t: Db): Promise<Row> => (await t.one("SELECT * FROM settings WHERE id=1"))!;
@@ -49,13 +52,15 @@ const autoArea = (p: Pincode, s: Row): Row => ({
 /** Where the state of a pincode is unclear the bill cannot be made, so those have to be added by hand. */
 const canOpen = (pincode: string) => stateFromPincode(pincode) !== null;
 
-/** The area of a pincode and the approved shops that deliver to this customer. No area: we don't deliver there. */
+/** The area of a pincode and the approved shops that deliver to this customer, nearest first. No area: we don't deliver there. */
 export async function serve(pincode: string, customer: Point | null, t: Db = db): Promise<{ area: Row | null; shops: number[] }> {
   const none = { area: null, shops: [] }, s = await settingsOf(t), saved = await t.one("SELECT * FROM delivery_areas WHERE pincode=$1", [pincode]);
   if (saved && !saved.isActive) return none;
   const known = PINCODES.get(pincode), area = saved ?? (s.autoAreas && known && canOpen(pincode) ? autoArea(known, s) : null);
   if (!area) return none;
-  const shops = (await t.many(`${SHOPS} WHERE v.status='approved'`)).filter((v) => delivers(v, area, s, customer)).map((v) => v.id);
+  const { to } = target(area, customer);
+  const shops = (await t.many(`${SHOPS} WHERE v.status='approved'`)).filter((v) => delivers(v, area, s, customer))
+    .map((v) => { const at = placeOf(v); return { id: v.id as number, km: at && to ? kmBetween(at, to) : Infinity }; }).sort((a, b) => (a.km === b.km ? a.id - b.id : a.km - b.km)).map((v) => v.id);
   return shops.length ? { area, shops } : none;
 }
 

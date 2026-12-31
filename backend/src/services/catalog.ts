@@ -31,6 +31,9 @@ export const PAGE_SIZE = 30;
 /** One card for all sizes of a product: the cheapest that can be bought now. `where` and `params` come from this file. */
 export const oneEach = (where: string) => `SELECT DISTINCT ON (p.group_id) ${PRODUCT_COLUMNS}, (p.stock > 0 AND shop_open(v)) AS can_buy FROM ${PRODUCT_FROM}
   WHERE ${where} ORDER BY p.group_id, (p.stock > 0 AND shop_open(v)) DESC, p.price, p.id`;
+/** Several shops sell the same thing: show it once, from the nearest shop that can sell it now. `rows` comes from this code, and its $1 is the shops, nearest first (see serve). */
+export const onePerItem = (rows: string) => `SELECT DISTINCT ON (lower(y.name), lower(y.unit), lower(y.color), lower(y.brand)) y.* FROM (${rows}) y
+  ORDER BY lower(y.name), lower(y.unit), lower(y.color), lower(y.brand), y.can_buy DESC, array_position($1::int[], y.vendor_id), y.price, y.id`;
 export const SORTS = {
   relevance: "x.name", price_low: "x.price, x.name", price_high: "x.price DESC, x.name", discount: "(x.mrp - x.price)::float / x.mrp DESC, x.name",
   rating: "x.rating_avg DESC NULLS LAST, x.rating_count DESC, x.name", newest: "x.group_id DESC",
@@ -78,17 +81,18 @@ export async function searchProducts(o: Search) {
   const brands = o.page > 1 ? [] : (await db.many(`SELECT max(p.brand) AS brand FROM ${PRODUCT_FROM} WHERE ${where.join(" AND ")} AND p.brand <> '' GROUP BY lower(p.brand) ORDER BY count(*) DESC, 1 LIMIT 30`, params)).map((r) => r.brand as string);
   if (o.brand) where.push(`lower(p.brand) = lower(${add(o.brand)})`);
   const sort = o.sort ?? "relevance", best = o.q && sort === "relevance" ? `(x.name ILIKE ${add(pattern(o.q))}) DESC,` : "";
-  const items = await db.many(`SELECT * FROM (${oneEach(where.join(" AND "))}) x ORDER BY x.can_buy DESC, ${best} ${SORTS[sort]}, x.id LIMIT ${PAGE_SIZE + 1} OFFSET ${add((o.page - 1) * PAGE_SIZE)}`, params);
+  const rows = oneEach(where.join(" AND "));
+  const items = await db.many(`SELECT * FROM (${o.vendorId ? rows : onePerItem(rows)}) x ORDER BY x.can_buy DESC, ${best} ${SORTS[sort]}, x.id LIMIT ${PAGE_SIZE + 1} OFFSET ${add((o.page - 1) * PAGE_SIZE)}`, params);
   return { items: items.slice(0, PAGE_SIZE), hasMore: items.length > PAGE_SIZE, brands };
 }
 
 /** Other products of the same kind: the same brand and similar names first. */
 export async function similarProducts(id: number, pincode: string, point: Point | null) {
-  const p = await db.one("SELECT group_id, category_id, name, brand FROM products WHERE id=$1", [id]);
+  const p = await db.one("SELECT group_id, category_id, name, unit, brand FROM products WHERE id=$1", [id]);
   if (!p) throw notFound("Product");
   const { shops } = await serve(pincode, point);
-  return db.many(`SELECT * FROM (${oneEach(`${visible("$1")} AND p.category_id=$2 AND p.group_id<>$3 AND p.stock > 0`)}) x
-    ORDER BY x.can_buy DESC, similarity(x.name, $4) + CASE WHEN x.brand <> '' AND lower(x.brand)=lower($5) THEN 0.3 ELSE 0 END DESC, x.rating_avg DESC NULLS LAST, x.id LIMIT 10`, [shops, p.categoryId, p.groupId, p.name, p.brand]);
+  return db.many(`SELECT * FROM (${onePerItem(oneEach(`${visible("$1")} AND p.category_id=$2 AND p.group_id<>$3 AND NOT (lower(p.name)=lower($4) AND lower(p.unit)=lower($6)) AND p.stock > 0`))}) x
+    ORDER BY x.can_buy DESC, similarity(x.name, $4) + CASE WHEN x.brand <> '' AND lower(x.brand)=lower($5) THEN 0.3 ELSE 0 END DESC, x.rating_avg DESC NULLS LAST, x.id LIMIT 10`, [shops, p.categoryId, p.groupId, p.name, p.brand, p.unit]);
 }
 
 /** Everything on a product's own page, with its other sizes and colours. */
@@ -108,15 +112,18 @@ export async function home(pincode: string, point: Point | null, userId: number 
   const { area, shops } = await serve(pincode, point);
   const [categories, deals, top, banners, rows] = await Promise.all([
     db.many("SELECT id, name, image_url, is_food FROM categories WHERE is_active ORDER BY sort_order, name"),
-    db.many(`SELECT * FROM (${oneEach(`${visible("$1")} AND p.price < p.mrp AND p.stock > 0 AND shop_open(v)`)}) x ORDER BY (x.mrp - x.price)::float / x.mrp DESC, x.id LIMIT 10`, [shops]),
-    db.many(`SELECT * FROM (SELECT x.*, row_number() OVER (PARTITION BY x.category_id ORDER BY x.can_buy DESC, x.id) AS rn FROM (${oneEach(visible("$1"))}) x) y WHERE rn <= 8 ORDER BY rn`, [shops]),
+    db.many(`SELECT * FROM (${onePerItem(oneEach(`${visible("$1")} AND p.price < p.mrp AND p.stock > 0 AND shop_open(v)`))}) x ORDER BY (x.image_url IS NULL), (x.mrp - x.price)::float / x.mrp DESC, x.id LIMIT 10`, [shops]),
+    db.many(`SELECT * FROM (SELECT x.*, row_number() OVER (PARTITION BY x.category_id ORDER BY x.can_buy DESC, x.id) AS rn FROM (${onePerItem(oneEach(visible("$1")))}) x) y WHERE rn <= 8 ORDER BY rn`, [shops]),
     db.many(`SELECT id, title, image_url, link_type, link_value FROM banners WHERE is_active AND ${RUNNING} AND (pincodes = '{}' OR $1 = ANY(pincodes)) ORDER BY sort_order, id LIMIT 10`, [pincode]),
     shelves(shops, userId),
   ]);
   const sections = categories
     .map((category) => ({ category, products: top.filter((p) => p.categoryId === category.id) }))
     .filter((s) => s.products.length > 0);
-  return { area, categories, deals, sections, banners, ...rows };
+  // What is already under the deals comes last, so that the two rows do not show the same things.
+  const inDeals = new Set(deals.map((p) => p.id)), isNew = (p: Row) => !inDeals.has(p.id);
+  const recommended = [...rows.recommended.filter(isNew), ...rows.recommended.filter((p) => !isNew(p))].slice(0, 10);
+  return { area, categories, deals, sections, banners, ...rows, recommended };
 }
 /** Between the first and the last day, in India. */
 export const RUNNING = "(starts_on IS NULL OR starts_on <= (now() AT TIME ZONE 'Asia/Kolkata')::date) AND (ends_on IS NULL OR ends_on >= (now() AT TIME ZONE 'Asia/Kolkata')::date)";

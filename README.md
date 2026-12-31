@@ -207,7 +207,9 @@ Order states: `awaiting_payment > placed > accepted > packed > out_for_delivery 
 
 ## How far shops deliver
 
-- **Your store** delivers to every area you added, and up to the distance in **Settings** (50 km at first, empty for no limit) in pincodes that opened by themselves. Without a regular GSTIN the law keeps any shop inside its own state, so set your store's real address.
+- **Your store** delivers by distance like every other shop: up to the kilometres in **Settings** (10 at first, empty for no limit) from its place under **Vendors**, also in areas you added yourself.
+- **The same product in several shops** (same name, size, colour and brand) is shown once in lists, from the nearest shop that is open and has it. A shop's own page still shows everything it sells.
+- **GST and states**: Without a regular GSTIN the law keeps any shop inside its own state, so set your store's real address.
 - **Other shops** choose a distance up to the limit in **Settings** (10 km at first), measured in a straight line from the shop's location. Until a shop has a location, the middle of its pincode is used.
 - The customer's exact location is used when the app has it, otherwise the middle of their pincode. The middle of all 19,312 pincodes comes from government data in `backend/data`. The order itself is checked again on the server.
 - **Further than the limit**: the shop applies in the app (My shop > Delivery distance). Under **Long distance** you approve it with a monthly charge, or 0 for free. A charge starts only after the shop agrees to it.

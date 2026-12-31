@@ -46,6 +46,7 @@ before(async () => {
   await c.end();
   mod = await import("../src/db.js"); range = await import("../src/services/range.js");
   await (await import("../src/migrations.js")).runMigrations();
+  await mod.db.run("UPDATE settings SET own_radius_km=NULL"); // no limit for the own store, so that it is not in the way here
   server = (await import("../src/app.js")).createApp().listen(0);
   await new Promise((r) => server.once("listening", r));
   root = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -68,7 +69,7 @@ before(async () => {
 });
 after(async () => { server.close(); await mod.pool.end(); });
 
-test("your own store delivers to every area; another state needs a regular GSTIN", async () => {
+test("your own store without a limit delivers to every area; another state needs a regular GSTIN", async () => {
   for (const pin of ["842001", "842004", "843109", "843111"]) assert.match(await seen(pin), /Rice/, pin);
   assert.equal(await seen("201301"), "");
   const row = (await ok("GET", "/admin/vendors", admin)).items.find((v: any) => v.id === ownId);
@@ -233,4 +234,31 @@ test("a pincode opens by itself when a shop is near enough", async () => {
   assert.equal(await seen("842004"), "Rice,Tea", "saved areas go on");
   await ok("PUT", "/admin/settings", admin, settings);
   assert.equal((await mod.db.one("SELECT auto_areas FROM settings"))!.autoAreas, false, "an older panel does not change it");
+});
+
+test("your own store goes by distance like the others, also in areas added by hand", async () => {
+  const auto = { areas: true, deliveryFee: 3000, freeAbove: null, minOrder: 0, etaMinutes: 40 };
+  await ok("PUT", `/admin/vendors/${ownId}`, admin, { storeName: "Own", address: "x", pincode: "842001", commissionBps: 0, ...SHOP });
+  await ok("PUT", "/admin/settings", admin, { ...settings, auto: { ...auto, ownRadiusKm: 10 } });
+  assert.match(await seen("842004"), /Rice/, "8 km");
+  assert.equal(await seen("843109"), "", "18 km, a saved area");
+  assert.equal(await seen("842001", north(11)), "", "too far, even in its own pincode");
+  await ok("PUT", "/admin/settings", admin, { ...settings, auto: { ...auto, ownRadiusKm: 20 } });
+  assert.match(await seen("843109"), /Rice/, "the distance from the settings counts");
+});
+
+test("the same thing in several shops is shown once, from the nearest shop that can sell it", async () => {
+  await ok("PUT", "/vendor/me", shop, { ...shopForm, ...north(6) }); // the own store is at 0 km, this one 6 km north
+  const cat = (await ok("GET", "/categories"))[0].id, p = { categoryId: cat, name: "Soap", unit: "100 g", mrp: 5000, stock: 5 };
+  const mine = (await ok("POST", "/vendor/products", owner, { ...p, price: 4500 })).id, theirs = (await ok("POST", "/vendor/products", shop, { ...p, name: "SOAP", price: 3000 })).id;
+  const big = (await ok("POST", "/vendor/products", shop, { ...p, unit: "500 g", mrp: 20000, price: 15000 })).id;
+  const soaps = async (km: number, more = "") => (await ok("GET", `/products?pincode=842001&lat=${north(km).lat}&lng=${SHOP.lng}&q=soap${more}`)).items.map((x: any) => x.id).sort();
+  const deals = async (km: number) => (await ok("GET", `/home?pincode=842001&lat=${north(km).lat}&lng=${SHOP.lng}`)).deals.map((x: any) => x.id).sort();
+  assert.deepEqual(await soaps(1), [mine, big].sort(), "next to the own store; another size is another thing");
+  assert.deepEqual(await soaps(5), [theirs, big].sort(), "next to the other shop");
+  assert.deepEqual([await deals(1), await deals(5)], [[mine, big].sort(), [theirs, big].sort()]);
+  assert.deepEqual(await soaps(1, `&vendorId=${shopId}`), [theirs, big].sort(), "a shop's own page shows all it has");
+  assert.deepEqual((await ok("GET", `/products/${mine}/similar?pincode=842001`)).map((x: any) => x.id).includes(theirs), false, "the same soap is not similar to itself");
+  await ok("POST", `/vendor/products/${mine}/stock`, owner, { delta: -5 });
+  assert.deepEqual(await soaps(1), [theirs, big].sort(), "sold out nearby, so the next shop");
 });
