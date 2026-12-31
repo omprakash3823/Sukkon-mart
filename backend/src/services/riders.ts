@@ -2,6 +2,7 @@ import { z } from "zod";
 import { db, tx, type Db, type Row } from "../db.js";
 import { badRequest, conflict, f, notFound } from "../lib/http.js";
 import { codeOf } from "./orders.js";
+import { newPickupCode } from "./pickup.js";
 import { flushPush, notify } from "./push.js";
 
 /**
@@ -92,6 +93,9 @@ export async function assignRider(voId: number, riderId: number | null, vendorId
     }
     if (before) await notify(t, { userId: before.userId, side: "rider", orderId: order.id, tag: `ride-${voId}`, title: "Delivery taken back", body: `${codeOf(order.id)} is no longer yours to deliver` });
     await t.run("UPDATE vendor_orders SET delivery_partner_id=$2 WHERE id=$1", [voId, riderId]);
+    // Someone else has to collect it: with a code of their own.
+    if (vo.status !== "out_for_delivery") await t.run("UPDATE vendor_orders SET pickup_code=$2, pickup_code_tries=0, handed_at=NULL, pickup_photo=NULL WHERE id=$1", [voId, riderId == null ? null : newPickupCode()]);
+    if (vo.status !== "out_for_delivery" && vo.pickupPhoto) await t.run("DELETE FROM files WHERE NOT is_public AND name=$1", [vo.pickupPhoto]);
   });
   void flushPush();
 }
@@ -107,6 +111,7 @@ export async function riderOrders(userId: number, done: boolean, page: number) {
   const rows = await db.many(
     `SELECT vo.id, vo.status, vo.delivery_problem, vo.created_at, vo.delivered_at, 'SM' || (100000 + o.id) AS code, v.store_name, v.address || ', ' || v.pincode AS store_address, v.lat AS store_lat, v.lng AS store_lng, su.phone AS store_phone,
        ${done ? "NULL" : "o.address"} AS address, ${done ? "''" : "o.note"} AS note, o.slot_start, o.slot_end, CASE WHEN o.payment_method='cod' THEN vo.total ELSE 0 END AS collect_cash,
+       s.pickup_check, vo.handed_at IS NOT NULL AS handed, CASE WHEN s.pickup_check AND vo.handed_at IS NULL AND vo.status IN ('accepted','packed') THEN vo.pickup_code END AS pickup_code,
        (vo.delivery_code IS NOT NULL AND s.delivery_code_enabled) AS needs_code, (SELECT string_agg(i.qty || ' × ' || i.name || ' (' || i.unit || ')', E'\\n' ORDER BY i.id) FROM order_items i WHERE i.vendor_order_id=vo.id) AS items
      FROM vendor_orders vo JOIN riders d ON d.id=vo.delivery_partner_id JOIN orders o ON o.id=vo.order_id JOIN vendors v ON v.id=vo.vendor_id JOIN users su ON su.id=v.owner_user_id CROSS JOIN settings s
      WHERE d.user_id=$1 AND d.is_active AND vo.status IN (${done ? "'delivered','refunded'" : OPEN}) ORDER BY ${done ? "vo.delivered_at DESC" : "o.slot_start NULLS FIRST, vo.id"} LIMIT ${PAGE + 1} OFFSET $2`, [userId, (page - 1) * PAGE]);

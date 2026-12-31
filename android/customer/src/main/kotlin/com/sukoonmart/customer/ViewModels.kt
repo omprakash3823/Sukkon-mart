@@ -1,13 +1,16 @@
 package com.sukoonmart.customer
 
 import android.app.Application
+import android.location.Location
 import android.net.Uri
+import android.os.SystemClock
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.sukoonmart.core.data.Loader
 import com.sukoonmart.core.data.Pager
+import com.sukoonmart.core.data.currentLocation
 import com.sukoonmart.core.data.imagePart
 import com.sukoonmart.core.net.*
 import com.sukoonmart.core.sukoon
@@ -147,6 +150,15 @@ class RiderVm(app: Application) : BaseVm(app) {
     val done = Pager(viewModelScope) { api.riderOrders("done", it) }
     fun refresh(quiet: Boolean = false) { me.refresh(quiet); open.refresh(quiet) }
     val earnings = Loader(viewModelScope) { api.riderEarnings() }
+    /** Where this phone is, to say how far the next stop is. It stays on the phone. */
+    val here = MutableStateFlow<Location?>(null)
+    fun locate() { viewModelScope.launch { currentLocation(getApplication())?.takeIf { SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos < 600_000_000_000 }?.let { here.value = it } } }
+    /** The shop has given the goods. The photo starts the delivery. */
+    fun start(o: RiderOrder, photo: Uri, onDone: () -> Unit) = action({ refresh() }) {
+        val part = imagePart(getApplication(), photo) ?: run { error.value = "That image couldn't be opened. Please choose another."; return@action }
+        api.riderStart(o.id, part); refresh(); onDone()
+    }
+    fun logout() { viewModelScope.launch { getApplication<Application>().sukoon.let { app -> runCatching { app.account.logout() }; app.session.logout() } } }
     fun failed(o: RiderOrder, problem: String, note: String) = action({ refresh() }) { api.riderFailed(o.id, FailedInput(problem, note)); refresh() }
     fun move(o: RiderOrder, to: String, code: String? = null) = action({ refresh() }) { api.riderStatus(o.id, StatusInput(to, code)); refresh() }
 }

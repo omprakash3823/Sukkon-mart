@@ -167,6 +167,7 @@ test("a delivery that did not succeed goes back to the shop, then out again or c
   const item = (await ok("GET", `/vendor/orders/${id}`, shop)).items[0];
   assert.equal(await code("POST", `/vendor/orders/${id}/remove-items`, shop, { items: [{ id: item.id, qty: 1 }], subtotal: 20000, outOfStock: false, reason: "x" }), "has_bill");
 
+  await mod.db.run("UPDATE settings SET pickup_check=false"); // the way without it; experience.test.ts has the other
   await ok("POST", `/rider/orders/${id}/status`, rider, { status: "out_for_delivery" });
   const second = await vo(id);
   assert.ok(second.deliveryProblem === null && second.deliveryCode && firstCode);

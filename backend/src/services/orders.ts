@@ -213,7 +213,7 @@ export async function advance(voId: number, to: string, actor: Actor, vendorId?:
     if (riderUserId !== undefined && !(await t.one("SELECT 1 FROM riders WHERE id=$1 AND user_id=$2 AND is_active", [vo.deliveryPartnerId, riderUserId]))) throw notFound("Order");
     if (vo.status === to) return; // repeated tap
     if (NEXT[vo.status] !== to) throw conflict("bad_status", `Order is ${vo.status.replaceAll("_", " ")}; it cannot move to ${to.replaceAll("_", " ")}`);
-    const { deliveryCodeEnabled } = await getSettings(t), needsCode = to === "delivered" && deliveryCodeEnabled && vo.deliveryCode;
+    const { deliveryCodeEnabled, pickupCheck } = await getSettings(t), needsCode = to === "delivered" && deliveryCodeEnabled && vo.deliveryCode;
     if (needsCode && actor !== "admin") {
       const locked = conflict("code_locked", "Too many wrong codes. Please contact support to finish this order.");
       if (vo.deliveryCodeTries >= CODE_TRIES) return locked;
@@ -223,6 +223,10 @@ export async function advance(voId: number, to: string, actor: Actor, vendorId?:
         const left = CODE_TRIES - vo.deliveryCodeTries - 1;
         return left ? badRequest("code_wrong", `Wrong delivery code. ${left} ${left === 1 ? "try" : "tries"} left.`) : locked;
       }
+    }
+    if (to === "out_for_delivery" && pickupCheck && vo.deliveryPartnerId && actor !== "admin") {
+      if (!vo.handedAt) throw conflict("pickup_code_needed", actor === "rider" ? "Give the shop your pickup code first. If you cannot see it, update the app." : "Ask the delivery person for the pickup code. If you cannot enter it, update the app.");
+      if (actor === "rider" && !vo.pickupPhoto) throw badRequest("photo_needed", "Add a photo of the goods first. If you cannot, update the app.");
     }
     const newCode = to === "out_for_delivery" && deliveryCodeEnabled ? String(randomInt(1000, 10_000)) : null;
     if (newCode) await t.run("UPDATE vendor_orders SET delivery_code=$2, delivery_code_tries=0 WHERE id=$1", [voId, newCode]);
@@ -253,7 +257,9 @@ export async function deliveryFailed(voId: number, actor: Actor, b: z.infer<type
     if (riderUserId !== undefined && !(await t.one("SELECT 1 FROM riders WHERE id=$1 AND user_id=$2 AND is_active", [vo.deliveryPartnerId, riderUserId]))) throw notFound("Order");
     if (vo.status === "packed" && vo.deliveryProblem === b.problem) return; // repeated tap
     if (vo.status !== "out_for_delivery") throw conflict("bad_status", "Only an order that is out for delivery can come back");
-    await t.run("UPDATE vendor_orders SET status='packed', delivery_problem=$2, failed_deliveries=failed_deliveries+1, delivery_code=NULL, delivery_code_tries=0 WHERE id=$1", [voId, b.problem]);
+    await t.run(`UPDATE vendor_orders SET status='packed', delivery_problem=$2, failed_deliveries=failed_deliveries+1, delivery_code=NULL, delivery_code_tries=0,
+      pickup_code=CASE WHEN delivery_partner_id IS NOT NULL THEN $3 END, pickup_code_tries=0, handed_at=NULL, pickup_photo=NULL WHERE id=$1`, [voId, b.problem, String(randomInt(1000, 10_000))]);
+    if (vo.pickupPhoto) await t.run("DELETE FROM files WHERE NOT is_public AND name=$1", [vo.pickupPhoto]);
     const reason = b.note ? `${FAILED[b.problem]}: ${b.note}` : FAILED[b.problem];
     await addEvent(t, voId, "delivery_failed", actor, reason);
     await tellCustomer(t, vo, "We could not deliver your order", `${FAILED[b.problem]}. Please call the shop`);
@@ -593,7 +599,7 @@ export async function loadOrders(where: string, params: unknown[], opts: { limit
     const { idempotencyKey: _k, codeEnabled: _c, returnDays: _r, ...order } = o;
     const vos: Row[] = o.vendorOrders.map((vo: Row) => {
       if (opts.audience === "admin") return vo;
-      const seen = Object.fromEntries(Object.entries(vo).filter(([k]) => !/commission|earning|^net|CodeTries/i.test(k))); // between you and the shop
+      const seen = Object.fromEntries(Object.entries(vo).filter(([k]) => !/commission|earning|^net|CodeTries|^pickup|^handed/i.test(k))); // between you and the shop
       if (vo.status !== "out_for_delivery") delete seen.rider; // the number is only for this delivery
       return { ...seen, riderChosen: !!vo.rider && ["accepted", "packed", "out_for_delivery"].includes(vo.status), returnUntil: canReturnUntil(vo, o.returnDays), deliveryCode: vo.status === "out_for_delivery" && o.codeEnabled ? vo.deliveryCode : null };
     });

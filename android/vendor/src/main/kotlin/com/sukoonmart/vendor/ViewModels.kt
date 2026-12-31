@@ -87,6 +87,8 @@ class ShopVm(app: Application) : AndroidViewModel(app) {
     fun setRate(r: Rider, amount: Int) = action { riders.set(api.setRate(r.id, RateInput(amount))) }
     fun payRider(r: Rider, amount: Int, note: String) = action { riders.set(api.payRider(r.id, PayInput(amount, note))) }
     fun failed(o: VendorOrder, problem: String, note: String) = orderAction { api.failed(o.id, FailedInput(problem, note)) }
+    /** The delivery person has said their code. */
+    fun handOver(o: VendorOrder, code: String, onDone: () -> Unit) = orderAction { api.handOver(o.id, PickupCode(code)); onDone() }
     fun assignRider(o: VendorOrder, rider: Int?) = orderAction { api.assignRider(o.id, AssignInput(rider)) }
     fun moveReturn(r: ReturnInfo, to: String) = orderAction { api.returnStatus(r.id, StatusInput(to)); if (to == "done") products.refresh(quiet = true) }
     fun deleteProduct(p: VendorProduct, onDone: () -> Unit) = action { api.deleteProduct(p.id); products.state.value.data?.let { l -> products.set(l.filter { it.id != p.id }) }; onDone() }

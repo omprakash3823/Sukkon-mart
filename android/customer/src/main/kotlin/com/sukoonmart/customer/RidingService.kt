@@ -44,15 +44,18 @@ class RidingService : Service() {
     private fun listen() {
         val manager = getSystemService(LocationManager::class.java)
         for (p in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) try {
-            if (manager.isProviderEnabled(p)) manager.requestLocationUpdates(p, 10_000L, 10f, listener)
+            if (manager.isProviderEnabled(p)) manager.requestLocationUpdates(p, 5_000L, 5f, listener)
         } catch (_: SecurityException) {} catch (_: IllegalArgumentException) {}
     }
     private suspend fun report() {
+        var sent: Location? = null
         while (allowed(this) && sukoon.session.token.value != null) {
             val l = last
-            if (l != null) try { if (!Store.api(this).ridingAt(PlaceInput(l.latitude, l.longitude)).active) break }
+            // Often while moving, so that the customer sees them come nearer. Seldom while standing still.
+            val moved = l != null && l !== sent
+            if (l != null) try { if (!Store.api(this).ridingAt(PlaceInput(l.latitude, l.longitude)).active) break; sent = l }
             catch (e: CancellationException) { throw e } catch (_: Exception) {} // no network for a moment
-            delay(if (l == null) 3_000 else 20_000)
+            for (n in 1..5) { delay(if (l == null) 3_000 else if (moved) 8_000 else 4_000); if (l == null || moved || last !== l) break }
         }
         stopSelf()
     }
@@ -74,7 +77,9 @@ class RidingService : Service() {
         private fun prefs(c: Context) = c.getSharedPreferences("riding", Context.MODE_PRIVATE)
         fun wanted(c: Context) = prefs(c).getBoolean("share", false)
         fun setWanted(c: Context, on: Boolean) { prefs(c).edit { putBoolean("share", on) }; if (!on) c.stopService(Intent(c, RidingService::class.java)) }
-        private fun allowed(c: Context) = wanted(c) && listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION).any { ContextCompat.checkSelfPermission(c, it) == PackageManager.PERMISSION_GRANTED }
+        /** Android lets the app see where this phone is. */
+        fun mayLocate(c: Context) = listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION).any { ContextCompat.checkSelfPermission(c, it) == PackageManager.PERMISSION_GRANTED }
+        private fun allowed(c: Context) = wanted(c) && mayLocate(c)
         /** Call while the app is on screen: Android does not allow it to start from the background. */
         fun start(c: Context) { if (allowed(c) && !running) runCatching { ContextCompat.startForegroundService(c, Intent(c, RidingService::class.java)) } }
     }

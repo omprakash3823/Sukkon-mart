@@ -30,6 +30,7 @@ import com.sukoonmart.core.sukoon
 import com.sukoonmart.core.ui.AppIcons
 import com.sukoonmart.core.ui.AppNavBar
 import com.sukoonmart.core.ui.InboxScreen
+import com.sukoonmart.core.ui.Loading
 import com.sukoonmart.core.ui.LoginScreen
 import com.sukoonmart.core.ui.NavTab
 import com.sukoonmart.core.ui.OfflineBar
@@ -60,33 +61,38 @@ private fun Root(tapped: MutableStateFlow<Tapped?>) {
     val selling by session.selling.collectAsStateWithLifecycle()
     val place by store.place.collectAsStateWithLifecycle()
     var asking by rememberSaveable { mutableStateOf(false) }
-    // Logged out (by choice, or because the session ended): the next person must not see this cart or address.
+    // Logged out (by choice, or because the session ended): the next person must not see this cart or address. Only the area stays, so that the app opens again without asking for it.
     // A guest who was never logged in keeps theirs, also when they log in.
     LaunchedEffect(token) { if (token != null) { store.known = true; asking = false } else if (store.known) { store.clear(); asking = true } }
     val target by tapped.collectAsStateWithLifecycle()
     // Delivering needs no address, so this comes before choosing one.
     val rider by store.rider.collectAsStateWithLifecycle()
-    var riding by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(token) { if (token == null) riding = false else store.loadMine() }
-    LaunchedEffect(rider) { if (rider && store.place.value == null) riding = true }
+    val riding by session.riding.collectAsStateWithLifecycle()
+    val ready by store.ready.collectAsStateWithLifecycle()
+    /** Opened from the profile: then there is a way back. */
+    var visiting by rememberSaveable { mutableStateOf(false) }
+    val side = { to: String -> visiting = false; if (to == "rider") session.setRiding(true) else session.setSelling(to == "vendor"); asking = true }
+    LaunchedEffect(token) { if (token != null) store.loadMine() }
+    LaunchedEffect(rider) { if (rider && store.place.value == null && !selling) session.setRiding(true) }
     var shopTaps by remember { mutableIntStateOf(0) }
     var shopProducts by remember { mutableStateOf(false) }
     LaunchedEffect(target, token) {
         val to = target ?: return@LaunchedEffect
         if (token == null) { tapped.value = null; return@LaunchedEffect }
-        session.setSelling(to.side == "shop")
-        riding = to.side == "rider"
+        if (to.side == "rider") session.setRiding(true) else session.setSelling(to.side == "shop")
         if (to.side == "rider") tapped.value = null
         if (to.side == "shop") { shopTaps++; shopProducts = to.productId != null; tapped.value = null } // an order to open is cleared by Shop, once it is on screen
     }
     val t = token
     when {
-        t == null && selling -> LoginScreen(true, { session.setSelling(it); if (!it) asking = true })
-        t == null && asking -> LoginScreen(false, session::setSelling) { asking = false }
+        t == null && selling -> LoginScreen("vendor", side)
+        t == null && riding -> LoginScreen("rider", side)
+        t == null && asking -> LoginScreen("user", side) { asking = false }
         t != null && selling -> VendorHome(t, shopTaps, shopProducts)
-        riding -> RiderScreen { riding = false }
+        riding -> RiderScreen(onBack = if (visiting) ({ visiting = false; session.setRiding(false) }) else null, onShop = { visiting = false; session.setRiding(false) })
+        place == null && t != null && !ready -> Loading()
         place == null -> LocationScreen(onDone = {}, onBack = null, onLogin = if (t == null) ({ asking = true }) else null)
-        else -> Shop(target?.takeIf { it.side == "customer" }, { riding = true }) { tapped.value = null }
+        else -> Shop(target?.takeIf { it.side == "customer" }, { visiting = true; session.setRiding(true) }) { tapped.value = null }
     }
 }
 
@@ -140,7 +146,7 @@ private fun Shop(open: Tapped?, onRide: () -> Unit, onOpened: () -> Unit) {
                 val session = LocalContext.current.sukoon.session
                 // Also after turning the phone: with a login there is nothing to do here.
                 LaunchedEffect(guest) { if (!guest) nav.popBackStack("login", inclusive = true) }
-                if (guest) LoginScreen(false, session::setSelling) { nav.popBackStack("login", inclusive = true) }
+                if (guest) LoginScreen("user", { if (it == "rider") session.setRiding(true) else session.setSelling(it == "vendor") }) { nav.popBackStack("login", inclusive = true) }
             }
             composable("support") { SupportScreen(nav) }
             composable("coupons") { CouponsScreen(nav) }

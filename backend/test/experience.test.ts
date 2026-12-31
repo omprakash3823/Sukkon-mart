@@ -166,3 +166,51 @@ test("SMS login: off at first, only for confirmed numbers, and with its own code
   assert.equal(await code("POST", "/auth/phone", "", { phone, code: devCode }), "code_expired", "works once");
   assert.equal((await ask()).status, 429, "every SMS costs money");
 });
+
+test("pickup: the shop types the rider's code, the rider adds a photo, and only then the order leaves", async () => {
+  const rider = bob, png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+  const o = await order(ann, [curd]), vo = o.vendorOrders[0].id, id = (await ok("GET", "/vendor/riders", shop))[0].id;
+  const job = async () => (await ok("GET", "/rider/orders", rider)).items.find((x: any) => x.id === vo);
+  const start = (t: string, photo = true) => { const x = new FormData(); if (photo) x.set("image", new Blob([png], { type: "image/png" }), "p.png"); return call("POST", `/rider/orders/${vo}/start`, t, x); };
+  const hand = (c: string) => call("POST", `/vendor/orders/${vo}/handover`, shop, { code: c });
+  await step(vo, "accepted");
+  await ok("POST", `/vendor/orders/${vo}/rider`, shop, { riderId: id });
+  const pin = (await job()).pickupCode, wrong = pin === "1111" ? "2222" : "1111";
+  assert.match(pin, /^\d{4}$/);
+  assert.equal((await hand(pin)).body.error.code, "bad_status", "not packed yet");
+  await ok("POST", `/vendor/orders/${vo}/status`, shop, { status: "packed" });
+
+  const seen = await ok("GET", `/vendor/orders/${vo}`, shop);
+  assert.deepEqual([seen.needsPickup, seen.pickupCode, seen.handedAt], [true, undefined, null], "the shop has to ask for the code");
+  assert.ok(!JSON.stringify(await ok("GET", `/orders/${o.id}`, ann)).includes("pickup"), "nothing for the customer");
+  for (const [p, t] of [[`/vendor/orders/${vo}/status`, shop], [`/rider/orders/${vo}/status`, rider]] as const) assert.equal(await code("POST", p, t, { status: "out_for_delivery" }), "pickup_code_needed");
+  assert.equal((await start(rider)).body.error.code, "pickup_code_needed");
+  assert.match((await hand(wrong)).body.error.message, /4 tries left/);
+  assert.equal((await call("POST", `/vendor/orders/${vo}/handover`, ann, { code: pin })).status, 403, "only a shop");
+
+  assert.ok((await hand(pin)).body.handedAt);
+  assert.equal((await hand(wrong)).status, 200, "already done");
+  assert.deepEqual([(await job()).handed, (await job()).pickupCode], [true, null]);
+  assert.equal(await code("POST", `/rider/orders/${vo}/status`, rider, { status: "out_for_delivery" }), "photo_needed");
+  assert.equal((await start(rider, false)).body.error.code, "no_image");
+  assert.equal((await start(ann)).status, 404, "somebody else");
+  assert.equal((await start(rider)).status, 200);
+  assert.equal((await start(rider)).status, 200, "a repeated tap");
+  const sent = await ok("GET", `/vendor/orders/${vo}`, shop);
+  assert.deepEqual([sent.status, sent.hasPickupPhoto], ["out_for_delivery", true]);
+  for (const [p, t] of [[`/vendor/orders/${vo}/pickup-photo`, shop], [`/admin/vendor-orders/${vo}/pickup-photo`, admin]]) assert.equal((await fetch(`${root}/api/v1${p}`, { headers: { authorization: `Bearer ${t}` } })).status, 200);
+  await ok("POST", "/rider/place", rider, { lat: 28.62, lng: 77.21 });
+  assert.equal((await ok("GET", `/orders/${o.id}`, ann)).vendorOrders[0].rider.place.lat, 28.62);
+
+  // It comes back: the next try starts from the beginning.
+  await ok("POST", `/rider/orders/${vo}/failed`, rider, { problem: "not_home", note: "" });
+  assert.deepEqual([(await job()).handed, (await ok("GET", `/vendor/orders/${vo}`, shop)).hasPickupPhoto], [false, false]);
+  assert.equal((await mod.db.one("SELECT count(*) AS n FROM files WHERE NOT is_public"))!.n, 0, "the old photo is gone");
+  for (let i = 0; i < 5; i++) { const now = (await job()).pickupCode; await hand(now === "1111" ? "2222" : "1111"); }
+  assert.equal((await hand((await job()).pickupCode)).body.error.code, "code_locked");
+  await ok("POST", `/vendor/orders/${vo}/rider`, shop, { riderId: null });
+  await ok("POST", `/vendor/orders/${vo}/rider`, shop, { riderId: id });
+  assert.equal((await hand((await job()).pickupCode)).status, 200, "a new code");
+  await ok("POST", `/vendor/orders/${vo}/rider`, shop, { riderId: null });
+  await ok("POST", `/vendor/orders/${vo}/status`, shop, { status: "out_for_delivery" }); // the shop brings it itself, without any of this
+});

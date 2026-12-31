@@ -118,7 +118,8 @@ fun OrderScreen(nav: NavHostController, vm: OrderVm = viewModel()) {
     rating?.let { i -> ReviewDialog(i.productId, i.name, { rating = null }) { rating = null } }
     part(problem)?.let { ProblemDialog(it, vm, busy, error) { problem = 0 } }
     if (load.data?.isOpen == true) AskForNotifications()
-    Poll(12) { if (load.data?.isOpen != false) vm.order.refresh(quiet = load.data != null) }
+    val coming = load.data?.vendorOrders.orEmpty().any { it.rider?.place != null }
+    Poll(if (coming) 6 else 12, coming) { if (load.data?.isOpen != false) vm.order.refresh(quiet = load.data != null) }
     if (confirm) ConfirmDialog("Cancel this order?", "This cancels every item in the order.", "Cancel order", { confirm = false }) { vm.cancel("Cancelled by customer") }
     Column(Modifier.fillMaxSize().background(Brand.Canvas)) {
         BackBar(load.data?.code ?: "Order", { nav.popBackStack() }) { IconButton({ vm.order.refresh() }, enabled = !load.loading) { Icon(Icons.Default.Refresh, tr("Refresh")) } }

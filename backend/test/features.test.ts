@@ -218,6 +218,7 @@ test("delivery people: their own orders only, the code, and the cash", async () 
   const [job] = (await ok("GET", "/rider/orders", rider)).items;
   assert.deepEqual([job.id, job.collectCash, job.address.line1, "deliveryCode" in job], [vo, 82000, "1 St", false]);
   assert.equal((await ok("GET", `/orders/${o.id}`, cust)).vendorOrders[0].rider, undefined);
+  await mod.db.run("UPDATE settings SET pickup_check=false"); // the way without it; experience.test.ts has the other
   await ok("POST", `/rider/orders/${vo}/status`, rider, { status: "out_for_delivery" });
   assert.equal((await ok("GET", "/rider/orders", rider)).items[0].needsCode, true);
   const seen = (await ok("GET", `/orders/${o.id}`, cust)).vendorOrders[0];

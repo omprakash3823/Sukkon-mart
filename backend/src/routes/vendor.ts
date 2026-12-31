@@ -12,6 +12,7 @@ import { acceptRange, applyForRange, rangeOf, setDeliveryKm, stopRange, withReac
 import { importProducts } from "../services/productImport.js";
 import { createProduct, deleteProduct, newProductBody, productBody, updateProduct, VENDOR_PRODUCT } from "../services/products.js";
 import { finishReplacement, moveReturn, returnPhoto } from "../services/returns.js";
+import { handOver, handoverBody, pickupPhoto } from "../services/pickup.js";
 import { addRider, assignBody, assignRider, cashBody, payBody, payRider, rateBody, riderBody, riderChange, riderList, setRate, setRiderActive, takeCash } from "../services/riders.js";
 import { imageUpload, savePublicImage, sendImage, sheetUpload } from "../services/storage.js";
 
@@ -185,13 +186,14 @@ const ORDER_SQL = `SELECT vo.*, 'SM' || (100000 + o.id) AS code, o.address, o.no
     CASE WHEN o.payment_method='cod' THEN vo.total ELSE 0 END AS collect_cash,
     (vo.delivery_code IS NOT NULL AND (SELECT delivery_code_enabled FROM settings)) AS needs_code, o.slot_start, o.slot_end, o.coupon_code, ${RETURNS} AS returns,
     (SELECT json_build_object('id', d.id, 'name', d.name, 'phone', du.phone, 'own', d.vendor_id IS NOT NULL) FROM riders d JOIN users du ON du.id=d.user_id WHERE d.id=vo.delivery_partner_id) AS rider,
+    (vo.status='packed' AND vo.delivery_partner_id IS NOT NULL AND (SELECT pickup_check FROM settings)) AS needs_pickup, vo.pickup_photo IS NOT NULL AS has_pickup_photo,
     (SELECT json_agg(i ORDER BY i.id) FROM order_items i WHERE i.vendor_order_id = vo.id) AS items,
     (SELECT json_agg(m ORDER BY m.id) FROM order_removals m WHERE m.vendor_order_id = vo.id) AS removals,
     (SELECT json_agg(c ORDER BY c.id) FROM (SELECT id, kind, detail, status, reply, created_at, photo IS NOT NULL AS has_photo FROM complaints WHERE vendor_order_id = vo.id) c) AS complaints
   FROM vendor_orders vo JOIN orders o ON o.id = vo.order_id WHERE vo.vendor_id=$1
     AND (vo.status <> 'awaiting_payment') AND (o.payment_method = 'cod' OR o.payment_status = 'verified')`;
-/** The shop must get the code from the customer, never from us. */
-const withoutCode = ({ deliveryCode: _code, ...o }: Row): Row => o;
+/** The shop must get the codes from the customer and the delivery person, never from us. */
+const withoutCode = ({ deliveryCode: _code, pickupCode: _pickup, pickupPhoto: _photo, ...o }: Row): Row => o;
 const oneOrder = async (vendorId: number, id: number) => {
   const o = await db.one(`${ORDER_SQL} AND vo.id=$2`, [vendorId, id]);
   if (!o) throw notFound("Order");
@@ -217,6 +219,12 @@ vendor.post("/orders/:id/status", async (req, res) => {
   await advance(idParam(req), status, "vendor", res.locals.vendor.id, code);
   res.json(await oneOrder(res.locals.vendor.id, idParam(req)));
 });
+/** Gives the goods to the delivery person, who shows the code. */
+vendor.post("/orders/:id/handover", async (req, res) => {
+  await handOver(idParam(req), res.locals.vendor.id, handoverBody.parse(req.body).code);
+  res.json(await oneOrder(res.locals.vendor.id, idParam(req)));
+});
+vendor.get("/orders/:id/pickup-photo", async (req, res) => { await sendImage(res, await pickupPhoto(idParam(req), res.locals.vendor.id), false); });
 vendor.post("/orders/:id/failed", async (req, res) => {
   await deliveryFailed(idParam(req), "vendor", failedBody.parse(req.body), res.locals.vendor.id);
   res.json(await oneOrder(res.locals.vendor.id, idParam(req)));

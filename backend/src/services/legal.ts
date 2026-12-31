@@ -7,7 +7,7 @@ import { getSettings } from "./orders.js";
  * The public legal pages. They describe what this app does, so when the app starts to collect, share or keep
  * something else, or refunds work differently, change the text here and TEXT_CHANGED with it.
  */
-const TEXT_CHANGED = new Date("2026-12-30T00:00:00+05:30");
+const TEXT_CHANGED = new Date("2026-12-31T00:00:00+05:30");
 
 const phone = z.union([z.literal(""), f.phone]), email = z.union([z.literal(""), f.email]);
 export const legalBody = z.object({
@@ -49,7 +49,7 @@ export const PAGES: Record<string, Page> = {
     "<b>Refunds:</b> the UPI ID you want your refunds on, if you give one.",
     "<b>Wallet and invitations:</b> your balance and what changed it, your invite code, and who invited you.",
     "<b>Reviews, wish list and stock alerts:</b> the stars and text you give a product, and the products you save or want to hear about.",
-    "<b>Delivery people:</b> name, mobile number, the orders delivered, the cash collected and handed over, and what they earned and were paid. If they turn on <b>Show customers where I am</b>, the app also sends their location while an order is on the way, even when they use another app. Android shows a notification during that time. We keep only the last place, not the route, and delete it when the delivery ends.",
+    "<b>Delivery people:</b> name, mobile number, the orders delivered, the cash collected and handed over, and what they earned and were paid. Also the photo of the goods they take when they collect an order. If they agree to <b>Show customers where I am</b>, the app also sends their location while an order is on the way, even when they use another app. Android shows a notification during that time. We keep only the last place, not the route, and delete it when the delivery ends.",
     "<b>Business purchases:</b> your GSTIN, business name and address, if you ask for a GST bill.",
     "<b>Notifications:</b> a number that identifies the app on your phone, so that we can send order updates, and offers unless you turn them off under Profile. We also keep the messages, so that you can read them in the app.",
     "<b>Shops:</b> the shop's and owner's name, address, location, GST and FSSAI numbers, the UPI ID and bank account for payouts, products, and records of sales, charges and settlements.",

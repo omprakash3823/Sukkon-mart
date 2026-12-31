@@ -43,9 +43,9 @@ suspend fun currentPlace(context: Context): Place? {
     return Place(location.latitude, location.longitude, line, address?.locality.orEmpty(), address?.postalCode.orEmpty())
 }
 
-/** Asks every enabled provider at once and takes the first answer: indoors GPS may never reply, on some phones network won't. */
+/** Call after location permission is granted. Asks every enabled provider at once and takes the first answer: indoors GPS may never reply, on some phones network won't. */
 @SuppressLint("MissingPermission")
-private suspend fun currentLocation(context: Context): Location? {
+suspend fun currentLocation(context: Context): Location? {
     val manager = context.getSystemService(LocationManager::class.java)
     val providers = listOf(LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER).filter { runCatching { manager.isProviderEnabled(it) }.getOrDefault(false) }
     if (providers.isEmpty()) return null

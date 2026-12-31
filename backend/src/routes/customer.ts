@@ -20,6 +20,7 @@ import { assertMayReturn, requestReturn, returnBody, withdrawReturn } from "../s
 import { myReview, reviewBody, reviewsBy, reviewsFor, saveReview } from "../services/reviews.js";
 import { inbox, markSeen, sideOf, unread } from "../services/inbox.js";
 import { inviter, walletPage } from "../services/wallet.js";
+import { mayStart, startTrip } from "../services/pickup.js";
 import { placeBody, riderEarnings, riderJobs, riderOrders, savePlace } from "../services/riders.js";
 import { boughtTogether, storePage } from "../services/shelves.js";
 import { openSlots, slotChoice, slotStart } from "../services/slots.js";
@@ -337,6 +338,12 @@ customer.get("/rider/orders", requireUser, async (req, res) => {
 customer.post("/rider/orders/:id/status", requireUser, async (req, res) => {
   const b = z.object({ status: z.enum(["out_for_delivery", "delivered"]), code: z.string().trim().max(10).nullish() }).parse(req.body);
   await advance(idParam(req), b.status, "rider", undefined, b.code, res.locals.user.id);
+  res.json({ ok: true });
+});
+/** The shop has handed over the goods. With a photo of them the delivery starts. */
+customer.post("/rider/orders/:id/start", requireUser, imageUpload, async (req, res) => {
+  const id = idParam(req), uid = res.locals.user.id;
+  if (await mayStart(id, uid)) await startTrip(id, uid, await savePrivateImage(req.file)); // checked before writing a file
   res.json({ ok: true });
 });
 customer.post("/rider/orders/:id/failed", requireUser, async (req, res) => {

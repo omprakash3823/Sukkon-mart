@@ -61,18 +61,30 @@ class Store private constructor(private val context: Context) {
     }
     fun orderAnswered() = prefs.edit { remove("orderKey"); remove("orderKeyAt") }
 
-    fun clear() { known = false; orderAnswered(); clearCart(); clearRecent(); setPlace(null); _marks.value = Marks(); _rider.value = false }
+    fun clear() { known = false; orderAnswered(); clearCart(); clearRecent(); RidingService.setWanted(context, false); _place.value?.takeIf { it.addressId != null }?.let { setPlace(DeliverTo(it.pincode, it.pincode, lat = it.lat, lng = it.lng)) }; _marks.value = Marks(); _rider.value = false; _ready.value = false }
 
     /** Saved and awaited products, kept by the server. Every heart in the app shows this one copy. */
     private val _marks = MutableStateFlow(Marks())
     val marks: StateFlow<Marks> = _marks
     private val _rider = MutableStateFlow(false)
+    private val _ready = MutableStateFlow(false)
+    /** After logging in: the saved addresses have been looked at, so without a place we have to ask for one. */
+    val ready: StateFlow<Boolean> = _ready
     /** This person delivers orders. */
     val rider: StateFlow<Boolean> = _rider
     val markError = MutableStateFlow<String?>(null)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     /** After logging in and at every start. Without internet the hearts simply stay empty until the next time. */
     suspend fun loadMine() {
+        if (_place.value?.addressId == null) {
+            try {
+                val here = _place.value; val saved = api(context).addresses()
+                // The address used before, so that nobody is asked again after logging in.
+                val a = if (here == null) saved.firstOrNull { it.serviceable } else saved.firstOrNull { it.pincode == here.pincode && here.lat != null && it.lat == here.lat && it.lng == here.lng }
+                if (a != null && _place.value == here) setPlace(DeliverTo(a.pincode, "${a.label} · ${a.line1}", a.id, a.lat, a.lng))
+            } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+        }
+        _ready.value = true
         try { _marks.value = api(context).marks(); _rider.value = api(context).rider().isRider } catch (e: CancellationException) { throw e } catch (_: Exception) {}
     }
     private fun change(block: suspend () -> Marks) = scope.launch {

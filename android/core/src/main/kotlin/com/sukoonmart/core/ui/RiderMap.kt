@@ -1,5 +1,8 @@
 package com.sukoonmart.core.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -45,7 +48,7 @@ fun straightKm(aLat: Double, aLng: Double, bLat: Double, bLng: Double): Double {
     val h = sin(dLat / 2).pow(2) + cos(Math.toRadians(aLat)) * cos(Math.toRadians(bLat)) * sin(dLng / 2).pow(2)
     return 2 * 6371 * asin(sqrt(h.coerceIn(0.0, 1.0)))
 }
-private fun distanceLabel(km: Double) = if (km < .95) "About ${(km * 10).roundToInt().coerceAtLeast(1) * 100} m away in a straight line" else "About ${"%.1f".format(java.util.Locale.ENGLISH, km)} km away in a straight line"
+fun distanceLabel(km: Double) = if (km < .95) "About ${(km * 10).roundToInt().coerceAtLeast(1) * 100} m away in a straight line" else "About ${"%.1f".format(java.util.Locale.ENGLISH, km)} km away in a straight line"
 private fun seenLabel(iso: String): String { val s = secondsSince(iso) ?: return ""; return if (s < 60) "Seen just now" else "Seen ${s / 60} min ago" }
 
 /** A small picture of the map with the delivery person, and the customer's address when its place is known. Pressing it opens the phone's map app. */
@@ -56,7 +59,15 @@ fun RiderMap(rider: RiderPlace, homeLat: Double?, homeLng: Double?, modifier: Mo
         // Goes on counting while no new place arrives.
         val tick by produceState(0) { while (true) { kotlinx.coroutines.delay(15_000); value++ } }
         val seen = remember(rider.seenAt, tick) { seenLabel(rider.seenAt) }
-        PlacesMap(MapPin(rider.lat, rider.lng, AppIcons.Scooter, Brand.Green), if (homeLat != null && homeLng != null) MapPin(homeLat, homeLng, Icons.Default.Home, Brand.DeepOrange) else null, "Map with the delivery person", line = true) { openMap(context, rider.lat, rider.lng, "") }
+        // The pin glides from one place the phone has sent to the next, instead of jumping.
+        val glide = remember { Animatable(1f) }
+        var from by remember { mutableStateOf(rider.lat to rider.lng) }; var to by remember { mutableStateOf(from) }
+        val lat = from.first + (to.first - from.first) * glide.value; val lng = from.second + (to.second - from.second) * glide.value
+        LaunchedEffect(rider.lat, rider.lng) {
+            if (rider.lat to rider.lng == to) return@LaunchedEffect
+            from = lat to lng; to = rider.lat to rider.lng; glide.snapTo(0f); glide.animateTo(1f, tween(4_000, easing = LinearEasing))
+        }
+        PlacesMap(MapPin(lat, lng, AppIcons.Scooter, Brand.Green), if (homeLat != null && homeLng != null) MapPin(homeLat, homeLng, Icons.Default.Home, Brand.DeepOrange) else null, "Map with the delivery person", height = 280.dp, line = true) { openMap(context, rider.lat, rider.lng, "") }
         Row(Modifier.fillMaxWidth().padding(top = Space.xs), Arrangement.spacedBy(Space.s)) {
             Text(if (homeLat != null && homeLng != null) distanceLabel(straightKm(rider.lat, rider.lng, homeLat, homeLng)) else "", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
             Text(seen, color = Brand.Muted, style = MaterialTheme.typography.bodySmall)

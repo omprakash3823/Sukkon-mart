@@ -36,7 +36,7 @@ export async function signupPage(_p, query) {
   return twoSteps((v, next) => page("Create your account", "We will email you a code to confirm it's you",
     form([field("Your name", { name: "name", required: true, maxLength: 80, autocomplete: "name", value: v.name ?? "" }), phone("Mobile number", v.phone), email(v.email), password("Choose a password", "new-password"), field("Invite code (optional)", { name: "referralCode", maxLength: 12, value: v.referralCode ?? invite, autocapitalize: "characters" }), terms()], "Send code",
       (d) => next({ v: d, email: d.email, send: () => api.post("/auth/signup/code", d), button: "Create account", finish: async (c) => enter(await api.post("/auth/signup", { ...d, code: c.code })) })),
-    div("center", link(also("login"), "Already have an account? Log in")), muted("Do you want to sell? Use our Android app and choose Vendor login.")),
+    div("center", link(also("login"), "Already have an account? Log in")), muted("Do you want to sell? Use our Android app and choose Vendor on the login page.")),
   "Check your email", (d) => `Enter the code sent to ${d.email}. Look in the spam folder too.`);
 }
 export async function forgotPage() {
@@ -132,7 +132,7 @@ export async function orderPage({ id }, _q, live) {
   let shown = "";
   const show = (o) => { const now = JSON.stringify(o); if (now !== shown && !(shown && box.contains(document.activeElement) && document.activeElement.matches("input"))) { shown = now; box.replaceChildren(...drawOrder(o, show)); } };
   show(await api.get(`/orders/${id}`));
-  live(12, async () => { if (isOpen(JSON.parse(shown))) show(await api.get(`/orders/${id}`)); });
+  live(8, async () => { if (isOpen(JSON.parse(shown))) show(await api.get(`/orders/${id}`)); });
   return box;
 }
 function drawOrder(o, show) {

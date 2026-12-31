@@ -37,9 +37,10 @@ import kotlinx.coroutines.launch
 
 private enum class Step { Login, SignUp, SignUpCode, Forgot, NewPassword, Sms, SmsCode }
 
-/** Log in, create an account (checked with an emailed code) or reset the password. Success flips Session.token, which the app root observes. With [onClose] a customer can go on without logging in. */
+/** Log in, create an account (checked with an emailed code) or reset the password. Success flips Session.token, which the app root observes. With [onClose] a customer can go on without logging in. [side] is user, vendor or rider. */
 @Composable
-fun LoginScreen(vendor: Boolean, onVendorChange: (Boolean) -> Unit, onClose: (() -> Unit)? = null) {
+fun LoginScreen(side: String, onSide: (String) -> Unit, onClose: (() -> Unit)? = null) {
+    val vendor = side == "vendor"
     val app = LocalContext.current.sukoon
     val scope = rememberCoroutineScope()
     var step by rememberSaveable { mutableStateOf(Step.Login) }
@@ -94,13 +95,13 @@ fun LoginScreen(vendor: Boolean, onVendorChange: (Boolean) -> Unit, onClose: (()
             if (!large) LanguageButton(Modifier.align(Alignment.TopEnd).offset(x = 12.dp)) // its words end where the fields end, clear of the logo
         }
         if (step == Step.Login || step == Step.SignUp) SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
-            listOf((if (step == Step.Login) "User login" else "User") to false, (if (step == Step.Login) "Vendor login" else "Vendor") to true).forEachIndexed { i, (label, value) ->
-                SegmentedButton(vendor == value, { onVendorChange(value); error = null }, SegmentedButtonDefaults.itemShape(i, 2), Modifier.height(52.dp), enabled = !busy) { Text(label, fontWeight = FontWeight.Bold) }
+            listOf("User" to "user", "Vendor" to "vendor", "Delivery" to "rider").forEachIndexed { i, (label, value) ->
+                SegmentedButton(side == value, { onSide(value); error = null }, SegmentedButtonDefaults.itemShape(i, 3), Modifier.height(52.dp), enabled = !busy, icon = {}) { Text(label, fontWeight = FontWeight.Bold, maxLines = 1) }
             }
         }
         val (title, body) = when (step) {
-            Step.Login -> (if (vendor) "Sell on Sukoon Mart" else "Groceries in minutes") to "Log in with your mobile number or email"
-            Step.SignUp -> "Create your account" to "We will email you a code to confirm it's you"
+            Step.Login -> (when (side) { "vendor" -> "Sell on Sukoon Mart"; "rider" -> "Deliver for Sukoon Mart"; else -> "Groceries in minutes" }) to "Log in with your mobile number or email"
+            Step.SignUp -> "Create your account" to if (side == "rider") "Then ask the shop you deliver for to add your mobile number" else "We will email you a code to confirm it's you"
             Step.SignUpCode -> "Check your email" to "Enter the code sent to ${email.trim()}. Look in the spam folder too."
             Step.Sms -> "Log in with an SMS code" to "This works for a mobile number that you confirmed with a code before"
             Step.SmsCode -> "Enter the code" to "If +91 $phone is confirmed on an account, we have sent it a code by SMS."
@@ -119,7 +120,7 @@ fun LoginScreen(vendor: Boolean, onVendorChange: (Boolean) -> Unit, onClose: (()
                 PrimaryButton("Log in", { run { app.session.login(app.account.login(LoginInput(login.trim(), password)).token) } }, button, login.isNotBlank() && password.isNotEmpty(), busy)
                 if (smsLogin) SecondaryButton("Log in with an SMS code", { login.trim().let { if (it.length == 10 && it.all(Char::isDigit)) phone = it }; go(Step.Sms) }, Modifier.fillMaxWidth(), enabled = !busy, icon = Icons.Outlined.Phone)
                 TextButton({ go(Step.SignUp) }, enabled = !busy) { Text("New here? Create an account") }
-                if (onClose != null && !vendor) TextButton(onClose, enabled = !busy) { Text("Look around first") }
+                if (onClose != null && side == "user") TextButton(onClose, enabled = !busy) { Text("Look around first") }
             }
             Step.SignUp -> {
                 Field(name, { name = it }, "Your name", max = 80, icon = Icons.Outlined.Person)

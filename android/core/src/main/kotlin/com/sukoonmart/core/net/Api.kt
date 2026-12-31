@@ -80,6 +80,7 @@ interface CustomerApi {
 
     @GET("rider") suspend fun rider(): RiderState
     @POST("rider/orders/{id}/failed") suspend fun riderFailed(@Path("id") id: Int, @Body b: FailedInput): Ok
+    @Multipart @POST("rider/orders/{id}/start") suspend fun riderStart(@Path("id") id: Int, @Part image: MultipartBody.Part): Ok
     @GET("rider/earnings") suspend fun riderEarnings(@Query("page") page: Int = 1): RiderEarnings
     @POST("rider/place") suspend fun ridingAt(@Body b: PlaceInput): PlaceAnswer
     @GET("rider/orders") suspend fun riderOrders(@Query("tab") tab: String, @Query("page") page: Int): Page<RiderOrder>
@@ -115,6 +116,7 @@ interface VendorApi {
     @POST("vendor/riders/{id}/rate") suspend fun setRate(@Path("id") id: Int, @Body b: RateInput): List<Rider>
     @POST("vendor/riders/{id}/pay") suspend fun payRider(@Path("id") id: Int, @Body b: PayInput): List<Rider>
     @POST("vendor/orders/{id}/failed") suspend fun failed(@Path("id") id: Int, @Body b: FailedInput): VendorOrder
+    @POST("vendor/orders/{id}/handover") suspend fun handOver(@Path("id") id: Int, @Body b: PickupCode): VendorOrder
     @POST("vendor/orders/{id}/rider") suspend fun assignRider(@Path("id") id: Int, @Body b: AssignInput): VendorOrder
     @POST("vendor/returns/{id}/status") suspend fun returnStatus(@Path("id") id: Int, @Body b: StatusInput): Ok
     @Multipart @POST("vendor/uploads") suspend fun upload(@Part image: MultipartBody.Part): Uploaded

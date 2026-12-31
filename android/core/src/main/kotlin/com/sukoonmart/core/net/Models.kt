@@ -213,12 +213,15 @@ import kotlinx.serialization.Serializable
 @Serializable data class RiderEarnings(val due: Int = 0, val today: Int = 0, val week: Int = 0, val month: Int = 0, val items: List<RiderPay> = emptyList(), val hasMore: Boolean = false)
 @Serializable data class RiderPay(val id: Int, val amount: Int, val note: String = "", val createdAt: String, val worksFor: String = "", val orderCode: String? = null)
 @Serializable data class PlaceInput(val lat: Double, val lng: Double)
+@Serializable data class PickupCode(val code: String)
 @Serializable data class PlaceAnswer(val active: Boolean)
 /** [problem] is not_home, refused, address or other. */
 @Serializable data class FailedInput(val problem: String, val note: String)
 @Serializable data class RiderOrder(
     val id: Int, val status: String, val code: String, val storeName: String, val storeAddress: String = "", val storeLat: Double? = null, val storeLng: Double? = null, val storePhone: String = "",
     val address: Address? = null, val note: String = "", val slotStart: String? = null, val slotEnd: String? = null, val collectCash: Int = 0, val needsCode: Boolean = false, val items: String = "", val deliveredAt: String? = null, val deliveryProblem: String? = null,
+    /** With [pickupCheck] the shop needs the [pickupCode]. Once it has [handed] over the goods, a photo of them starts the delivery. */
+    val pickupCheck: Boolean = false, val pickupCode: String? = null, val handed: Boolean = false,
 )
 @Serializable data class StockDelta(val delta: Int)
 @Serializable data class Uploaded(val url: String)
@@ -229,6 +232,8 @@ import kotlinx.serialization.Serializable
     val cancelReason: String = "", val items: List<OrderItem>, val removals: List<Removal>? = null, val acceptBy: String? = null, val needsCode: Boolean = false, val complaints: List<Complaint>? = null,
     val wallet: Int = 0, val deliveryProblem: String? = null, val failedDeliveries: Int = 0,
     val discount: Int = 0, val rider: RiderInfo? = null, val returns: List<ReturnInfo>? = null, val slotStart: String? = null, val slotEnd: String? = null,
+    /** Only the delivery person can take it away, with their code. */
+    val needsPickup: Boolean = false, val handedAt: String? = null, val hasPickupPhoto: Boolean = false,
 )
 /** A link to a bill PDF that works for a few minutes without logging in. */
 @Serializable data class BillLink(val path: String)

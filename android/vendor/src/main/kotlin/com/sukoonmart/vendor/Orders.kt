@@ -48,12 +48,20 @@ fun OrdersTab(vm: ShopVm, onNews: () -> Unit) {
     // Which question is open, and about which order. Only its id, so that it survives turning the phone and shows the newest state.
     var ask by rememberSaveable { mutableStateOf("") }
     var about by rememberSaveable { mutableIntStateOf(0) }
-    val open = { what: String, o: VendorOrder -> ask = what; about = o.id }
+    val open = { what: String, o: VendorOrder -> ask = what; about = o.id; if (what == "handover") vm.error.value = null }
     val close = { ask = "" }
     s.items.firstOrNull { it.id == about }?.let { o ->
         when (ask) {
             "failed" -> NotDeliveredSheet(o.code, close) { problem, note -> vm.failed(o, problem, note) }
             "rider" -> RiderSheet(vm, o, close)
+            "handover" -> {
+                var code by rememberSaveable { mutableStateOf("") }
+                FormSheet("Give the goods away?", "Give the goods", close, { vm.handOver(o, code, close) }, code.length == 4, busy) {
+                    Text("Ask ${o.rider?.name.orEmpty()} for the pickup code. It is in their app, on this order.", color = Brand.Muted)
+                    CodeField(code, { code = it }, "Pickup code", length = 4)
+                    ErrorText(error)
+                }
+            }
             "cancel" -> ConfirmDialog(if (o.status == "placed") "Reject ${o.code}?" else "Cancel ${o.code}?", "The items go back into your stock and the customer is told why.", "Confirm", close, "Reason") { vm.cancel(o, it) }
             "remove" -> RemoveItemsSheet(o, close) { items, outOfStock, reason -> vm.removeItems(o, items, outOfStock, reason) }
             "delivered" -> DeliveredSheet(o.collectCash, o.needsCode, close) { code -> vm.advance(o, "delivered", code) }
@@ -72,7 +80,7 @@ fun OrdersTab(vm: ShopVm, onNews: () -> Unit) {
                 TextButton({ openNotificationSettings(context) }) { Text("Turn on") }
             }
         }
-        if (error != null) Box(Modifier.padding(horizontal = 16.dp)) { ErrorText(error) }
+        if (error != null && ask != "handover") Box(Modifier.padding(horizontal = 16.dp)) { ErrorText(error) }
         when {
             s.items.isEmpty() && s.loading -> SkeletonList()
             s.items.isEmpty() && s.error != null -> Message("That didn't load", s.error!!, action = "Try again", icon = AppIcons.Alert, tone = Tone.Attention) { vm.orders.refresh() }
@@ -164,12 +172,21 @@ private fun OrderCard(o: VendorOrder, busy: Boolean, onAsk: (String) -> Unit, on
             if (o.rider?.own != false) TextButton(onRider, enabled = !busy) { Text(if (o.rider == null) "Give to someone" else "Change") }
             o.rider?.let { r -> RoundButton(Icons.Default.Call, "Call ${r.name}") { dial(context, r.phone) } }
         }
-        PrimaryButton(label, { onNext(to) }, Modifier.fillMaxWidth().padding(top = Space.xs), !busy)
+        if (o.needsPickup && o.handedAt == null) PrimaryButton("Enter the pickup code", { onAsk("handover") }, Modifier.fillMaxWidth().padding(top = Space.xs), !busy)
+        else if (o.needsPickup) {
+            Notice("Given to ${o.rider?.name.orEmpty()}. The order is on its way once they add a photo.", Tone.Good, Modifier.padding(vertical = Space.xs))
+            TextButton({ onNext(to) }, Modifier.fillMaxWidth(), enabled = !busy) { Text("They have left without a photo") }
+        } else PrimaryButton(label, { onNext(to) }, Modifier.fillMaxWidth().padding(top = Space.xs), !busy)
         FlowRow(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
             TextButton({ onAsk("cancel") }, enabled = !busy) { Text(if (o.status == "placed") "Reject" else "Cancel", color = Brand.Red) }
             if (o.status == "out_for_delivery") TextButton({ onAsk("failed") }, enabled = !busy) { Text("Could not deliver", color = Brand.Red) }
             if (o.status in listOf("placed", "accepted", "packed") && o.failedDeliveries == 0 && o.items.sumOf { it.qty } > 1) TextButton({ onAsk("remove") }, enabled = !busy) { Text("Something not available?") }
         }
+    }
+    if (o.hasPickupPhoto) {
+        var photo by rememberSaveable { mutableStateOf(false) }
+        TextButton({ photo = !photo }) { Text(if (photo) "Hide the pickup photo" else "Show the pickup photo") }
+        if (photo) AsyncImage(imageUrl("/api/v1/vendor/orders/${o.id}/pickup-photo"), tr("Photo of the goods"), Modifier.fillMaxWidth().heightIn(max = 240.dp).clip(MaterialTheme.shapes.medium))
     }
     if (o.status in listOf("out_for_delivery", "delivered", "refunded")) SecondaryButton("Bill (PDF)", onBill, Modifier.fillMaxWidth().padding(top = Space.xs), enabled = !busy, icon = AppIcons.Document)
 }

@@ -59,7 +59,7 @@ export function shopStatusEmail(to: string, title: string, body: string): Mail {
 export function welcomeEmail(user: Row, seller: boolean, settings: Row): Mail {
   const pay = [settings.codEnabled && "cash on delivery", settings.upiEnabled && settings.upiId && "UPI"].filter(Boolean).join(" or ");
   const steps: [string, string][] = seller ? [
-    ["Register your shop", "Open the app, choose Vendor login and fill in your shop details."],
+    ["Register your shop", "Open the app, choose Vendor on the login page and fill in your shop details."],
     ["Wait for approval", "We check the details and approve your shop. The app shows you when it is done."],
     ["Add your products", "Add a photo, price and stock for each item you sell."],
     ["Start selling", "New orders appear in the Orders tab. Accept, pack and deliver them from there."],
