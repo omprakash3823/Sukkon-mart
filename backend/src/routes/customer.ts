@@ -21,7 +21,8 @@ import { assertMayReturn, requestReturn, returnBody, withdrawReturn } from "../s
 import { myReview, reviewBody, reviewsBy, reviewsFor, saveReview } from "../services/reviews.js";
 import { inbox, markSeen, sideOf, unread } from "../services/inbox.js";
 import { inviter, walletPage } from "../services/wallet.js";
-import { mayStart, startTrip } from "../services/pickup.js";
+import { acceptOffer, declineOffer, dutyBody, giveBack, offDuty, offersFor, onDuty } from "../services/offers.js";
+import { arrive, arriveBody, mayStart, startTrip } from "../services/pickup.js";
 import { placeBody, riderEarnings, riderJobs, riderOrders, savePlace } from "../services/riders.js";
 import { boughtTogether, storePage } from "../services/shelves.js";
 import { openSlots, slotChoice, slotStart } from "../services/slots.js";
@@ -184,24 +185,24 @@ for (const [path, table] of [["wishlist", "wishlist"], ["stock-alerts", "stock_a
 /* ---------- addresses ---------- */
 const addressBody = z.object({
   label: f.text("Label", 30), recipient: f.text("Name", 80), phone: f.phone, line1: f.text("Address", 250),
-  landmark: f.optText(120), city: f.text("City", 60), pincode: f.pincode, lat: f.lat, lng: f.lng,
+  landmark: f.optText(120), city: f.text("City", 60), pincode: f.pincode, lat: f.lat, lng: f.lng, area: f.optText(120),
 });
-const ADDRESS = `id, label, recipient, phone, line1, landmark, city, pincode, lat, lng`;
+const ADDRESS = `id, label, recipient, phone, line1, landmark, city, pincode, lat, lng, area`;
 const withService = async (a: Row) => ({ ...a, serviceable: !!(await serve(a.pincode, pointIn(a))).area });
 const addressValues = (b: z.infer<typeof addressBody>) =>
-  [b.label, b.recipient, b.phone, b.line1, b.landmark, b.city, b.pincode, b.lat ?? null, b.lng ?? null];
+  [b.label, b.recipient, b.phone, b.line1, b.landmark, b.city, b.pincode, b.lat ?? null, b.lng ?? null, b.area];
 customer.get("/addresses", requireUser, async (_req, res) => {
   res.json(await Promise.all((await db.many(`SELECT ${ADDRESS} FROM addresses WHERE user_id=$1 ORDER BY id DESC`, [res.locals.user.id])).map(withService)));
 });
 customer.post("/addresses", requireUser, async (req, res) => {
   res.status(201).json(await withService((await db.one(
-    `INSERT INTO addresses (label, recipient, phone, line1, landmark, city, pincode, lat, lng, user_id)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING ${ADDRESS}`, [...addressValues(addressBody.parse(req.body)), res.locals.user.id]))!));
+    `INSERT INTO addresses (label, recipient, phone, line1, landmark, city, pincode, lat, lng, area, user_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING ${ADDRESS}`, [...addressValues(addressBody.parse(req.body)), res.locals.user.id]))!));
 });
 customer.put("/addresses/:id", requireUser, async (req, res) => {
   const row = await db.one(
-    `UPDATE addresses SET label=$1, recipient=$2, phone=$3, line1=$4, landmark=$5, city=$6, pincode=$7, lat=$8, lng=$9
-     WHERE id=$10 AND user_id=$11 RETURNING ${ADDRESS}`, [...addressValues(addressBody.parse(req.body)), idParam(req), res.locals.user.id]);
+    `UPDATE addresses SET label=$1, recipient=$2, phone=$3, line1=$4, landmark=$5, city=$6, pincode=$7, lat=$8, lng=$9, area=$10
+     WHERE id=$11 AND user_id=$12 RETURNING ${ADDRESS}`, [...addressValues(addressBody.parse(req.body)), idParam(req), res.locals.user.id]);
   if (!row) throw notFound("Address");
   res.json(await withService(row));
 });
@@ -355,5 +356,13 @@ customer.post("/rider/orders/:id/failed", requireUser, async (req, res) => {
 });
 customer.get("/orders/:id/ways", requireUser, async (req, res) => { res.json(await waysToCustomer(idParam(req), res.locals.user.id)); });
 customer.post("/rider/orders/:id/way", requireUser, async (req, res) => { res.json(await wayForRider(idParam(req), res.locals.user.id, placeBody.parse(req.body))); });
+/* Online: asked about orders near them. */
+customer.post("/rider/duty", requireUser, async (req, res) => { res.json(await onDuty(res.locals.user.id, dutyBody.parse(req.body))); });
+customer.delete("/rider/duty", requireUser, async (_req, res) => { await offDuty(res.locals.user.id); res.json({ ok: true }); });
+customer.get("/rider/offers", requireUser, async (_req, res) => { res.json({ items: await offersFor(res.locals.user.id) }); });
+customer.post("/rider/offers/:id/accept", requireUser, async (req, res) => { await acceptOffer(idParam(req), res.locals.user.id); res.json({ ok: true }); });
+customer.post("/rider/offers/:id/decline", requireUser, async (req, res) => { await declineOffer(idParam(req), res.locals.user.id); res.json({ ok: true }); });
+customer.post("/rider/orders/:id/give-back", requireUser, async (req, res) => { await giveBack(idParam(req), res.locals.user.id); res.json({ ok: true }); });
+customer.post("/rider/orders/:id/arrive", requireUser, async (req, res) => { await arrive(idParam(req), res.locals.user.id, arriveBody.parse(req.body)); res.json({ ok: true }); });
 customer.get("/rider/earnings", requireUser, async (req, res) => { res.json(await riderEarnings(res.locals.user.id, f.page.parse(req.query.page))); });
 customer.post("/rider/place", requireUser, async (req, res) => { res.json(await savePlace(res.locals.user.id, placeBody.parse(req.body))); });

@@ -168,7 +168,7 @@ private fun OrderCard(o: VendorOrder, busy: Boolean, onAsk: (String) -> Unit, on
         }
         if (o.status != "placed") Row(horizontalArrangement = Arrangement.spacedBy(Space.xs), verticalAlignment = Alignment.CenterVertically) {
             Icon(AppIcons.Scooter, null, Modifier.size(20.dp), Brand.Muted)
-            Text(o.rider?.let { "Delivery person: ${it.name}" } ?: "You deliver this yourself", Modifier.weight(1f).padding(start = Space.xs), style = type.bodyMedium)
+            Text(o.rider?.let { "Delivery person: ${it.name}" } ?: if (o.asked > 0) "Waiting for a delivery person to accept. Asked nearby: ${o.asked}" else "You deliver this yourself", Modifier.weight(1f).padding(start = Space.xs), style = type.bodyMedium)
             if (o.rider?.own != false) TextButton(onRider, enabled = !busy) { Text(if (o.rider == null) "Give to someone" else "Change") }
             o.rider?.let { r -> RoundButton(Icons.Default.Call, "Call ${r.name}") { dial(context, r.phone) } }
         }

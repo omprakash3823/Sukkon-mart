@@ -176,6 +176,7 @@ Order states: `awaiting_payment > placed > accepted > packed > out_for_delivery 
 - **Coupons** (admin): Sukoon Mart pays the discount. The shop's bill, commission and earnings stay the same.
 - **Delivery times** (admin): customers choose one for today, tomorrow or the day after. Without any, everything comes as soon as possible. The shop must still accept in time.
 - **Delivery people**: a shop adds its own in the app (My shop), you add yours in the admin panel. The person needs a customer account first; then **My deliveries** appears in their app. Cash on delivery is counted until it is marked as received.
+- **Offers nearby** (`services/offers.ts`): a delivery person goes online in the app. When a shop accepts an order, everyone online within 5 km of it is asked, and the first to accept brings it. The pickup code only shows within 200 m of the shop. Both numbers are under Settings. The shop needs a place on the map (Vendors > location). For a phone without GPS the owner presses **Allow without location** on the order; **History** shows who did what.
 - **Returns**: off until you set the days in **Settings**. Untick "can be returned" for a category such as food. The shop approves and collects; only the admin can decline or refund.
 - **Reviews**: only after delivery. The admin can hide one.
 - **Banners** (admin), **WhatsApp support** (number in Settings), **wish list** and **"tell me when it is back"** (needs Firebase for the message).

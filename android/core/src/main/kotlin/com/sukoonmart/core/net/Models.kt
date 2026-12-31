@@ -67,12 +67,16 @@ import kotlinx.serialization.Serializable
 
 @Serializable data class AddressInput(
     val label: String, val recipient: String, val phone: String, val line1: String, val landmark: String,
-    val city: String, val pincode: String, val lat: Double? = null, val lng: Double? = null,
+    val city: String, val pincode: String, val lat: Double? = null, val lng: Double? = null, val area: String = "",
 )
 @Serializable data class Address(
     val id: Int = 0, val label: String = "", val recipient: String = "", val phone: String = "", val line1: String = "", val landmark: String = "",
     val city: String = "", val pincode: String = "", val lat: Double? = null, val lng: Double? = null, val serviceable: Boolean = true,
+    /** The end of [line1] that came from the pin on the map. */
+    val area: String = "",
 ) {
+    /** [line1] without [area]: what the customer typed. */
+    val house get() = if (area.isBlank()) line1 else line1.removeSuffix(area).trimEnd(' ', ',')
     val oneLine get() = listOf(line1, landmark, city, pincode).filter { it.isNotBlank() }.joinToString(", ")
 }
 
@@ -212,7 +216,16 @@ import kotlinx.serialization.Serializable
 @Serializable data class AssignInput(val riderId: Int?)
 
 /* ---------- for delivery people ---------- */
-@Serializable data class RiderState(val isRider: Boolean = false, val cash: Int = 0, val payDue: Int = 0)
+@Serializable data class RiderState(val isRider: Boolean = false, val cash: Int = 0, val payDue: Int = 0, val offers: Boolean = false)
+/** An order nearby that nobody brings yet. Distances are straight lines, in kilometres. */
+@Serializable data class Offer(
+    val id: Int, val code: String, val storeName: String, val storeAddress: String = "", val storeLat: Double? = null, val storeLng: Double? = null, val homeLat: Double? = null, val homeLng: Double? = null,
+    val bringTo: String = "", val shopKm: Double? = null, val homeKm: Double? = null, val pay: Int = 0, val collectCash: Int = 0, val pieces: Int = 0, val slotStart: String? = null, val slotEnd: String? = null,
+)
+/** [share]: also show the customer where this phone is, when an order is on the way. */
+@Serializable data class DutyInput(val lat: Double, val lng: Double, val share: Boolean)
+@Serializable data class DutyAnswer(val online: Boolean = false, val active: Boolean = false, val offers: List<Offer> = emptyList())
+@Serializable data class ArriveInput(val lat: Double, val lng: Double, val accuracy: Double, val fake: Boolean)
 @Serializable data class RiderEarnings(val due: Int = 0, val today: Int = 0, val week: Int = 0, val month: Int = 0, val items: List<RiderPay> = emptyList(), val hasMore: Boolean = false)
 @Serializable data class RiderPay(val id: Int, val amount: Int, val note: String = "", val createdAt: String, val worksFor: String = "", val orderCode: String? = null)
 @Serializable data class PlaceInput(val lat: Double, val lng: Double)
@@ -228,6 +241,8 @@ import kotlinx.serialization.Serializable
     val address: Address? = null, val note: String = "", val slotStart: String? = null, val slotEnd: String? = null, val collectCash: Int = 0, val needsCode: Boolean = false, val items: String = "", val deliveredAt: String? = null, val deliveryProblem: String? = null,
     /** With [pickupCheck] the shop needs the [pickupCode]. Once it has [handed] over the goods, a photo of them starts the delivery. */
     val pickupCheck: Boolean = false, val pickupCode: String? = null, val handed: Boolean = false,
+    /** Only at the shop the code is shown. */
+    val arrived: Boolean = true,
 )
 @Serializable data class StockDelta(val delta: Int)
 @Serializable data class Uploaded(val url: String)
@@ -240,6 +255,8 @@ import kotlinx.serialization.Serializable
     val discount: Int = 0, val rider: RiderInfo? = null, val returns: List<ReturnInfo>? = null, val slotStart: String? = null, val slotEnd: String? = null,
     /** Only the delivery person can take it away, with their code. */
     val needsPickup: Boolean = false, val handedAt: String? = null, val hasPickupPhoto: Boolean = false,
+    /** So many delivery people nearby have been asked to bring it. */
+    val asked: Int = 0,
 )
 /** A link to a bill PDF that works for a few minutes without logging in. */
 @Serializable data class BillLink(val path: String)

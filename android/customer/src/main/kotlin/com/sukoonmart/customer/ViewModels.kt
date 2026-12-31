@@ -11,6 +11,8 @@ import androidx.lifecycle.viewModelScope
 import com.sukoonmart.core.data.Loader
 import com.sukoonmart.core.data.Pager
 import com.sukoonmart.core.data.currentLocation
+import com.sukoonmart.core.data.exactLocation
+import androidx.core.location.LocationCompat
 import com.sukoonmart.core.data.imagePart
 import com.sukoonmart.core.net.*
 import com.sukoonmart.core.sukoon
@@ -161,7 +163,19 @@ class RiderVm(app: Application) : BaseVm(app) {
         val part = imagePart(getApplication(), photo) ?: run { error.value = "That image couldn't be opened. Please choose another."; return@action }
         api.riderStart(o.id, part); refresh(); onDone()
     }
-    fun logout() { viewModelScope.launch { getApplication<Application>().sukoon.let { app -> runCatching { app.account.logout() }; app.session.logout() } } }
+    /** The first to accept gets it. [onDone] opens the way to the shop. */
+    fun accept(o: Offer, onDone: () -> Unit) = action({ forget(o) }) { api.acceptOffer(o.id); forget(o); open.refresh(quiet = true); onDone() }
+    fun decline(o: Offer) { forget(o); action { api.declineOffer(o.id) } }
+    private fun forget(o: Offer) = RidingService.offers.update { list -> list.filter { it.id != o.id } }
+    fun goOffline() { RidingService.setDuty(getApplication(), false); viewModelScope.launch { runCatching { api.offDuty() } } }
+    fun giveBack(o: RiderOrder) = action({ refresh() }) { api.giveBack(o.id); refresh(quiet = true) }
+    /** Metres count here, so it takes a few seconds. */
+    fun arrive(o: RiderOrder) = action({ refresh(quiet = true) }) {
+        val l = exactLocation(getApplication()) ?: run { error.value = "Couldn't find your location. Turn on location, step outside and try again."; return@action }
+        here.value = l
+        api.riderArrive(o.id, ArriveInput(l.latitude, l.longitude, l.accuracy.toDouble(), LocationCompat.isMock(l))); refresh(quiet = true)
+    }
+    fun logout() { RidingService.setDuty(getApplication(), false); viewModelScope.launch { getApplication<Application>().sukoon.let { app -> runCatching { api.offDuty() }; runCatching { app.account.logout() }; app.session.logout() } } }
     fun failed(o: RiderOrder, problem: String, note: String) = action({ refresh() }) { api.riderFailed(o.id, FailedInput(problem, note)); refresh() }
     fun move(o: RiderOrder, to: String, code: String? = null) = action({ refresh() }) { api.riderStatus(o.id, StatusInput(to, code)); refresh() }
 }

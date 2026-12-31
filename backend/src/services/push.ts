@@ -98,6 +98,8 @@ export function flushPush(): Promise<void> {
 export const cleanPush = async () => {
   await db.run("DELETE FROM notifications WHERE created_at < now() - interval '30 days'");
   await db.run("DELETE FROM rider_places WHERE seen_at < now() - interval '1 hour'");
+  await db.run("DELETE FROM rider_duty WHERE seen_at < now() - interval '1 hour'");
+  await db.run("DELETE FROM delivery_offers WHERE created_at < now() - interval '7 days'");
 };
 
 /* ---------- phones ---------- */

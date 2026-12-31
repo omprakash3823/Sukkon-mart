@@ -13,6 +13,7 @@ import android.net.Uri
 import android.os.CancellationSignal
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.createBitmap
+import androidx.core.location.LocationListenerCompat
 import androidx.core.location.LocationManagerCompat
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
@@ -30,7 +31,8 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.toRequestBody
 
-data class Place(val lat: Double, val lng: Double, val line: String, val city: String, val pincode: String)
+/** [area] is [line] without the house number, which is only a guess of the map. */
+data class Place(val lat: Double, val lng: Double, val line: String, val city: String, val pincode: String, val area: String = line)
 
 /** Current position and its address, using only the platform APIs. Call after location permission is granted. */
 suspend fun currentPlace(context: Context): Place? {
@@ -43,8 +45,9 @@ suspend fun placeAt(context: Context, lat: Double, lng: Double): Place {
         @Suppress("DEPRECATION") // the replacement needs API 33
         runCatching { Geocoder(context, Locale.ENGLISH).getFromLocation(lat, lng, 1)?.firstOrNull() }.getOrNull()
     }
-    val line = listOfNotNull(address?.subThoroughfare, address?.thoroughfare, address?.subLocality).joinToString(", ")
-    return Place(lat, lng, line, address?.locality.orEmpty(), address?.postalCode.orEmpty())
+    val area = listOfNotNull(address?.thoroughfare?.takeIf { it != "Unnamed Road" }, address?.subLocality).distinct().joinToString(", ")
+    val line = listOf(address?.subThoroughfare.orEmpty(), area).filter(String::isNotBlank).joinToString(", ")
+    return Place(lat, lng, line, address?.locality ?: address?.subAdminArea.orEmpty(), address?.postalCode.orEmpty(), area)
 }
 
 /** Call after location permission is granted. Asks every enabled provider at once and takes the first answer: indoors GPS may never reply, on some phones network won't. */
@@ -69,6 +72,29 @@ suspend fun currentLocation(context: Context): Location? {
         }
     }
     return fresh ?: providers.firstNotNullOfOrNull { runCatching { manager.getLastKnownLocation(it) }.getOrNull() }
+}
+
+/** As exact as this phone can within 15 seconds, for the moment when metres count. Call after location permission is granted. */
+@SuppressLint("MissingPermission")
+suspend fun exactLocation(context: Context): Location? {
+    val manager = context.getSystemService(LocationManager::class.java)
+    var best: Location? = null
+    var stop = {}
+    try { withTimeoutOrNull(15_000) {
+        suspendCancellableCoroutine { cont ->
+            val listener = LocationListenerCompat { l ->
+                if (best == null || l.accuracy < best!!.accuracy) best = l
+                if (l.accuracy <= 40 && cont.isActive) cont.resume(Unit)
+            }
+            stop = { runCatching { manager.removeUpdates(listener) } }
+            var asked = 0
+            for (p in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) try {
+                if (manager.isProviderEnabled(p)) { manager.requestLocationUpdates(p, 1_000L, 0f, listener, context.mainLooper); asked++ }
+            } catch (_: SecurityException) {} catch (_: IllegalArgumentException) {}
+            if (asked == 0) cont.resume(Unit)
+        }
+    } } finally { stop() }
+    return best
 }
 
 /** Shrinks a picked photo (respecting its rotation) and wraps it for upload. */

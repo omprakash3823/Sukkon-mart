@@ -29,7 +29,10 @@ import androidx.compose.ui.unit.dp
 import com.sukoonmart.core.data.Place
 import com.sukoonmart.core.data.placeAt
 import kotlin.math.log2
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Closer than this a house can be told from the next one. */
 private const val HOUSE_ZOOM = 16.0
@@ -46,6 +49,8 @@ fun PickPlace(at: Pair<Double, Double>?, near: suspend () -> Pair<Double, Double
     var own by rememberSaveable(stateSaver = CameraSaver) { mutableStateOf(at?.let { cameraAt(it.first, it.second, 17.5) }) }
     var touched by rememberSaveable { mutableStateOf(at != null) }
     var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    var picking by remember { mutableStateOf(false) }
     var found by remember { mutableStateOf<Place?>(null) }
     LaunchedEffect(Unit) { if (own == null) { val p = near(); if (own == null) own = p?.let { cameraAt(it.first, it.second, 14.0) } ?: cameraAt(22.8, 79.5, 5.0) } } // else all of India
     val (finding, find) = findMe({ error = it }) { error = null; own = cameraAt(it.lat, it.lng, 17.5); touched = true }
@@ -77,10 +82,19 @@ fun PickPlace(at: Pair<Double, Double>?, near: suspend () -> Pair<Double, Double
         BottomActionBar {
             val c = own; val close = c != null && c.zoom >= HOUSE_ZOOM
             ErrorText(error)
-            Text(if (!touched) "Move the map to your house, or use your current location." else if (!close) "Zoom in until you can see your house." else found?.let { listOf(it.line, it.city, it.pincode).filter(String::isNotBlank).joinToString(", ") }?.ifBlank { null } ?: "The delivery person comes to this pin.",
+            Text(if (!touched) "Move the map to your house, or use your current location." else if (!close) "The map is too far away. Come closer, then put the pin on your house." else found?.let { listOf(it.line, it.city, it.pincode).filter(String::isNotBlank).joinToString(", ") }?.ifBlank { null } ?: "The delivery person comes to this pin.",
                 Modifier.padding(bottom = Space.s), style = MaterialTheme.typography.bodyMedium, maxLines = 2)
             SecondaryButton(if (finding) "Finding you…" else "Use my current location", find, Modifier.fillMaxWidth().padding(bottom = Space.s), enabled = !finding, icon = AppIcons.Target)
-            PrimaryButton("Deliver to this pin", { if (c != null) onPick(found?.takeIf { it.lat == c.lat && it.lng == c.lng } ?: Place(c.lat, c.lng, "", "", "")) }, Modifier.fillMaxWidth(), touched && close)
+            // Never a dead button while the map is far away: it brings the map closer itself.
+            if (c != null && !close) PrimaryButton("Come closer", { own = c.copy(zoom = 17.0); error = null }, Modifier.fillMaxWidth(), icon = Icons.Default.Add)
+            else PrimaryButton("Deliver to this pin", {
+                // Pressed before the address was there: wait for it a moment, because the form is filled from it.
+                if (c != null) scope.launch {
+                    picking = true
+                    val place = found?.takeIf { it.lat == c.lat && it.lng == c.lng } ?: scope.async { placeAt(context, c.lat, c.lng) }.let { look -> withTimeoutOrNull(5_000) { look.await() } }
+                    onPick(place ?: Place(c.lat, c.lng, "", "", ""))
+                }
+            }, Modifier.fillMaxWidth(), touched && close, picking)
         }
     }
 }

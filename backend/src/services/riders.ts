@@ -94,7 +94,7 @@ export async function assignRider(voId: number, riderId: number | null, vendorId
     if (before) await notify(t, { userId: before.userId, side: "rider", orderId: order.id, tag: `ride-${voId}`, title: "Delivery taken back", body: `${codeOf(order.id)} is no longer yours to deliver` });
     await t.run("UPDATE vendor_orders SET delivery_partner_id=$2 WHERE id=$1", [voId, riderId]);
     // Someone else has to collect it: with a code of their own.
-    if (vo.status !== "out_for_delivery") await t.run("UPDATE vendor_orders SET pickup_code=$2, pickup_code_tries=0, handed_at=NULL, pickup_photo=NULL WHERE id=$1", [voId, riderId == null ? null : newPickupCode()]);
+    if (vo.status !== "out_for_delivery") await t.run("UPDATE vendor_orders SET pickup_code=$2, pickup_code_tries=0, handed_at=NULL, pickup_photo=NULL, at_shop_at=NULL WHERE id=$1", [voId, riderId == null ? null : newPickupCode()]);
     if (vo.status !== "out_for_delivery" && vo.pickupPhoto) await t.run("DELETE FROM files WHERE NOT is_public AND name=$1", [vo.pickupPhoto]);
   });
   void flushPush();
@@ -103,15 +103,19 @@ export async function assignRider(voId: number, riderId: number | null, vendorId
 /* ---------- the rider's own side ---------- */
 export async function riderJobs(userId: number) {
   const jobs = await db.many(`SELECT d.id, d.is_active, d.pay_per_delivery, ${DUE} AS pay_due, ${CASH} AS cash, coalesce(v.store_name,'Sukoon Mart') AS works_for FROM riders d LEFT JOIN vendors v ON v.id=d.vendor_id WHERE d.user_id=$1 ORDER BY d.id`, [userId]);
-  return { isRider: jobs.some((j) => j.isActive || j.cash !== 0 || j.payDue !== 0), cash: jobs.reduce((a, j) => a + j.cash, 0), payDue: jobs.reduce((a, j) => a + j.payDue, 0), jobs };
+  const { offerDeliveries } = (await db.one("SELECT offer_deliveries FROM settings"))!;
+  return { isRider: jobs.some((j) => j.isActive || j.cash !== 0 || j.payDue !== 0), cash: jobs.reduce((a, j) => a + j.cash, 0), payDue: jobs.reduce((a, j) => a + j.payDue, 0), offers: offerDeliveries, jobs };
 }
 const PAGE = 30;
+/** A shop without a place on the map cannot be checked. */
+const ARRIVED = "(vo.at_shop_at IS NOT NULL OR s.pickup_meters IS NULL OR v.lat IS NULL OR v.lng IS NULL)";
 /** Only what is needed to bring the order. After delivery the customer's address and number are left out. */
 export async function riderOrders(userId: number, done: boolean, page: number) {
   const rows = await db.many(
     `SELECT vo.id, vo.status, vo.delivery_problem, vo.created_at, vo.delivered_at, 'SM' || (100000 + o.id) AS code, v.store_name, v.address || ', ' || v.pincode AS store_address, v.lat AS store_lat, v.lng AS store_lng, su.phone AS store_phone,
        ${done ? "NULL" : "o.address"} AS address, ${done ? "''" : "o.note"} AS note, o.slot_start, o.slot_end, CASE WHEN o.payment_method='cod' THEN vo.total ELSE 0 END AS collect_cash,
-       s.pickup_check, vo.handed_at IS NOT NULL AS handed, CASE WHEN s.pickup_check AND vo.handed_at IS NULL AND vo.status IN ('accepted','packed') THEN vo.pickup_code END AS pickup_code,
+       s.pickup_check, vo.handed_at IS NOT NULL AS handed, CASE WHEN s.pickup_check AND vo.handed_at IS NULL AND vo.status IN ('accepted','packed') AND ${ARRIVED} THEN vo.pickup_code END AS pickup_code,
+       ${ARRIVED} AS arrived, s.pickup_meters,
        (vo.delivery_code IS NOT NULL AND s.delivery_code_enabled) AS needs_code, (SELECT string_agg(i.qty || ' × ' || i.name || ' (' || i.unit || ')', E'\\n' ORDER BY i.id) FROM order_items i WHERE i.vendor_order_id=vo.id) AS items
      FROM vendor_orders vo JOIN riders d ON d.id=vo.delivery_partner_id JOIN orders o ON o.id=vo.order_id JOIN vendors v ON v.id=vo.vendor_id JOIN users su ON su.id=v.owner_user_id CROSS JOIN settings s
      WHERE d.user_id=$1 AND d.is_active AND vo.status IN (${done ? "'delivered','refunded'" : OPEN}) ORDER BY ${done ? "vo.delivered_at DESC" : "o.slot_start NULLS FIRST, vo.id"} LIMIT ${PAGE + 1} OFFSET $2`, [userId, (page - 1) * PAGE]);
@@ -129,5 +133,6 @@ export async function savePlace(userId: number, p: z.infer<typeof placeBody>) {
 export async function endRiding(t: Db, userId: number) {
   if (await t.one(`SELECT 1 FROM vendor_orders vo JOIN riders d ON d.id=vo.delivery_partner_id WHERE d.user_id=$1 AND vo.status IN (${OPEN})`, [userId])) throw conflict("open_orders", "You still have orders to deliver. Finish them first.");
   if (await t.one(`SELECT 1 FROM riders d WHERE d.user_id=$1 AND ${CASH}<>0`, [userId])) throw conflict("rider_cash", "You still have cash from deliveries. Hand it over first.");
+  await t.run("DELETE FROM rider_duty WHERE user_id=$1", [userId]);
   await t.run("UPDATE riders SET is_active=false, name='Deleted' WHERE user_id=$1", [userId]);
 }

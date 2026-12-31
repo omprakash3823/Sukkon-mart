@@ -26,7 +26,7 @@ import { legalBody, missing, saveLegal } from "../services/legal.js";
 import { deleteProduct, productBody, updateProduct } from "../services/products.js";
 import { declineBody, declineReturn, finishReplacement, moveReturn, refundReturn, returnList, returnPhoto } from "../services/returns.js";
 import { hideReview, reviewList } from "../services/reviews.js";
-import { pickupPhoto } from "../services/pickup.js";
+import { pickupPhoto, waiveArrival, waiveBody } from "../services/pickup.js";
 import { addRider, assignBody, assignRider, cashBody, payBody, payRider, rateBody, riderBody, riderChange, riderList, setRate, setRiderActive, takeCash } from "../services/riders.js";
 import { slotBody } from "../services/slots.js";
 import { mapsStatus, saveMaps } from "../services/ways.js";
@@ -391,6 +391,7 @@ admin.post("/riders/:id/active", async (req, res) => { await setRiderActive(idPa
 admin.post("/riders/:id/cash", async (req, res) => { await takeCash(idParam(req), null, cashBody.parse(req.body).amount); res.json({ ok: true }); });
 admin.post("/riders/:id/rate", async (req, res) => { await setRate(idParam(req), null, rateBody.parse(req.body).payPerDelivery); res.json({ ok: true }); });
 admin.post("/riders/:id/pay", async (req, res) => { await payRider(idParam(req), null, payBody.parse(req.body)); res.json({ ok: true }); });
+admin.post("/vendor-orders/:id/waive-arrival", async (req, res) => { await waiveArrival(idParam(req), waiveBody.parse(req.body).reason); res.json({ ok: true }); });
 admin.post("/vendor-orders/:id/rider", async (req, res) => { await assignRider(idParam(req), assignBody.parse(req.body).riderId); res.json({ ok: true }); });
 
 /* ---------- coupons, banners, delivery times, reviews ---------- */
@@ -472,6 +473,8 @@ admin.put("/settings", async (req, res) => {
     accept: z.object({ remindMinutes: z.number({ error: "Enter when to remind the shop" }).int().min(1).max(240), cancelMinutes: z.number().int().min(2).max(1440).nullable() })
       .refine((a) => a.cancelMinutes == null || a.cancelMinutes > a.remindMinutes, "The shop must be reminded before the order is cancelled").optional(),
     alertEmail: z.union([z.literal(""), f.email]).optional(), smsLogin: z.boolean().optional(), pickupCheck: z.boolean().optional(),
+    pickupMeters: z.number({ error: "Enter the metres" }).int().min(50, "At least 50 metres").max(5000, "At most 5000 metres").nullable().optional(),
+    offers: z.object({ on: z.boolean(), km: z.number({ error: "Enter the kilometres" }).int().min(1).max(100, "At most 100 km") }).optional(),
     referral: z.object({ reward: f.paise, welcome: f.paise, minOrder: f.paise, walletMaxBps: z.number({ error: "Enter how much of an order the wallet can pay" }).int().min(0).max(9000, "The wallet can pay at most 90% of an order") }).optional(),
     tcsGstin: z.string().trim().toUpperCase().refine((s) => s === "" || isTcsGstin(s), "This TCS GSTIN is not valid. It has a C as the 14th character.").optional(),
   }).refine((s) => !s.upiEnabled || s.upiId, "Enter your UPI ID to accept UPI payments")
@@ -496,6 +499,8 @@ admin.put("/settings", async (req, res) => {
   if (b.returnDays != null || b.supportWhatsapp != null) await db.run("UPDATE settings SET return_days=coalesce($1,return_days), support_whatsapp=coalesce($2,support_whatsapp)", [b.returnDays ?? null, b.supportWhatsapp ?? null]);
   if (b.accept) await db.run("UPDATE settings SET accept_remind_minutes=$1, accept_cancel_minutes=$2", [b.accept.remindMinutes, b.accept.cancelMinutes]);
   if (b.pickupCheck != null) await db.run("UPDATE settings SET pickup_check=$1", [b.pickupCheck]);
+  if (b.pickupMeters !== undefined) await db.run("UPDATE settings SET pickup_meters=$1", [b.pickupMeters]);
+  if (b.offers) await db.run("UPDATE settings SET offer_deliveries=$1, offer_km=$2", [b.offers.on, b.offers.km]);
   if (b.smsLogin != null) await db.run("UPDATE settings SET sms_login=$1", [b.smsLogin]);
   if (b.alertEmail != null) await db.run("UPDATE settings SET alert_email=$1", [b.alertEmail]);
   if (b.referral) await db.run("UPDATE settings SET referral_reward=$1, referral_welcome=$2, referral_min_order=$3, wallet_max_bps=$4", [b.referral.reward, b.referral.welcome, b.referral.minOrder, b.referral.walletMaxBps]);

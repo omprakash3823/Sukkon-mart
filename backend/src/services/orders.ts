@@ -10,6 +10,7 @@ import { serve, type Point } from "./range.js";
 import { bookTcs, creditBills, issueBills, returnTcs, TOO_OLD } from "./invoices.js";
 import { assertMayOrder } from "./phone.js";
 import { mailAdmin, tellAdmin } from "./alerts.js";
+import { offerAround } from "./offers.js";
 import { flushPush, notify } from "./push.js";
 import { slotText, takeSlot } from "./slots.js";
 import { balanceOf, rewardReferral, usable, walletEntry } from "./wallet.js";
@@ -35,7 +36,7 @@ async function tellCustomer(t: Db, vo: Row, title: string, body: string) {
   const o = (await t.one("SELECT o.user_id, v.store_name FROM orders o, vendors v WHERE o.id=$1 AND v.id=$2", [vo.orderId, vo.vendorId]))!;
   await notify(t, { userId: o.userId, side: "customer", orderId: vo.orderId, tag: `order-${vo.id}`, title, body: `${codeOf(vo.orderId)} from ${o.storeName}${body && `: ${body}`}` });
 }
-async function tellShop(t: Db, vo: Row, title: string, body: string, ring = false) {
+export async function tellShop(t: Db, vo: Row, title: string, body: string, ring = false) {
   const v = (await t.one("SELECT owner_user_id FROM vendors WHERE id=$1", [vo.vendorId]))!;
   await notify(t, { userId: v.ownerUserId, side: "shop", orderId: vo.orderId, tag: `shop-order-${vo.id}`, title, body: `${codeOf(vo.orderId)} · ${body}`, ring });
 }
@@ -116,7 +117,7 @@ export async function placeOrder(userId: number, o: {
     // Waits for, or holds up, an account deletion that happens at the same moment.
     if (!(await t.one("SELECT 1 FROM users WHERE id=$1 AND NOT is_blocked FOR NO KEY UPDATE", [userId]))) throw notFound("Account");
     const address = await t.one(
-      "SELECT label, recipient, phone, line1, landmark, city, pincode, lat, lng FROM addresses WHERE id=$1 AND user_id=$2", [o.addressId, userId]);
+      "SELECT label, recipient, phone, line1, landmark, city, pincode, lat, lng, area FROM addresses WHERE id=$1 AND user_id=$2", [o.addressId, userId]);
     if (!address) throw notFound("Address");
     const settings = await getSettings(t);
     if (!{ cod: settings.codEnabled, upi: settings.upiEnabled && settings.upiId, online: settings.onlineEnabled }[o.paymentMethod])
@@ -185,7 +186,7 @@ export async function placeOrder(userId: number, o: {
   });
 }
 
-const addEvent = (t: Db, voId: number, status: string, actor: Actor, note = "") =>
+export const addEvent = (t: Db, voId: number, status: string, actor: Actor, note = "") =>
   t.run("INSERT INTO order_events (vendor_order_id, status, actor, note) VALUES ($1,$2,$3,$4)", [voId, status, actor, note]);
 
 /** Every state change locks the parent order first, so all changes to one order are serialised. */
@@ -231,7 +232,8 @@ export async function advance(voId: number, to: string, actor: Actor, vendorId?:
     const newCode = to === "out_for_delivery" && deliveryCodeEnabled ? String(randomInt(1000, 10_000)) : null;
     if (newCode) await t.run("UPDATE vendor_orders SET delivery_code=$2, delivery_code_tries=0 WHERE id=$1", [voId, newCode]);
     await t.run("UPDATE vendor_orders SET status=$2, delivered_at = CASE WHEN $2='delivered' THEN now() END, delivery_problem = CASE WHEN $2='out_for_delivery' THEN NULL ELSE delivery_problem END WHERE id=$1", [voId, to]);
-    await addEvent(t, voId, to, actor, needsCode ? (actor !== "admin" ? "Delivery code checked" : "Without the delivery code") : "");
+    await addEvent(t, voId, to, actor, needsCode ? (actor !== "admin" ? "Delivery code checked" : "Without the delivery code")
+      : to === "out_for_delivery" && pickupCheck && vo.deliveryPartnerId && actor === "admin" && !vo.handedAt ? "Without the pickup code" : "");
     const [title, body] = PROGRESS[to]!;
     await tellCustomer(t, vo, title, newCode ? `Give the code ${newCode} only when you have received it` : body);
     if (to === "out_for_delivery") await issueBills(t, voId); // goods must leave with a bill; if details are missing it is made later
@@ -242,6 +244,7 @@ export async function advance(voId: number, to: string, actor: Actor, vendorId?:
     }
   });
   if (problem) throw problem;
+  if (["accepted", "delivered"].includes(to)) void offerAround(); // a new order to bring, or someone is free again
 }
 
 export const FAILED = { not_home: "Nobody was at the address", refused: "The order was refused at the door", address: "The address could not be found", other: "The order could not be delivered" } as const;
@@ -258,7 +261,7 @@ export async function deliveryFailed(voId: number, actor: Actor, b: z.infer<type
     if (vo.status === "packed" && vo.deliveryProblem === b.problem) return; // repeated tap
     if (vo.status !== "out_for_delivery") throw conflict("bad_status", "Only an order that is out for delivery can come back");
     await t.run(`UPDATE vendor_orders SET status='packed', delivery_problem=$2, failed_deliveries=failed_deliveries+1, delivery_code=NULL, delivery_code_tries=0,
-      pickup_code=CASE WHEN delivery_partner_id IS NOT NULL THEN $3 END, pickup_code_tries=0, handed_at=NULL, pickup_photo=NULL WHERE id=$1`, [voId, b.problem, String(randomInt(1000, 10_000))]);
+      pickup_code=CASE WHEN delivery_partner_id IS NOT NULL THEN $3 END, pickup_code_tries=0, handed_at=NULL, pickup_photo=NULL, at_shop_at=NULL WHERE id=$1`, [voId, b.problem, String(randomInt(1000, 10_000))]);
     if (vo.pickupPhoto) await t.run("DELETE FROM files WHERE NOT is_public AND name=$1", [vo.pickupPhoto]);
     const reason = b.note ? `${FAILED[b.problem]}: ${b.note}` : FAILED[b.problem];
     await addEvent(t, voId, "delivery_failed", actor, reason);
@@ -599,7 +602,8 @@ export async function loadOrders(where: string, params: unknown[], opts: { limit
     const { idempotencyKey: _k, codeEnabled: _c, returnDays: _r, ...order } = o;
     const vos: Row[] = o.vendorOrders.map((vo: Row) => {
       if (opts.audience === "admin") return vo;
-      const seen = Object.fromEntries(Object.entries(vo).filter(([k]) => !/commission|earning|^net|CodeTries|^pickup|^handed/i.test(k))); // between you and the shop
+      const seen = Object.fromEntries(Object.entries(vo).filter(([k]) => !/commission|earning|^net|CodeTries|^pickup|^handed|^atShop/i.test(k))); // between you and the shop
+      seen.events = (vo.events ?? []).filter((e: Row) => !/^(rider_|arrival_)/.test(e.status)); // how the shop got its delivery person
       if (vo.status !== "out_for_delivery") delete seen.rider; // the number is only for this delivery
       return { ...seen, riderChosen: !!vo.rider && ["accepted", "packed", "out_for_delivery"].includes(vo.status), returnUntil: canReturnUntil(vo, o.returnDays), deliveryCode: vo.status === "out_for_delivery" && o.codeEnabled ? vo.deliveryCode : null };
     });

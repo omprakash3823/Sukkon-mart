@@ -187,6 +187,7 @@ const ORDER_SQL = `SELECT vo.*, 'SM' || (100000 + o.id) AS code, o.address, o.no
     (vo.delivery_code IS NOT NULL AND (SELECT delivery_code_enabled FROM settings)) AS needs_code, o.slot_start, o.slot_end, o.coupon_code, ${RETURNS} AS returns,
     (SELECT json_build_object('id', d.id, 'name', d.name, 'phone', du.phone, 'own', d.vendor_id IS NOT NULL) FROM riders d JOIN users du ON du.id=d.user_id WHERE d.id=vo.delivery_partner_id) AS rider,
     (vo.status='packed' AND vo.delivery_partner_id IS NOT NULL AND (SELECT pickup_check FROM settings)) AS needs_pickup, vo.pickup_photo IS NOT NULL AS has_pickup_photo,
+    CASE WHEN vo.delivery_partner_id IS NULL AND vo.status IN ('accepted','packed') THEN (SELECT count(*) FROM delivery_offers f WHERE f.vendor_order_id=vo.id AND NOT f.declined) ELSE 0 END AS asked,
     (SELECT json_agg(i ORDER BY i.id) FROM order_items i WHERE i.vendor_order_id = vo.id) AS items,
     (SELECT json_agg(m ORDER BY m.id) FROM order_removals m WHERE m.vendor_order_id = vo.id) AS removals,
     (SELECT json_agg(c ORDER BY c.id) FROM (SELECT id, kind, detail, status, reply, created_at, photo IS NOT NULL AS has_photo FROM complaints WHERE vendor_order_id = vo.id) c) AS complaints

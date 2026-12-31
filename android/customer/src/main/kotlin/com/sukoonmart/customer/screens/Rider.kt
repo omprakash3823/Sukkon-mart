@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.location.Location
 import android.net.Uri
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -38,6 +37,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.core.content.FileProvider
 import coil3.compose.AsyncImage
+import com.sukoonmart.core.net.Offer
 import com.sukoonmart.core.net.RiderOrder
 import com.sukoonmart.core.net.RiderState
 import com.sukoonmart.core.ui.*
@@ -83,7 +83,17 @@ fun RiderScreen(vm: RiderVm = viewModel(), onBack: (() -> Unit)?, onShop: () -> 
     val working = open.data.orEmpty().isNotEmpty()
     Poll(20, working) { located = RidingService.mayLocate(context); if (working && located) vm.locate() }
     LaunchedEffect(located) { if (working && located) vm.locate() }
+    // Online: asked about orders nearby.
+    val offers by RidingService.offers.collectAsStateWithLifecycle()
+    var online by remember { mutableStateOf(RidingService.duty(context)) }
+    val askDuty = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+        located = RidingService.mayLocate(context)
+        if (located) { RidingService.setDuty(context, true); online = true; RidingService.start(context) } else vm.error.value = "Location permission is off. Turn it on in your phone's settings."
+    }
+    val goOnline = { on: Boolean -> vm.error.value = null; if (on) askDuty.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) else { online = false; vm.goOffline() } }
+    Poll(30, online) { if (online) { online = RidingService.duty(context); RidingService.start(context) } } // again when the phone has stopped it
     open.data?.firstOrNull { it.id == about }?.let { o ->
+        if (ask == "back") ConfirmDialog("Give this delivery back?", "Another delivery person near the shop is then asked. You are not asked about this order again.", "Give it back", { ask = "" }) { vm.giveBack(o) }
         when (ask) {
             "delivered" -> DeliveredSheet(o.collectCash, o.needsCode, { ask = "" }) { code -> vm.move(o, "delivered", code) }
             "start" -> StartSheet(o, busy, error, { ask = "" }) { photo, show -> share(show); vm.start(o, photo) { ask = "" } }
@@ -97,6 +107,8 @@ fun RiderScreen(vm: RiderVm = viewModel(), onBack: (() -> Unit)?, onShop: () -> 
     }
     val fail = { o: RiderOrder -> vm.error.value = null; about = o.id; ask = "failed" }
     val finish = { o: RiderOrder -> about = o.id; ask = "delivered" }
+    val arrive = { o: RiderOrder -> if (located) vm.arrive(o) else locate() }
+    val back = { o: RiderOrder -> vm.error.value = null; about = o.id; ask = "back" }
     // Once an order is on the way, its map opens by itself, but only once: after going back it stays closed.
     var riding by rememberSaveable { mutableIntStateOf(0) }
     var opened by rememberSaveable { mutableIntStateOf(0) }
@@ -113,7 +125,7 @@ fun RiderScreen(vm: RiderVm = viewModel(), onBack: (() -> Unit)?, onShop: () -> 
             roads[o.id]?.let { Text(wayLabel(it, now), color = Brand.Ink, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
             if (error != null && ask != "start") ErrorText(error)
             if (!located) SecondaryButton("Allow location", locate, Modifier.fillMaxWidth(), icon = Icons.Outlined.LocationOn)
-            Job(o, here, busy, { leave(o) }, { fail(o) }, null) { finish(o) }
+            Job(o, here, busy, { leave(o) }, { fail(o) }, { arrive(o) }, { back(o) }, null) { finish(o) }
         }
         return
     }
@@ -123,6 +135,16 @@ fun RiderScreen(vm: RiderVm = viewModel(), onBack: (() -> Unit)?, onShop: () -> 
         if (error != null && ask != "start") Box(Modifier.padding(horizontal = Space.l)) { ErrorText(error) }
         key(past) { LazyColumn(Modifier.fillMaxSize().navigationBarsPadding(), contentPadding = PaddingValues(Space.m), verticalArrangement = Arrangement.spacedBy(Space.m)) {
             val jobs = open.data.orEmpty()
+            val takes = me.data?.offers == true
+            if (!past && takes) item("online") { Panel(Modifier.toggleable(online, role = Role.Switch, onValueChange = goOnline)) { Row(horizontalArrangement = Arrangement.spacedBy(Space.m), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(12.dp).clip(CircleShape).background(if (online) Brand.Green else Brand.Muted))
+                Column(Modifier.weight(1f)) {
+                    Text(if (online) "You are online" else "You are offline", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(if (online) "This phone rings for new deliveries near you" else "Go online to get deliveries near you. Your location is sent while you are online, also when you use another app.", color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(online, null)
+            } } }
+            if (!past && online && jobs.isEmpty()) items(offers, key = { "offer-${it.id}" }) { o -> OfferCard(o, here, busy, { vm.decline(o) }) { vm.accept(o) { riding = o.id } } }
             if (past || jobs.isEmpty()) me.data?.let { m -> item("me") { Summary(m, sharing, share) { page = "earnings" } } }
             if (!past) {
                 val list = open.data
@@ -134,8 +156,9 @@ fun RiderScreen(vm: RiderVm = viewModel(), onBack: (() -> Unit)?, onShop: () -> 
                 when {
                     list == null && open.error != null -> item { Message("That didn't load", open.error!!, Modifier.fillParentMaxHeight(.6f), "Try again", AppIcons.Alert, Tone.Attention) { vm.refresh() } }
                     list == null -> item { SkeletonList(Modifier.fillParentMaxHeight(.6f), 3) }
-                    list.isEmpty() -> item { Message("Nothing to deliver now", "New deliveries appear here by themselves.", Modifier.fillParentMaxHeight(.6f), icon = AppIcons.Scooter) }
-                    else -> items(list, key = { it.id }) { o -> Job(o, here, busy, { leave(o) }, { fail(o) }, { riding = o.id }) { finish(o) } }
+                    list.isEmpty() && online && offers.isNotEmpty() -> {}
+                    list.isEmpty() -> item { Message(if (online) "Looking for deliveries near you" else "Nothing to deliver now", if (takes && !online) "Go online above to get deliveries near you." else "New deliveries appear here by themselves.", Modifier.fillParentMaxHeight(.6f), icon = AppIcons.Scooter) }
+                    else -> items(list, key = { it.id }) { o -> Job(o, here, busy, { leave(o) }, { fail(o) }, { arrive(o) }, { back(o) }, { riding = o.id }) { finish(o) } }
                 }
             } else when {
                 done.items.isEmpty() && done.loading -> item { SkeletonList(Modifier.fillParentMaxHeight(.6f), 3) }
@@ -190,7 +213,7 @@ private fun LiveJob(o: RiderOrder, here: Location?, road: Road?, onBack: () -> U
 
 /** Without [onMap] it lies on the map already, and shows only the next stop. */
 @Composable
-private fun Job(o: RiderOrder, here: Location?, busy: Boolean, onLeave: () -> Unit, onFailed: () -> Unit, onMap: (() -> Unit)?, onDelivered: () -> Unit) = Panel {
+private fun Job(o: RiderOrder, here: Location?, busy: Boolean, onLeave: () -> Unit, onFailed: () -> Unit, onArrive: () -> Unit, onBack: () -> Unit, onMap: (() -> Unit)?, onDelivered: () -> Unit) = Panel {
     val context = LocalContext.current
     val gap = Modifier.padding(top = Space.m)
     val left = o.status == "out_for_delivery" // the shop is done, the customer is next
@@ -223,6 +246,11 @@ private fun Job(o: RiderOrder, here: Location?, busy: Boolean, onLeave: () -> Un
         Icon(if (o.collectCash > 0) AppIcons.Wallet else Icons.Default.Check, null, tint = tone.ink)
         Text(if (o.collectCash > 0) "Collect ${rupees(o.collectCash)} cash" else "Already paid", color = tone.ink, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
     }
+    if (o.pickupCheck && !o.arrived && !left) Column(gap.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(Brand.LeafTint).padding(Space.m), Arrangement.spacedBy(Space.s)) {
+        Text("At the shop you get your pickup code", style = MaterialTheme.typography.titleSmall)
+        Text("Press this when you are there. Your location is compared with that of the shop.", color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
+        PrimaryButton("I am at the shop", onArrive, Modifier.fillMaxWidth(), busy = busy, icon = AppIcons.Shop)
+    }
     if (o.pickupCheck) o.pickupCode?.let { code ->
         Column(gap.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(Brand.LeafTint).padding(Space.m), Arrangement.spacedBy(Space.xs), Alignment.CenterHorizontally) {
             Text("Your pickup code", style = MaterialTheme.typography.titleSmall)
@@ -235,14 +263,42 @@ private fun Job(o: RiderOrder, here: Location?, busy: Boolean, onLeave: () -> Un
         else if (o.handed) {
             Notice("The shop has given you the goods. Add a photo of them to start.", Tone.Good, gap)
             PrimaryButton("Photo of the goods", onLeave, gap.fillMaxWidth(), !busy, icon = AppIcons.Camera)
-        } else Text("Once the shop has typed in your code, you add a photo of the goods here.", gap, color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
+        } else if (o.arrived) Text("Once the shop has typed in your code, you add a photo of the goods here.", gap, color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
         "out_for_delivery" -> {
             PrimaryButton("Mark delivered", onDelivered, gap.fillMaxWidth(), !busy, icon = Icons.Default.Check)
             TextButton(onFailed, Modifier.fillMaxWidth(), enabled = !busy) { Text("Could not deliver", color = Brand.Red) }
         }
         else -> Text("The shop is still packing this order.", gap, color = Brand.Muted)
     }
+    if (!left && !o.handed) TextButton(onBack, Modifier.fillMaxWidth(), enabled = !busy) { Text("I cannot bring this one", color = Brand.Red) }
 }
+/** An order nearby: how far the shop is, how far it goes from there, and what it pays. */
+@Composable
+private fun OfferCard(o: Offer, here: Location?, busy: Boolean, onDecline: () -> Unit, onAccept: () -> Unit) = Panel {
+    val context = LocalContext.current
+    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(Space.s), Alignment.CenterVertically) {
+        Text("New delivery", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        if (o.pay > 0) Pill("You earn ${rupees(o.pay)}", Tone.Good)
+    }
+    if (o.slotStart != null && o.slotEnd != null) Notice("Deliver ${slotLabel(o.slotStart!!, o.slotEnd!!)}", Tone.Info, Modifier.padding(top = Space.m), AppIcons.Clock)
+    val shop = if (o.storeLat != null && o.storeLng != null) MapPin(o.storeLat!!, o.storeLng!!, AppIcons.Shop, Brand.Green) else null
+    val home = if (o.homeLat != null && o.homeLng != null) MapPin(o.homeLat!!, o.homeLng!!, Icons.Default.Home, Brand.DeepOrange) else null
+    if (shop != null) PlacesMap(shop, home ?: here?.let { MapPin(it.latitude, it.longitude, AppIcons.Scooter, Brand.Ink) }, "Show the way", Modifier.padding(top = Space.m), 160.dp, line = true) { openMap(context, o.storeLat, o.storeLng, o.storeAddress) }
+    OfferStop(AppIcons.Shop, Brand.Green, o.shopKm?.let { "Shop: ${shortKm(it)} from you" } ?: "Collect from", o.storeName, o.storeAddress)
+    OfferStop(Icons.Outlined.Home, Brand.DeepOrange, o.homeKm?.let { "Customer: ${shortKm(it)} from the shop" } ?: "Bring to", null, o.bringTo)
+    Text(if (o.collectCash > 0) "Collect ${rupees(o.collectCash)} cash" else "Already paid", Modifier.padding(top = Space.m), style = MaterialTheme.typography.titleSmall)
+    Text("Measured in a straight line. The road is longer.", Modifier.padding(top = Space.xs), color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
+    Row(Modifier.padding(top = Space.m), Arrangement.spacedBy(Space.s)) {
+        SecondaryButton("Not this one", onDecline, Modifier.weight(1f), !busy)
+        PrimaryButton("Accept", onAccept, Modifier.weight(1f), busy = busy, icon = Icons.Default.Check)
+    }
+}
+@Composable
+private fun OfferStop(icon: ImageVector, color: Color, distance: String, name: String?, address: String) = Row(Modifier.padding(top = Space.m), Arrangement.spacedBy(Space.m)) {
+    Box(Modifier.size(36.dp).clip(CircleShape).background(color), Alignment.Center) { Icon(icon, null, Modifier.size(20.dp), Color.White) }
+    Column(Modifier.weight(1f)) { Text(distance, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold); if (name != null) Text(name, style = MaterialTheme.typography.bodyMedium); Text(address, color = Brand.Muted, style = MaterialTheme.typography.bodySmall) }
+}
+
 /** A photo of what was collected. With it the delivery starts. */
 @Composable
 private fun StartSheet(o: RiderOrder, busy: Boolean, error: String?, onDismiss: () -> Unit, onStart: (Uri, Boolean) -> Unit) {
@@ -252,13 +308,14 @@ private fun StartSheet(o: RiderOrder, busy: Boolean, error: String?, onDismiss: 
     var taking by rememberSaveable { mutableStateOf<Uri?>(null) }
     var show by rememberSaveable { mutableStateOf(true) }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok -> if (ok) photo = taking }
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { if (it != null) photo = it }
+    var noCamera by remember { mutableStateOf(false) }
     val take = {
         val dir = File(context.cacheDir, "pickup").apply { mkdirs() }
         dir.listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - 86_400_000 }?.forEach { it.delete() }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", File(dir, "${o.id}-${System.currentTimeMillis()}.jpg"))
         taking = uri
-        try { camera.launch(uri) } catch (_: ActivityNotFoundException) { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) } // no camera app
+        // Never from the gallery: that could be an old photo.
+        try { camera.launch(uri); noCamera = false } catch (_: ActivityNotFoundException) { noCamera = true }
     }
     FormSheet("Photo of the goods", "Start delivery", onDismiss, { photo?.let { onStart(it, show) } }, photo != null, busy) {
         Text("Take one photo with all the goods in it. Only the shop and Sukoon Mart can see it.", color = Brand.Muted)
@@ -268,7 +325,7 @@ private fun StartSheet(o: RiderOrder, busy: Boolean, error: String?, onDismiss: 
             Column(Modifier.weight(1f)) { Text("Show the customer where I am", style = MaterialTheme.typography.titleSmall); Text("Until the order is delivered, also when you use another app.", color = Brand.Muted, style = MaterialTheme.typography.bodySmall) }
             Switch(show, null)
         }
-        ErrorText(error)
+        ErrorText(if (noCamera) "This phone has no camera app. Ask the shop to press They have left without a photo." else error)
     }
 }
 

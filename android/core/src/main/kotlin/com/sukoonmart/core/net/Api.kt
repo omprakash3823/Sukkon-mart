@@ -84,6 +84,12 @@ interface CustomerApi {
     @GET("rider/earnings") suspend fun riderEarnings(@Query("page") page: Int = 1): RiderEarnings
     @GET("orders/{id}/ways") suspend fun ways(@Path("id") id: Int): Ways
     @POST("rider/orders/{id}/way") suspend fun riderWay(@Path("id") id: Int, @Body b: PlaceInput): Ways
+    @POST("rider/duty") suspend fun onDuty(@Body b: DutyInput): DutyAnswer
+    @DELETE("rider/duty") suspend fun offDuty(): Ok
+    @POST("rider/offers/{id}/accept") suspend fun acceptOffer(@Path("id") id: Int): Ok
+    @POST("rider/offers/{id}/decline") suspend fun declineOffer(@Path("id") id: Int): Ok
+    @POST("rider/orders/{id}/give-back") suspend fun giveBack(@Path("id") id: Int): Ok
+    @POST("rider/orders/{id}/arrive") suspend fun riderArrive(@Path("id") id: Int, @Body b: ArriveInput): Ok
     @POST("rider/place") suspend fun ridingAt(@Body b: PlaceInput): PlaceAnswer
     @GET("rider/orders") suspend fun riderOrders(@Query("tab") tab: String, @Query("page") page: Int): Page<RiderOrder>
     @POST("rider/orders/{id}/status") suspend fun riderStatus(@Path("id") id: Int, @Body b: StatusInput): Ok

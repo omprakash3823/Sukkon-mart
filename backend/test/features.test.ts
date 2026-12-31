@@ -73,6 +73,11 @@ before(async () => {
     if (t === shop) shopId = id;
   }
   await ok("PUT", "/admin/settings", admin, { ...settings, deliveryCode: true, accept: { remindMinutes: 5, cancelMinutes: null } });
+  const pinned = { label: "Home", recipient: "C", phone: "9111111111", line1: "House 55, Jai Prakash Nagar", area: "Jai Prakash Nagar", city: "Delhi", pincode: "110001", lat: 28.63, lng: 77.22 };
+  const saved = await ok("POST", "/addresses", cust, pinned);
+  assert.deepEqual([saved.line1, saved.area], [pinned.line1, pinned.area]);
+  assert.equal((await ok("PUT", `/addresses/${saved.id}`, cust, { ...pinned, area: undefined })).area, "", "the website sends only the whole line");
+  await ok("DELETE", `/addresses/${saved.id}`, cust);
   addressId = (await ok("POST", "/addresses", cust, { label: "Home", recipient: "C", phone: "9111111111", line1: "1 St", city: "Delhi", pincode: "110001", lat: 28.63, lng: 77.22 })).id;
 });
 after(async () => { server.close(); await mod.pool.end(); });

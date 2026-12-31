@@ -48,6 +48,7 @@ fun straightKm(aLat: Double, aLng: Double, bLat: Double, bLng: Double): Double {
     val h = sin(dLat / 2).pow(2) + cos(Math.toRadians(aLat)) * cos(Math.toRadians(bLat)) * sin(dLng / 2).pow(2)
     return 2 * 6371 * asin(sqrt(h.coerceIn(0.0, 1.0)))
 }
+fun shortKm(km: Double) = if (km < .95) "${(km * 10).roundToInt().coerceAtLeast(1) * 100} m" else "${"%.1f".format(java.util.Locale.ENGLISH, km)} km"
 fun distanceLabel(km: Double) = if (km < .95) "About ${(km * 10).roundToInt().coerceAtLeast(1) * 100} m away in a straight line" else "About ${"%.1f".format(java.util.Locale.ENGLISH, km)} km away in a straight line"
 fun seenLabel(iso: String): String { val s = secondsSince(iso) ?: return ""; return if (s < 60) "Seen just now" else "Seen ${s / 60} min ago" }
 

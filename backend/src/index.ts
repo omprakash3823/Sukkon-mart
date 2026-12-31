@@ -7,6 +7,7 @@ import { cleanCrashes } from "./services/crashes.js";
 import { sweepLinks } from "./services/gateway.js";
 import { billCommission } from "./services/invoices.js";
 import { chaseShops, expireUnpaid } from "./services/orders.js";
+import { offerAround } from "./services/offers.js";
 import { cleanPhoneCodes } from "./services/phone.js";
 import { cleanPush, flushPush } from "./services/push.js";
 import { chargeRanges } from "./services/range.js";
@@ -21,6 +22,7 @@ const timer = setInterval(async () => {
   await sweepLinks().catch((e) => console.error("sweepLinks", e)); // first, so that an order paid at the last moment is not cancelled
   await expireUnpaid().catch((e) => console.error("expireUnpaid", e));
   await chaseShops().catch((e) => console.error("chaseShops", e));
+  await offerAround(); // orders for later, and people who came near
   await flushPush(); // tries again what Firebase did not take
 }, 60_000);
 // Runs at start too, because a free server may have slept through the 1st of the month.

@@ -214,3 +214,80 @@ test("pickup: the shop types the rider's code, the rider adds a photo, and only 
   await ok("POST", `/vendor/orders/${vo}/rider`, shop, { riderId: null });
   await ok("POST", `/vendor/orders/${vo}/status`, shop, { status: "out_for_delivery" }); // the shop brings it itself, without any of this
 });
+
+test("offers: who is online near the shop is asked, the first to accept brings it, and the pickup code only shows at the shop", async () => {
+  await mod.db.run("UPDATE vendors SET lat=28.63, lng=77.21 WHERE id=$1", [shopId]);
+  const cat = await join("9444444444"), far = await join("9555555555");
+  for (const [phone, name] of [["9444444444", "Cat"], ["9555555555", "Far"]]) await ok("POST", "/admin/riders", admin, { phone, name });
+  const here = { lat: 28.64, lng: 77.21 }, duty = (t: string, at: object = here) => ok("POST", "/rider/duty", t, at);
+  assert.deepEqual(await duty(ann), { online: false, active: false, offers: [] }, "not a delivery person");
+  for (const t of [bob, cat]) assert.deepEqual(await duty(t), { online: true, active: false, offers: [] });
+  await duty(far, { lat: 28.9, lng: 77.21 });
+
+  const o = await order(ann, [curd]), vo = o.vendorOrders[0].id, seen = async () => ok("GET", `/vendor/orders/${vo}`, shop);
+  assert.deepEqual((await duty(bob)).offers, [], "the shop has not accepted it");
+  await step(vo, "accepted");
+  const [offer] = (await duty(bob)).offers;
+  assert.deepEqual([offer.id, offer.storeName, offer.bringTo, Math.round(offer.shopKm * 10), offer.collectCash > 0], [vo, "Shop One", "1 St, Delhi, 110001", 11, true]);
+  assert.ok(!JSON.stringify(offer).includes("9111111111"), "no number before accepting");
+  assert.equal((await duty(cat)).offers.length, 1);
+  assert.deepEqual((await duty(far, { lat: 28.9, lng: 77.21 })).offers, [], "too far away");
+  await duty(bob);
+  const told = await mod.db.many("SELECT body, ring FROM notifications WHERE tag=$1", [`offer-${vo}`]);
+  assert.equal(told.length, 2, "each is told once");
+  assert.ok(told[0]!.ring && /^Shop 1\.1 km from you\. Then to Delhi, 110001\./.test(told[0]!.body), told[0]!.body);
+  assert.equal((await seen()).asked, 2);
+  assert.equal(await code("POST", `/rider/offers/${vo}/accept`, far), "not_found", "was not asked");
+
+  await ok("POST", `/rider/offers/${vo}/decline`, cat);
+  assert.deepEqual((await duty(cat)).offers, []);
+  await mod.db.run("UPDATE delivery_offers SET declined=false");
+  const both = await Promise.all([bob, cat].map((t) => call("POST", `/rider/offers/${vo}/accept`, t)));
+  assert.deepEqual(both.map((r) => r.status).sort(), [200, 409], "only one gets it");
+  const winner = both[0]!.status === 200 ? bob : cat, loser = winner === bob ? cat : bob;
+  await ok("POST", `/rider/offers/${vo}/accept`, winner); // a repeated tap
+  assert.equal(await code("POST", `/rider/offers/${vo}/accept`, loser), "taken");
+  assert.equal((await mod.db.many("SELECT 1 FROM notifications WHERE tag=$1", [`offer-${vo}`])).length, 0);
+
+  // One at a time: the next order is only for the other one.
+  const next = (await order(ann, [curd])).vendorOrders[0].id;
+  await step(next, "accepted");
+  assert.deepEqual([(await duty(winner)).offers.length, (await duty(loser)).offers.map((x: any) => x.id)], [0, [next]]);
+  await ok("POST", `/admin/vendor-orders/${next}/cancel`, admin, { reason: "x" });
+  assert.deepEqual((await duty(loser)).offers, []);
+
+  // The code only shows at the shop.
+  const job = async (t = winner) => (await ok("GET", "/rider/orders", t)).items.find((x: any) => x.id === vo), arrive = (t: string, b: object) => call("POST", `/rider/orders/${vo}/arrive`, t, b);
+  assert.deepEqual([(await job()).pickupCode, (await job()).arrived], [null, false]);
+  const no = await arrive(winner, here);
+  assert.deepEqual([no.body.error.code, no.body.error.message], ["too_far", "The shop is 1.1 km away. Go there first."]);
+  const near = { lat: 28.6310, lng: 77.21, accuracy: 15 };
+  assert.equal((await arrive(winner, { ...near, fake: true })).body.error.code, "fake_place");
+  assert.equal((await arrive(winner, { lat: 28.633, lng: 77.21, accuracy: 9000 })).body.error.code, "too_far", "a vague place does not help");
+  assert.equal((await arrive(winner, { ...near, accuracy: 9000 })).body.error.code, "no_gps");
+  assert.equal((await arrive(loser, near)).status, 404);
+  assert.equal((await arrive(winner, near)).status, 200);
+  assert.match((await job()).pickupCode, /^\d{4}$/);
+
+  // Something came up: the others are asked again, and the next one has to go there too.
+  await ok("POST", `/rider/orders/${vo}/give-back`, winner);
+  assert.deepEqual([(await duty(winner)).offers.length, (await duty(loser)).offers.length], [0, 1]);
+  await ok("POST", `/rider/offers/${vo}/accept`, loser);
+  assert.equal((await job(loser)).pickupCode, null);
+  assert.equal(await code("POST", `/admin/vendor-orders/${vo}/waive-arrival`, admin, { reason: "" }), "validation");
+  await ok("POST", `/admin/vendor-orders/${vo}/waive-arrival`, admin, { reason: "GPS is broken" });
+  const pin = (await job(loser)).pickupCode;
+  assert.match(pin, /^\d{4}$/);
+  const history = (await ok("GET", `/admin/orders?q=${o.code}`, admin)).items[0].vendorOrders[0].events.map((e: any) => [e.status, e.actor]);
+  assert.deepEqual(history.slice(-5), [["rider_accepted", "rider"], ["rider_at_shop", "rider"], ["rider_gave_back", "rider"], ["rider_accepted", "rider"], ["arrival_waived", "admin"]]);
+  assert.ok(!/rider_|arrival_|atShop/.test(JSON.stringify(await ok("GET", `/orders/${o.id}`, ann))), "nothing for the customer");
+  await ok("POST", `/vendor/orders/${vo}/status`, shop, { status: "packed" });
+  await ok("POST", `/vendor/orders/${vo}/handover`, shop, { code: pin });
+  assert.equal(await code("POST", `/rider/orders/${vo}/give-back`, loser), "has_goods");
+  await step(vo, "out_for_delivery", "delivered");
+
+  await ok("DELETE", "/rider/duty", bob);
+  const last = (await order(ann, [curd])).vendorOrders[0].id;
+  await step(last, "accepted");
+  assert.equal((await mod.db.many("SELECT 1 FROM delivery_offers f JOIN users u ON u.id=f.user_id WHERE vendor_order_id=$1 AND u.phone='9222222222'", [last])).length, 0, "offline");
+});

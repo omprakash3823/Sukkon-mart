@@ -345,19 +345,20 @@ internal inline fun <reified T> jsonSaver() = Saver<T, String>({ AppJson.encodeT
 private fun AddressForm(vm: AddressVm, a: Address, pincode: String, onClose: () -> Unit, onSaved: () -> Unit) {
     val busy by vm.busy.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
-    var f by rememberSaveable(stateSaver = jsonSaver<AddressInput>()) { mutableStateOf(AddressInput(a.label.ifBlank { "Home" }, a.recipient, a.phone, a.line1, a.landmark, a.city, a.pincode.ifBlank { pincode }, a.lat, a.lng)) }
+    var f by rememberSaveable(stateSaver = jsonSaver<AddressInput>()) { mutableStateOf(AddressInput(a.label.ifBlank { "Home" }, a.recipient, a.phone, a.house, a.landmark, a.city, a.pincode.ifBlank { pincode }, a.lat, a.lng, a.area)) }
     var picking by rememberSaveable { mutableStateOf(false) }
     /** The pincode under the pin, when the phone knows it. */
     var pinned by rememberSaveable { mutableStateOf("") }
-    // What is typed stays; the pin only fills what is empty.
-    val take = { p: com.sukoonmart.core.data.Place -> pinned = p.pincode; f = f.copy(line1 = f.line1.ifBlank { p.line }, city = f.city.ifBlank { p.city }, pincode = f.pincode.ifBlank { p.pincode }, lat = p.lat, lng = p.lng) }
+    // Here line1 holds only the house. Area, city and pincode follow the pin, so that they always belong together; the house stays as typed.
+    val take = { p: com.sukoonmart.core.data.Place -> pinned = p.pincode; f = f.copy(area = p.area.ifBlank { f.area }.take(120), city = p.city.ifBlank { f.city }.take(60), pincode = p.pincode.takeIf { it.length == 6 } ?: f.pincode, lat = p.lat, lng = p.lng) }
+    val whole = { f.copy(line1 = if (f.area.isBlank() || f.line1.contains(f.area.trim(), ignoreCase = true)) f.line1.trim() else "${f.line1.trim()}, ${f.area.trim()}", area = f.area.trim()) }
     LaunchedEffect(Unit) { vm.error.value = null }
     if (picking) { PickPlace(f.lat?.let { lat -> f.lng?.let { lat to it } }, { vm.near(f.pincode) }, { picking = false }) { take(it); picking = false }; return }
     androidx.activity.compose.BackHandler(onBack = onClose)
     Column(Modifier.fillMaxSize().imePadding()) {
         BackBar(if (a.id == 0) "New address" else "Edit address", onClose)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            UseLocationButton(Modifier.fillMaxWidth(), { vm.error.value = it }) { p -> f = f.copy(city = "", pincode = ""); take(p); f = f.copy(city = f.city.ifBlank { a.city }, pincode = f.pincode.ifBlank { a.pincode.ifBlank { pincode } }) }
+            UseLocationButton(Modifier.fillMaxWidth(), { vm.error.value = it }) { take(it) }
             val lat = f.lat; val lng = f.lng
             if (lat != null && lng != null) {
                 PlacesMap(MapPin(lat, lng, Icons.Default.Home, Brand.DeepOrange), null, "Your place on the map", height = 160.dp) { picking = true }
@@ -365,7 +366,8 @@ private fun AddressForm(vm: AddressVm, a: Address, pincode: String, onClose: () 
             } else SecondaryButton("Choose on the map", { picking = true }, Modifier.fillMaxWidth(), icon = Icons.Outlined.LocationOn)
             if (pinned.length == 6 && f.pincode.length == 6 && pinned != f.pincode) Notice("The pin is in $pinned, but the address says ${f.pincode}. Please check both.", Tone.Attention)
             SectionHeader("Delivery address")
-            Field(f.line1, { f = f.copy(line1 = it) }, "House no., building, street", singleLine = false)
+            Field(f.area, { f = f.copy(area = it) }, "Area, street (from the map)", singleLine = false, max = 120)
+            Field(f.line1, { f = f.copy(line1 = it) }, "House no., floor, building", singleLine = false, max = 125)
             Field(f.landmark, { f = f.copy(landmark = it) }, "Landmark (optional)", max = 120)
             Field(f.city, { f = f.copy(city = it) }, "City", max = 60)
             Field(f.pincode, { f = f.copy(pincode = it) }, "Pincode", keyboard = KeyboardType.Number, max = 6, digitsOnly = true)
@@ -377,7 +379,7 @@ private fun AddressForm(vm: AddressVm, a: Address, pincode: String, onClose: () 
         BottomActionBar {
             ErrorText(error)
             // Without the pin nobody can be led there, so it comes first.
-            PrimaryButton(if (f.lat == null) "Next: your place on the map" else "Save address", { if (f.lat == null) picking = true else vm.save(a.id.takeIf { it != 0 }, f, onSaved) }, Modifier.fillMaxWidth(), f.line1.isNotBlank() && f.city.isNotBlank() && f.pincode.length == 6 && f.recipient.isNotBlank() && f.phone.length == 10, busy)
+            PrimaryButton(if (f.lat == null) "Next: your place on the map" else "Save address", { if (f.lat == null) picking = true else vm.save(a.id.takeIf { it != 0 }, whole(), onSaved) }, Modifier.fillMaxWidth(), f.line1.isNotBlank() && f.city.isNotBlank() && f.pincode.length == 6 && f.recipient.isNotBlank() && f.phone.length == 10, busy)
         }
     }
 }
